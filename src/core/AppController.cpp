@@ -1,0 +1,559 @@
+#include "core/AppController.h"
+
+#include <QClipboard>
+#include <QFile>
+#include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QUrl>
+#include <QVariantMap>
+
+namespace dfdx {
+
+AppController::AppController(AppSettings* settings,
+                             Database* db,
+                             PlatformBridge* platform,
+                             LlmClient* llm,
+                             MessageModel* messageModel,
+                             QObject* parent)
+    : QObject(parent)
+    , m_settings(settings)
+    , m_db(db)
+    , m_platform(platform)
+    , m_llm(llm)
+    , m_messageModel(messageModel)
+{
+    m_currentEffort = m_settings->defaultEffort();
+    m_currentContextLimit = m_settings->defaultContextLimit();
+
+    connect(m_llm, &LlmClient::reasoningDelta, this, [this](const QString& text) {
+        if (m_streamingRow >= 0) {
+            m_messageModel->appendReasoningDelta(m_streamingRow, text);
+            emit scrollToBottomRequested();
+        }
+    });
+
+    connect(m_llm, &LlmClient::contentDelta, this, [this](const QString& text) {
+        if (m_streamingRow >= 0) {
+            m_messageModel->appendContentDelta(m_streamingRow, text);
+            emit scrollToBottomRequested();
+        }
+    });
+
+    connect(m_llm, &LlmClient::streamMetrics, this, [this](double tps, qint64 elapsedMs, int) {
+        m_liveTokPerSec = tps;
+        m_liveElapsedMs = elapsedMs;
+        emit liveMetricsChanged();
+    });
+
+    connect(m_llm, &LlmClient::streamFinished, this, [this](const SseResult& res, double tps, qint64 elapsedMs) {
+        if (m_streamingRow >= 0) {
+            MessageRecord rec = m_messageModel->recordAt(m_streamingRow);
+            rec.content = res.content;
+            rec.reasoningContent = res.reasoning;
+            rec.promptTokens = res.promptTokens;
+            rec.completionTokens = res.completionTokens;
+            rec.tokPerSec = tps;
+            rec.elapsedMs = elapsedMs;
+            m_db->updateMessage(rec);
+            m_messageModel->finishStreaming(m_streamingRow, res.promptTokens, res.completionTokens, tps, elapsedMs);
+        }
+        m_streamingRow = -1;
+        m_isGenerating = false;
+        m_liveTokPerSec = tps;
+        m_liveElapsedMs = elapsedMs;
+        emit liveMetricsChanged();
+        emit generatingChanged();
+        recomputeContextEstimate();
+    });
+
+    connect(m_llm, &LlmClient::streamError, this, [this](const QString& msg) {
+        m_lastError = msg;
+        emit errorChanged();
+        if (m_streamingRow >= 0) {
+            MessageRecord rec = m_messageModel->recordAt(m_streamingRow);
+            if (rec.content.isEmpty()) {
+                rec.content = QStringLiteral("[Erro: %1]").arg(msg);
+                m_db->updateMessage(rec);
+                m_messageModel->updateMessageRecord(m_streamingRow, rec);
+            }
+            m_messageModel->finishStreaming(m_streamingRow, 0, 0, 0.0, m_liveElapsedMs);
+        }
+        m_streamingRow = -1;
+        m_isGenerating = false;
+        emit generatingChanged();
+    });
+
+    reloadAll();
+}
+
+void AppController::reloadAll()
+{
+    m_projects.clear();
+    const auto projList = m_db->listProjects();
+    for (const auto& p : projList) {
+        QVariantMap map;
+        map.insert(QStringLiteral("id"), static_cast<qint64>(p.id));
+        map.insert(QStringLiteral("name"), p.name);
+        map.insert(QStringLiteral("description"), p.description);
+        map.insert(QStringLiteral("workingDir"), p.workingDir);
+        map.insert(QStringLiteral("rulesFile"), p.rulesFile);
+        map.insert(QStringLiteral("memoryMode"), memoryModeToString(p.memoryMode));
+        map.insert(QStringLiteral("permissionMode"), permissionModeToString(p.permissionMode));
+        m_projects.append(map);
+    }
+    emit projectsChanged();
+
+    loadChatsForContext();
+
+    if (m_currentChatId == 0) {
+        if (!m_standaloneChats.isEmpty()) {
+            selectChat(m_standaloneChats.first().toMap().value(QStringLiteral("id")).toLongLong());
+        } else {
+            newChat(0);
+        }
+    }
+}
+
+void AppController::loadChatsForContext()
+{
+    m_standaloneChats.clear();
+    const auto stand = m_db->listChats(std::nullopt, true);
+    for (const auto& c : stand) {
+        QVariantMap map;
+        map.insert(QStringLiteral("id"), static_cast<qint64>(c.id));
+        map.insert(QStringLiteral("title"), c.title);
+        map.insert(QStringLiteral("updatedAt"), c.updatedAt);
+        m_standaloneChats.append(map);
+    }
+
+    m_projectChats.clear();
+    if (m_currentProjectId.has_value()) {
+        const auto pChats = m_db->listChats(m_currentProjectId, false);
+        for (const auto& c : pChats) {
+            QVariantMap map;
+            map.insert(QStringLiteral("id"), static_cast<qint64>(c.id));
+            map.insert(QStringLiteral("title"), c.title);
+            map.insert(QStringLiteral("updatedAt"), c.updatedAt);
+            m_projectChats.append(map);
+        }
+    }
+    emit chatsChanged();
+}
+
+void AppController::selectProject(qint64 projectId)
+{
+    if (projectId <= 0) {
+        m_currentProjectId.reset();
+        m_currentProjectName.clear();
+        loadChatsForContext();
+        emit currentContextChanged();
+        if (!m_standaloneChats.isEmpty()) {
+            selectChat(m_standaloneChats.first().toMap().value(QStringLiteral("id")).toLongLong());
+        } else {
+            newChat(0);
+        }
+        return;
+    }
+
+    const auto projOpt = m_db->getProject(projectId);
+    if (!projOpt.has_value()) return;
+    m_currentProjectId = projOpt->id;
+    m_currentProjectName = projOpt->name;
+    loadChatsForContext();
+    emit currentContextChanged();
+
+    if (!m_projectChats.isEmpty()) {
+        selectChat(m_projectChats.first().toMap().value(QStringLiteral("id")).toLongLong());
+    } else {
+        newChat(projOpt->id);
+    }
+}
+
+void AppController::selectChat(qint64 chatId)
+{
+    if (m_isGenerating) stopGeneration();
+    const auto chatOpt = m_db->getChat(chatId);
+    if (!chatOpt.has_value()) return;
+
+    m_currentChatId = chatOpt->id;
+    m_currentChatTitle = chatOpt->title;
+    m_currentEffort = chatOpt->reasoningEffort;
+    m_currentWebSearch = chatOpt->webSearchEnabled;
+    m_currentAgentMode = chatOpt->agentModeEnabled;
+    m_currentContextLimit = chatOpt->contextLimit;
+
+    if (chatOpt->projectId.has_value()) {
+        const auto pOpt = m_db->getProject(*chatOpt->projectId);
+        m_currentProjectId = chatOpt->projectId;
+        m_currentProjectName = pOpt ? pOpt->name : QString();
+        m_currentMemoryMode = !chatOpt->memoryModeOverride.isEmpty()
+            ? chatOpt->memoryModeOverride
+            : (pOpt ? memoryModeToString(pOpt->memoryMode) : QStringLiteral("project_only"));
+    } else {
+        m_currentProjectId.reset();
+        m_currentProjectName.clear();
+        m_currentMemoryMode = !chatOpt->memoryModeOverride.isEmpty()
+            ? chatOpt->memoryModeOverride
+            : QStringLiteral("global_only");
+    }
+
+    loadChatsForContext();
+    loadMessagesForCurrentChat();
+    emit currentContextChanged();
+    emit chatSettingsChanged();
+}
+
+void AppController::newChat(qint64 projectId)
+{
+    if (m_isGenerating) stopGeneration();
+
+    ChatRecord c;
+    if (projectId > 0) {
+        c.projectId = projectId;
+        const auto pOpt = m_db->getProject(projectId);
+        c.title = pOpt ? QStringLiteral("Chat em %1").arg(pOpt->name) : QStringLiteral("Novo Chat");
+    } else {
+        c.title = QStringLiteral("Novo Chat");
+    }
+    c.reasoningEffort = m_settings->defaultEffort();
+    c.contextLimit = m_settings->defaultContextLimit();
+    const int64_t newId = m_db->createChat(c);
+    if (newId > 0) {
+        loadChatsForContext();
+        selectChat(newId);
+    }
+}
+
+void AppController::deleteChat(qint64 chatId)
+{
+    if (chatId <= 0) return;
+    const bool deletingCurrent = (chatId == m_currentChatId);
+    m_db->deleteChat(chatId);
+    loadChatsForContext();
+    if (deletingCurrent) {
+        m_currentChatId = 0;
+        const auto& list = m_currentProjectId.has_value() ? m_projectChats : m_standaloneChats;
+        if (!list.isEmpty()) {
+            selectChat(list.first().toMap().value(QStringLiteral("id")).toLongLong());
+        } else {
+            newChat(m_currentProjectId.value_or(0));
+        }
+    }
+}
+
+void AppController::renameChat(qint64 chatId, const QString& title)
+{
+    const auto chatOpt = m_db->getChat(chatId);
+    if (!chatOpt.has_value()) return;
+    ChatRecord updated = *chatOpt;
+    updated.title = title.trimmed();
+    if (updated.title.isEmpty()) return;
+    m_db->updateChat(updated);
+    if (chatId == m_currentChatId) {
+        m_currentChatTitle = updated.title;
+        emit currentContextChanged();
+    }
+    loadChatsForContext();
+}
+
+qint64 AppController::createProject(const QString& name,
+                                    const QString& description,
+                                    const QString& workingDir,
+                                    const QString& rulesFile,
+                                    const QString& memoryMode,
+                                    const QString& permissionMode)
+{
+    ProjectRecord p;
+    p.name = name.trimmed().isEmpty() ? QStringLiteral("Projeto") : name.trimmed();
+    p.description = description;
+    p.workingDir = workingDir.trimmed();
+    p.rulesFile = rulesFile.trimmed();
+    p.memoryMode = memoryModeFromString(memoryMode, MemoryMode::ProjectOnly);
+    p.permissionMode = permissionModeFromString(permissionMode);
+    const int64_t id = m_db->createProject(p);
+    reloadAll();
+    if (id > 0) selectProject(id);
+    return id;
+}
+
+void AppController::updateProject(qint64 id,
+                                  const QString& name,
+                                  const QString& description,
+                                  const QString& workingDir,
+                                  const QString& rulesFile,
+                                  const QString& memoryMode,
+                                  const QString& permissionMode)
+{
+    ProjectRecord p;
+    p.id = id;
+    p.name = name.trimmed();
+    p.description = description;
+    p.workingDir = workingDir.trimmed();
+    p.rulesFile = rulesFile.trimmed();
+    p.memoryMode = memoryModeFromString(memoryMode, MemoryMode::ProjectOnly);
+    p.permissionMode = permissionModeFromString(permissionMode);
+    m_db->updateProject(p);
+    reloadAll();
+    if (m_currentProjectId == id) {
+        m_currentProjectName = p.name;
+        emit currentContextChanged();
+    }
+}
+
+void AppController::deleteProject(qint64 projectId)
+{
+    if (projectId <= 0) return;
+    const bool wasCurrent = (m_currentProjectId == projectId);
+    m_db->deleteProject(projectId);
+    if (wasCurrent) {
+        m_currentProjectId.reset();
+        m_currentProjectName.clear();
+        m_currentChatId = 0;
+    }
+    reloadAll();
+}
+
+void AppController::loadMessagesForCurrentChat()
+{
+    if (m_currentChatId <= 0) {
+        m_messageModel->clear();
+        recomputeContextEstimate();
+        return;
+    }
+    const auto msgs = m_db->listMessages(m_currentChatId);
+    m_messageModel->setMessages(msgs);
+    recomputeContextEstimate();
+    emit scrollToBottomRequested();
+}
+
+void AppController::persistActiveChatSettings()
+{
+    if (m_currentChatId <= 0) return;
+    auto chatOpt = m_db->getChat(m_currentChatId);
+    if (!chatOpt.has_value()) return;
+    ChatRecord c = *chatOpt;
+    c.reasoningEffort = m_currentEffort;
+    c.webSearchEnabled = m_currentWebSearch;
+    c.agentModeEnabled = m_currentAgentMode;
+    c.contextLimit = m_currentContextLimit;
+    c.memoryModeOverride = m_currentMemoryMode;
+    m_db->updateChat(c);
+}
+
+void AppController::setCurrentEffort(const QString& effort)
+{
+    if (m_currentEffort == effort) return;
+    m_currentEffort = effort;
+    persistActiveChatSettings();
+    emit chatSettingsChanged();
+}
+
+void AppController::setCurrentWebSearch(bool enabled)
+{
+    if (m_currentWebSearch == enabled) return;
+    m_currentWebSearch = enabled;
+    persistActiveChatSettings();
+    emit chatSettingsChanged();
+}
+
+void AppController::setCurrentAgentMode(bool enabled)
+{
+    if (m_currentAgentMode == enabled) return;
+    m_currentAgentMode = enabled;
+    persistActiveChatSettings();
+    emit chatSettingsChanged();
+}
+
+void AppController::setCurrentContextLimit(int limit)
+{
+    if (m_currentContextLimit == limit) return;
+    m_currentContextLimit = qBound(4096, limit, 262144);
+    persistActiveChatSettings();
+    emit chatSettingsChanged();
+}
+
+void AppController::setCurrentMemoryMode(const QString& mode)
+{
+    if (m_currentMemoryMode == mode) return;
+    m_currentMemoryMode = mode;
+    persistActiveChatSettings();
+    emit chatSettingsChanged();
+}
+
+void AppController::sendUserMessage(const QString& text, const QVariantList& attachments)
+{
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty() && attachments.isEmpty()) return;
+    if (m_isGenerating) return;
+    if (m_currentChatId <= 0) newChat(m_currentProjectId.value_or(0));
+
+    QJsonArray attArr;
+    for (const auto& item : attachments) {
+        attArr.append(QJsonObject::fromVariantMap(item.toMap()));
+    }
+
+    MessageRecord userMsg;
+    userMsg.chatId = m_currentChatId;
+    userMsg.role = QStringLiteral("user");
+    userMsg.content = trimmed;
+    userMsg.attachmentsJson = QString::fromUtf8(QJsonDocument(attArr).toJson(QJsonDocument::Compact));
+    userMsg.id = m_db->insertMessage(userMsg);
+    m_messageModel->appendMessage(userMsg, false);
+
+    // Auto-title chat on first message
+    if (m_messageModel->rowCount() == 1 && (m_currentChatTitle == QStringLiteral("Novo Chat") || m_currentChatTitle.startsWith(QStringLiteral("Chat em ")))) {
+        QString autoTitle = trimmed.left(42).simplified();
+        if (trimmed.length() > 42) autoTitle += QStringLiteral("...");
+        if (!autoTitle.isEmpty()) renameChat(m_currentChatId, autoTitle);
+    }
+
+    startLlmTurn();
+}
+
+void AppController::startLlmTurn()
+{
+    clearError();
+    MessageRecord assistantMsg;
+    assistantMsg.chatId = m_currentChatId;
+    assistantMsg.role = QStringLiteral("assistant");
+    assistantMsg.id = m_db->insertMessage(assistantMsg);
+    m_streamingRow = m_messageModel->appendMessage(assistantMsg, true);
+
+    m_isGenerating = true;
+    m_liveTokPerSec = 0.0;
+    m_liveElapsedMs = 0;
+    emit generatingChanged();
+    emit liveMetricsChanged();
+    emit scrollToBottomRequested();
+
+    ChatRequestOptions opts;
+    opts.reasoningEffort = m_currentEffort;
+    opts.temperature = m_settings->temperature();
+    opts.topP = m_settings->topP();
+    opts.topK = m_settings->topK();
+    opts.maxTokens = m_settings->maxTokens();
+    opts.contextLimit = m_currentContextLimit;
+
+    m_llm->sendChatCompletion(buildApiMessages(), opts);
+}
+
+QJsonArray AppController::buildApiMessages() const
+{
+    QJsonArray arr;
+
+    QString sysPrompt = QStringLiteral(
+        "Você é o assistente DFDX047 rodando localmente no computador do usuário (CachyOS Linux / Basalt-Ada Qwen4-35B-A3B). "
+        "Responda em português claro por padrão (ou no idioma pedido), seja direto, preciso e honesto.");
+
+    if (m_currentProjectId.has_value()) {
+        const auto pOpt = m_db->getProject(*m_currentProjectId);
+        if (pOpt.has_value()) {
+            sysPrompt += QStringLiteral("\n\nProjeto ativo: %1").arg(pOpt->name);
+            if (!pOpt->workingDir.isEmpty()) {
+                sysPrompt += QStringLiteral("\nDiretório de trabalho: %1").arg(pOpt->workingDir);
+            }
+            if (!pOpt->rulesFile.isEmpty() && QFile::exists(pOpt->rulesFile)) {
+                QFile rf(pOpt->rulesFile);
+                if (rf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                    sysPrompt += QStringLiteral("\n\nRegras do projeto:\n") + QString::fromUtf8(rf.read(16384));
+                }
+            }
+        }
+    }
+
+    QJsonObject sysObj;
+    sysObj.insert(QStringLiteral("role"), QStringLiteral("system"));
+    sysObj.insert(QStringLiteral("content"), sysPrompt);
+    arr.append(sysObj);
+
+    const bool localSrv = m_settings->isLocalHostConnection();
+    const int count = m_messageModel->rowCount();
+    for (int i = 0; i < count; ++i) {
+        if (i == m_streamingRow) continue;
+        const auto m = m_messageModel->recordAt(i);
+        if (m.role != QStringLiteral("user") && m.role != QStringLiteral("assistant")) continue;
+
+        QJsonObject msgObj;
+        msgObj.insert(QStringLiteral("role"), m.role);
+        const QJsonArray att = QJsonDocument::fromJson(m.attachmentsJson.toUtf8()).array();
+        if (m.role == QStringLiteral("user") && !att.isEmpty()) {
+            msgObj.insert(QStringLiteral("content"), LlmClient::buildMultimodalContent(m.content, att, localSrv));
+        } else {
+            msgObj.insert(QStringLiteral("content"), m.content);
+        }
+        arr.append(msgObj);
+    }
+    return arr;
+}
+
+void AppController::stopGeneration()
+{
+    m_llm->abort();
+}
+
+void AppController::regenerateLast()
+{
+    if (m_isGenerating || m_messageModel->rowCount() == 0) return;
+    const int lastRow = m_messageModel->rowCount() - 1;
+    const auto lastMsg = m_messageModel->recordAt(lastRow);
+    if (lastMsg.role == QStringLiteral("assistant")) {
+        m_db->deleteMessage(lastMsg.id);
+        m_messageModel->removeFromRow(lastRow);
+    }
+    if (m_messageModel->rowCount() > 0) {
+        startLlmTurn();
+    }
+}
+
+void AppController::editAndResend(qint64 messageId, const QString& newText)
+{
+    if (m_isGenerating) return;
+    const int row = m_messageModel->findRowById(messageId);
+    if (row < 0) return;
+    MessageRecord rec = m_messageModel->recordAt(row);
+    rec.content = newText.trimmed();
+    m_db->updateMessage(rec);
+    m_db->deleteMessagesAfter(m_currentChatId, messageId);
+    m_messageModel->updateMessageRecord(row, rec);
+    m_messageModel->removeFromRow(row + 1);
+    startLlmTurn();
+}
+
+void AppController::recomputeContextEstimate()
+{
+    qint64 chars = 0;
+    for (int i = 0; i < m_messageModel->rowCount(); ++i) {
+        const auto m = m_messageModel->recordAt(i);
+        chars += m.content.size() + m.reasoningContent.size();
+        if (m.promptTokens > 0 && i == m_messageModel->rowCount() - 1) {
+            m_estimatedContextTokens = m.promptTokens + m.completionTokens;
+            emit contextUsageChanged();
+            return;
+        }
+    }
+    m_estimatedContextTokens = static_cast<int>(chars / 4);
+    emit contextUsageChanged();
+}
+
+void AppController::copyToClipboard(const QString& text)
+{
+    if (auto* cb = QGuiApplication::clipboard()) {
+        cb->setText(text);
+    }
+}
+
+void AppController::openUrl(const QString& url)
+{
+    m_platform->openExternalUrl(QUrl::fromUserInput(url));
+}
+
+void AppController::clearError()
+{
+    if (!m_lastError.isEmpty()) {
+        m_lastError.clear();
+        emit errorChanged();
+    }
+}
+
+} // namespace dfdx

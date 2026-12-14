@@ -1,0 +1,222 @@
+#pragma once
+
+#include <QObject>
+#include <QString>
+
+namespace dfdx {
+
+/**
+ * @brief Centralized persistent settings and path configuration for DFDX047.
+ * Never scatter hardcoded paths across modules; every directory is resolved here.
+ */
+class AppSettings : public QObject {
+    Q_OBJECT
+
+    // Paths
+    Q_PROPERTY(QString baseDir READ baseDir WRITE setBaseDir NOTIFY settingsChanged)
+    Q_PROPERTY(QString dataDir READ dataDir WRITE setDataDir NOTIFY settingsChanged)
+    Q_PROPERTY(QString modelsDir READ modelsDir NOTIFY settingsChanged)
+    Q_PROPERTY(QString scriptsDir READ scriptsDir NOTIFY settingsChanged)
+    Q_PROPERTY(QString configsDir READ configsDir NOTIFY settingsChanged)
+    Q_PROPERTY(QString benchmarksDir READ benchmarksDir NOTIFY settingsChanged)
+    Q_PROPERTY(QString cacheDir READ cacheDir NOTIFY settingsChanged)
+    Q_PROPERTY(QString sttDir READ sttDir NOTIFY settingsChanged)
+    Q_PROPERTY(QString backupsDir READ backupsDir NOTIFY settingsChanged)
+    Q_PROPERTY(QString repoDir READ repoDir WRITE setRepoDir NOTIFY settingsChanged)
+    Q_PROPERTY(QString backupMirrorDir READ backupMirrorDir WRITE setBackupMirrorDir NOTIFY settingsChanged)
+
+    // Rendering & UI
+    Q_PROPERTY(bool softwareRender READ softwareRender WRITE setSoftwareRender NOTIFY settingsChanged)
+
+    // Connection / Active Server
+    Q_PROPERTY(bool isRemote READ isRemote WRITE setIsRemote NOTIFY settingsChanged)
+    Q_PROPERTY(QString serverHost READ serverHost WRITE setServerHost NOTIFY settingsChanged)
+    Q_PROPERTY(int serverPort READ serverPort WRITE setServerPort NOTIFY settingsChanged)
+    Q_PROPERTY(QString apiKey READ apiKey WRITE setApiKey NOTIFY settingsChanged)
+    Q_PROPERTY(QString modelAlias READ modelAlias WRITE setModelAlias NOTIFY settingsChanged)
+    Q_PROPERTY(QString serverBaseUrl READ serverBaseUrl NOTIFY settingsChanged)
+
+    // Sampling & Chat defaults
+    Q_PROPERTY(double temperature READ temperature WRITE setTemperature NOTIFY settingsChanged)
+    Q_PROPERTY(double topP READ topP WRITE setTopP NOTIFY settingsChanged)
+    Q_PROPERTY(int topK READ topK WRITE setTopK NOTIFY settingsChanged)
+    Q_PROPERTY(int maxTokens READ maxTokens WRITE setMaxTokens NOTIFY settingsChanged)
+    Q_PROPERTY(QString defaultEffort READ defaultEffort WRITE setDefaultEffort NOTIFY settingsChanged)
+    Q_PROPERTY(int defaultContextLimit READ defaultContextLimit WRITE setDefaultContextLimit NOTIFY settingsChanged)
+
+    // STT (whisper.cpp CPU on-demand)
+    Q_PROPERTY(QString sttModel READ sttModel WRITE setSttModel NOTIFY settingsChanged)
+    Q_PROPERTY(QString sttLanguage READ sttLanguage WRITE setSttLanguage NOTIFY settingsChanged)
+    Q_PROPERTY(QString sttDeviceId READ sttDeviceId WRITE setSttDeviceId NOTIFY settingsChanged)
+    Q_PROPERTY(int sttUnloadTimeoutSec READ sttUnloadTimeoutSec WRITE setSttUnloadTimeoutSec NOTIFY settingsChanged)
+    Q_PROPERTY(bool sttAutoSend READ sttAutoSend WRITE setSttAutoSend NOTIFY settingsChanged)
+    Q_PROPERTY(bool sttPushToTalk READ sttPushToTalk WRITE setSttPushToTalk NOTIFY settingsChanged)
+    Q_PROPERTY(QString sttShortcut READ sttShortcut WRITE setSttShortcut NOTIFY settingsChanged)
+
+    // Web Search (no browser)
+    Q_PROPERTY(QString webProvider READ webProvider WRITE setWebProvider NOTIFY settingsChanged)
+    Q_PROPERTY(QString searxngUrl READ searxngUrl WRITE setSearxngUrl NOTIFY settingsChanged)
+    Q_PROPERTY(QString braveApiKey READ braveApiKey WRITE setBraveApiKey NOTIFY settingsChanged)
+    Q_PROPERTY(QString tavilyApiKey READ tavilyApiKey WRITE setTavilyApiKey NOTIFY settingsChanged)
+
+    // Auto update check
+    Q_PROPERTY(bool autoCheckUpdates READ autoCheckUpdates WRITE setAutoCheckUpdates NOTIFY settingsChanged)
+
+public:
+    explicit AppSettings(const QString& defaultBaseDir,
+                         const QString& defaultDataDir,
+                         QObject* parent = nullptr);
+
+    static bool peekSoftwareRender(const QString& dataDir);
+
+    void load();
+    Q_INVOKABLE void save();
+
+    QString settingsFilePath() const;
+    QString databasePath() const;
+    QString attachmentsCacheDir() const;
+    QString memoriesExportDir() const;
+    QString whisperBinaryPath() const;
+    QString whisperModelPath() const;
+    QString basaltBinaryPath() const;
+    QString basaltBenchBinaryPath() const;
+    QString basaltRepoDir() const;
+    QString venvPythonPath() const;
+    QString logFilePath() const;
+
+    QString baseDir() const { return m_baseDir; }
+    void setBaseDir(const QString& v);
+
+    QString dataDir() const { return m_dataDir; }
+    void setDataDir(const QString& v);
+
+    QString modelsDir() const;
+    QString scriptsDir() const;
+    QString configsDir() const;
+    QString benchmarksDir() const;
+    QString cacheDir() const;
+    QString sttDir() const;
+    QString backupsDir() const;
+
+    QString repoDir() const { return m_repoDir; }
+    void setRepoDir(const QString& v);
+
+    QString backupMirrorDir() const { return m_backupMirrorDir; }
+    void setBackupMirrorDir(const QString& v);
+
+    bool softwareRender() const { return m_softwareRender; }
+    void setSoftwareRender(bool v);
+
+    bool isRemote() const { return m_isRemote; }
+    void setIsRemote(bool v);
+
+    QString serverHost() const { return m_serverHost; }
+    void setServerHost(const QString& v);
+
+    int serverPort() const { return m_serverPort; }
+    void setServerPort(int v);
+
+    QString apiKey() const { return m_apiKey; }
+    void setApiKey(const QString& v);
+
+    QString modelAlias() const { return m_modelAlias; }
+    void setModelAlias(const QString& v);
+
+    QString serverBaseUrl() const;
+    bool isLocalHostConnection() const;
+
+    double temperature() const { return m_temperature; }
+    void setTemperature(double v);
+
+    double topP() const { return m_topP; }
+    void setTopP(double v);
+
+    int topK() const { return m_topK; }
+    void setTopK(int v);
+
+    int maxTokens() const { return m_maxTokens; }
+    void setMaxTokens(int v);
+
+    QString defaultEffort() const { return m_defaultEffort; }
+    void setDefaultEffort(const QString& v);
+
+    int defaultContextLimit() const { return m_defaultContextLimit; }
+    void setDefaultContextLimit(int v);
+
+    QString sttModel() const { return m_sttModel; }
+    void setSttModel(const QString& v);
+
+    QString sttLanguage() const { return m_sttLanguage; }
+    void setSttLanguage(const QString& v);
+
+    QString sttDeviceId() const { return m_sttDeviceId; }
+    void setSttDeviceId(const QString& v);
+
+    int sttUnloadTimeoutSec() const { return m_sttUnloadTimeoutSec; }
+    void setSttUnloadTimeoutSec(int v);
+
+    bool sttAutoSend() const { return m_sttAutoSend; }
+    void setSttAutoSend(bool v);
+
+    bool sttPushToTalk() const { return m_sttPushToTalk; }
+    void setSttPushToTalk(bool v);
+
+    QString sttShortcut() const { return m_sttShortcut; }
+    void setSttShortcut(const QString& v);
+
+    QString webProvider() const { return m_webProvider; }
+    void setWebProvider(const QString& v);
+
+    QString searxngUrl() const { return m_searxngUrl; }
+    void setSearxngUrl(const QString& v);
+
+    QString braveApiKey() const { return m_braveApiKey; }
+    void setBraveApiKey(const QString& v);
+
+    QString tavilyApiKey() const { return m_tavilyApiKey; }
+    void setTavilyApiKey(const QString& v);
+
+    bool autoCheckUpdates() const { return m_autoCheckUpdates; }
+    void setAutoCheckUpdates(bool v);
+
+signals:
+    void settingsChanged();
+
+private:
+    QString m_baseDir;
+    QString m_dataDir;
+    QString m_repoDir;
+    QString m_backupMirrorDir;
+
+    bool m_softwareRender = false;
+
+    bool m_isRemote = false;
+    QString m_serverHost = QStringLiteral("127.0.0.1");
+    int m_serverPort = 8080;
+    QString m_apiKey = QStringLiteral("sk-local");
+    QString m_modelAlias = QStringLiteral("local");
+
+    double m_temperature = 1.0;
+    double m_topP = 0.95;
+    int m_topK = 20;
+    int m_maxTokens = 8192;
+    QString m_defaultEffort = QStringLiteral("high");
+    int m_defaultContextLimit = 262144;
+
+    QString m_sttModel = QStringLiteral("small-q5_1");
+    QString m_sttLanguage = QStringLiteral("pt");
+    QString m_sttDeviceId;
+    int m_sttUnloadTimeoutSec = 0;
+    bool m_sttAutoSend = false;
+    bool m_sttPushToTalk = false;
+    QString m_sttShortcut = QStringLiteral("Ctrl+Shift+M");
+
+    QString m_webProvider = QStringLiteral("ddg");
+    QString m_searxngUrl = QStringLiteral("http://127.0.0.1:8888");
+    QString m_braveApiKey;
+    QString m_tavilyApiKey;
+
+    bool m_autoCheckUpdates = false;
+};
+
+} // namespace dfdx

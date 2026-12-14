@@ -1,0 +1,106 @@
+cmake_minimum_required(VERSION 3.24)
+project(dfdx047-ai VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+
+find_package(Qt6 6.5 REQUIRED COMPONENTS
+    Core
+    Gui
+    Quick
+    QuickControls2
+    Network
+    Multimedia
+    Svg
+    Test
+)
+find_package(SQLite3 REQUIRED)
+
+qt_standard_project_setup(REQUIRES 6.5)
+
+set(DFDX_CORE_SOURCES
+    src/core/AppSettings.h
+    src/core/AppSettings.cpp
+    src/core/Database.h
+    src/core/Database.cpp
+    src/core/MessageModel.h
+    src/core/MessageModel.cpp
+    src/core/AppController.h
+    src/core/AppController.cpp
+    src/platform/PlatformBridge.h
+    src/platform/PlatformBridge.cpp
+    src/platform/LinuxPlatform.h
+    src/platform/LinuxPlatform.cpp
+    src/platform/MacPlatform.h
+    src/platform/MacPlatform.cpp
+    src/network/SseParser.h
+    src/network/SseParser.cpp
+    src/network/LlmClient.h
+    src/network/LlmClient.cpp
+    src/server/ServerManager.h
+    src/server/ServerManager.cpp
+)
+
+add_library(dfdx047_core STATIC ${DFDX_CORE_SOURCES})
+target_include_directories(dfdx047_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(dfdx047_core PUBLIC
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Network
+    Qt6::Multimedia
+    SQLite3::SQLite3
+)
+
+if(APPLE)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "" FORCE)
+    qt_add_executable(dfdx047-ai MACOSX_BUNDLE
+        src/main.cpp
+        resources/resources.qrc
+    )
+    set_target_properties(dfdx047-ai PROPERTIES
+        MACOSX_BUNDLE_BUNDLE_NAME "DFDX047"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "com.dfdx047.ai"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+    )
+else()
+    qt_add_executable(dfdx047-ai
+        src/main.cpp
+        resources/resources.qrc
+    )
+endif()
+
+set_source_files_properties(src/qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+
+qt_add_qml_module(dfdx047-ai
+    URI DFDX047
+    VERSION 1.0
+    QML_FILES
+        src/qml/Theme.qml
+        src/qml/Main.qml
+        src/qml/Sidebar.qml
+        src/qml/ChatView.qml
+        src/qml/MessageBubble.qml
+        src/qml/ComposerBar.qml
+        src/qml/ServerView.qml
+        src/qml/SettingsView.qml
+)
+
+target_compile_definitions(dfdx047-ai PRIVATE DFDX047_VERSION="${PROJECT_VERSION}")
+target_link_libraries(dfdx047-ai PRIVATE
+    dfdx047_core
+    Qt6::QuickControls2
+    Qt6::Svg
+)
+
+if(UNIX AND NOT APPLE)
+    install(TARGETS dfdx047-ai RUNTIME DESTINATION bin)
+    install(FILES packaging/arch/dfdx047-ai.desktop DESTINATION share/applications)
+    install(FILES resources/icons/dfdx047.svg DESTINATION share/icons/hicolor/scalable/apps RENAME dfdx047-ai.svg)
+endif()
+
+enable_testing()
