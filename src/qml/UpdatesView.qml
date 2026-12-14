@@ -1,3 +1,4 @@
+import DFDX047
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -31,7 +32,7 @@ ColumnLayout {
                         text: "Auto-check (6h)"
                         checked: settings.autoCheckUpdates
                         onToggled: settings.autoCheckUpdates = checked
-                        contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 11.5; leftPadding: parent.indicator.width + 6; verticalAlignment: Text.AlignVCenter }
+                        contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: parent.indicator.width + 6; verticalAlignment: Text.AlignVCenter }
                     }
                 }
 
@@ -97,7 +98,7 @@ ColumnLayout {
                     TextEdit {
                         width: parent.width
                         text: updateManager.changelogText
-                        color: Theme.textSecondary; font.pixelSize: 11.5; readOnly: true; wrapMode: TextEdit.Wrap
+                        color: Theme.textSecondary; font.pixelSize: 12; readOnly: true; wrapMode: TextEdit.Wrap
                     }
                 }
                 Button {
@@ -130,7 +131,7 @@ ColumnLayout {
             }
             ScrollView {
                 Layout.fillWidth: true; Layout.fillHeight: true; clip: true
-                TextEdit { width: parent.width; text: updateManager.liveLog; color: "#CBD5E1"; font.family: Theme.fontMono; font.pixelSize: 11.5; readOnly: true; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere }
+                TextEdit { width: parent.width; text: updateManager.liveLog; color: "#CBD5E1"; font.family: Theme.fontMono; font.pixelSize: 12; readOnly: true; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere }
             }
         }
     }

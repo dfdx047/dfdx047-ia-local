@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(dfdx047-ai VERSION 0.1.0 LANGUAGES CXX)
+project(dfdx047-ai VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -133,6 +133,29 @@ if(UNIX AND NOT APPLE)
     install(TARGETS dfdx047-ai RUNTIME DESTINATION bin)
     install(FILES packaging/arch/dfdx047-ai.desktop DESTINATION share/applications)
     install(FILES resources/icons/dfdx047.svg DESTINATION share/icons/hicolor/scalable/apps RENAME dfdx047-ai.svg)
+    install(PROGRAMS
+        scripts/backup-dfdx047.sh
+        scripts/restore-dfdx047.sh
+        scripts/setup-whisper-cpu.sh
+        DESTINATION share/dfdx047-ai/scripts
+    )
 endif()
 
 enable_testing()
+
+macro(dfdx_add_test target_name source_file)
+    add_executable(${target_name} ${source_file})
+    target_link_libraries(${target_name} PRIVATE dfdx047_core Qt6::Test)
+    target_compile_definitions(${target_name} PRIVATE
+        TEST_WORK_DIR="${CMAKE_BINARY_DIR}/test-tmp"
+        REPO_ROOT_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    add_test(NAME ${target_name} COMMAND ${target_name})
+endmacro()
+
+dfdx_add_test(test_memory_isolation tests/test_memory_isolation.cpp)
+dfdx_add_test(test_sse_parser tests/test_sse_parser.cpp)
+dfdx_add_test(test_web_tools tests/test_web_tools.cpp)
+dfdx_add_test(test_stt_lifecycle tests/test_stt_lifecycle.cpp)
+dfdx_add_test(test_bench_parser tests/test_bench_parser.cpp)
+dfdx_add_test(test_backup_restore tests/test_backup_restore.cpp)

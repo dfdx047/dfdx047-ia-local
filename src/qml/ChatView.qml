@@ -1,3 +1,4 @@
+import DFDX047
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -101,7 +102,7 @@ Item {
                 Label {
                     text: "🧠 " + memoryManager.lastSavedNotice
                     color: Theme.accentHover
-                    font.pixelSize: 11.5
+                    font.pixelSize: 12
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
@@ -187,7 +188,7 @@ Item {
                           ? ("Pronto em " + settings.serverBaseUrl + " (" + (serverManager.activeModelName || "local") + ")")
                           : "Servidor Basalt-Ada offline ou carregando. Use a aba Servidor ou inicie via ia-qwen4."
                     color: Theme.textMuted
-                    font.pixelSize: 12.5
+                    font.pixelSize: 12
                     Layout.alignment: Qt.AlignHCenter
                 }
             }

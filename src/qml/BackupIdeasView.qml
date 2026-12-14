@@ -1,3 +1,4 @@
+import DFDX047
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
@@ -69,7 +70,7 @@ RowLayout {
                             Label { text: modelData.name; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; elide: Text.ElideMiddle; Layout.fillWidth: true }
                             Label {
                                 text: modelData.date + " · " + modelData.sizeKiB.toFixed(1) + " KiB" + (modelData.hasSha256 ? " · SHA-256 OK" : "")
-                                color: Theme.textMuted; font.pixelSize: 10.5
+                                color: Theme.textMuted; font.pixelSize: 10
                             }
                         }
                         Button {
@@ -77,7 +78,7 @@ RowLayout {
                             enabled: !backupManager.busy
                             onClicked: backupManager.restoreBackup(modelData.path)
                             background: Rectangle { radius: 5; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-                            contentItem: Label { text: parent.text; color: Theme.warning; font.bold: true; font.pixelSize: 11.5; leftPadding: 8; rightPadding: 8; verticalAlignment: Text.AlignVCenter }
+                            contentItem: Label { text: parent.text; color: Theme.warning; font.bold: true; font.pixelSize: 12; leftPadding: 8; rightPadding: 8; verticalAlignment: Text.AlignVCenter }
                         }
                     }
                 }
@@ -101,7 +102,7 @@ RowLayout {
                     text: "Salvar Markdown"
                     onClicked: backupManager.saveRoadmap(roadmapEdit.text)
                     background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 11.5; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
                 }
             }
 
@@ -118,7 +119,7 @@ RowLayout {
                         ideaDetails.clear();
                     }
                     background: Rectangle { radius: 6; color: Theme.accent }
-                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 11.5; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
                 }
             }
 

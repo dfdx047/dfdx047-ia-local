@@ -1,0 +1,40 @@
+# Maintainer: dfdx047
+pkgname=dfdx047-ai
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Native ultra-light desktop client and local AI agent for Basalt-Ada (Qwen4-35B-A3B)"
+arch=('x86_64')
+url="https://github.com/dfdx047/dfdx047-ai"
+license=('MIT')
+depends=(
+    'qt6-base'
+    'qt6-declarative'
+    'qt6-multimedia'
+    'qt6-multimedia-ffmpeg'
+    'qt6-svg'
+    'sqlite'
+    'ripgrep'
+    'zstd'
+)
+makedepends=('cmake' 'ninja' 'qt6-shadertools' 'qt6-tools')
+optdepends=(
+    'nvidia-utils: GPU VRAM telemetry via nvidia-smi'
+    'ffmpeg: video attachment metadata and conversion'
+)
+
+_repo_root="${DFDX047_REPO_ROOT:-/mnt/jogos/IA Local/app/dfdx047}"
+
+build() {
+    cmake -S "${_repo_root}" -B "${srcdir}/build" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build "${srcdir}/build" -j
+}
+
+check() {
+    ctest --test-dir "${srcdir}/build" --output-on-failure
+}
+
+package() {
+    DESTDIR="${pkgdir}" cmake --install "${srcdir}/build"
+}

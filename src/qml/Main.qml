@@ -1,3 +1,4 @@
+import DFDX047
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -40,17 +41,12 @@ ApplicationWindow {
 
             ChatView {}
 
-            ProjectsMemoriesView {}
-
-            ServerView {}
-
-            BenchmarksView {}
-
-            UpdatesView {}
-
-            BackupIdeasView {}
-
-            SettingsView {}
+            Loader { active: win.currentTab === 1; source: "qrc:/qt/qml/DFDX047/src/qml/ProjectsMemoriesView.qml" }
+            Loader { active: win.currentTab === 2; source: "qrc:/qt/qml/DFDX047/src/qml/ServerView.qml" }
+            Loader { active: win.currentTab === 3; source: "qrc:/qt/qml/DFDX047/src/qml/BenchmarksView.qml" }
+            Loader { active: win.currentTab === 4; source: "qrc:/qt/qml/DFDX047/src/qml/UpdatesView.qml" }
+            Loader { active: win.currentTab === 5; source: "qrc:/qt/qml/DFDX047/src/qml/BackupIdeasView.qml" }
+            Loader { active: win.currentTab === 6; source: "qrc:/qt/qml/DFDX047/src/qml/SettingsView.qml" }
         }
     }
 }

@@ -73,7 +73,8 @@ QString HtmlToMarkdown::convert(const QString& html, int maxChars)
     s.remove(commentRe);
     s.remove(noiseBlocksRe);
 
-    // Code blocks
+    // Code blocks: preserve with placeholders until after tag stripping
+    QStringList preservedCodeBlocks;
     static const QRegularExpression preRe(
         QStringLiteral("<pre\\b[^>]*>([\\s\\S]*?)</pre>"),
         QRegularExpression::CaseInsensitiveOption);
@@ -85,7 +86,9 @@ QString HtmlToMarkdown::convert(const QString& html, int maxChars)
             const auto m = it.next();
             out += s.mid(last, m.capturedStart() - last);
             const QString inner = stripTags(m.captured(1));
-            out += QStringLiteral("\n```\n") + inner + QStringLiteral("\n```\n");
+            const int idx = preservedCodeBlocks.size();
+            preservedCodeBlocks.append(QStringLiteral("\n```\n") + inner + QStringLiteral("\n```\n"));
+            out += QStringLiteral("\n@@DFDX_CODE_%1@@\n").arg(idx);
             last = m.capturedEnd();
         }
         out += s.mid(last);
@@ -148,6 +151,10 @@ QString HtmlToMarkdown::convert(const QString& html, int maxChars)
     s.replace(blockCloseRe, QStringLiteral("\n\n"));
     s.remove(anyTagRe);
     s = decodeEntities(s);
+
+    for (int i = 0; i < preservedCodeBlocks.size(); ++i) {
+        s.replace(QStringLiteral("@@DFDX_CODE_%1@@").arg(i), preservedCodeBlocks.at(i));
+    }
 
     // Clean blank lines & horizontal whitespace
     const QStringList lines = s.split(QLatin1Char('\n'));

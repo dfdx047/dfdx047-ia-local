@@ -2,6 +2,21 @@
 
 Todas as alterações notáveis do aplicativo **DFDX047** são registradas cronologicamente neste arquivo.
 
+## [1.0.0] — 2026-12-14 (Fase 4)
+### Adicionado
+- **Empacotamento Nativo Arch Linux:** `packaging/arch/PKGBUILD`, `packaging/arch/dfdx047-ai.desktop` e `scripts/install-local.sh` com backup automático do `.pkg.tar.zst` anterior em `backups/pkg_prev/`, gerando `dfdx047-ai-1.0.0-1-x86_64.pkg.tar.zst`.
+- **Suíte de Testes Unitários Reais (`tests/`, 6/6 passando no `ctest`):**
+  - `test_memory_isolation`: isolamento rigoroso (`project_only`, `global_and_project`, `global_only`, `off`) + espelho Markdown.
+  - `test_sse_parser`: chunks partidos, `: keep-alive`, `reasoning_content`, `content`, `tool_calls` multi-índice, `usage`/`timings` e `[DONE]`.
+  - `test_web_tools`: preservação de `<pre>`, remoção de ruído HTML→Markdown, truncamento e parser DuckDuckGo.
+  - `test_stt_lifecycle`: ciclo de transcrição sob demanda e auto-unload imediato (`0s`, sem processo residente).
+  - `test_bench_parser`: parsing dos logs reais de `/mnt/jogos/IA Local/benchmarks/`.
+  - `test_backup_restore`: ciclo completo `backup-dfdx047.sh` → destruição → `restore-dfdx047.sh` com verificação SHA-256 e integridade SQLite.
+- **STT CPU-Only Compilado (`scripts/setup-whisper-cpu.sh`):** `whisper.cpp` (`whisper-cli`) compilado em CPU pura (AVX2/AVX-512, `-DGGML_CUDA=OFF`) + modelo `ggml-small-q5_1.bin` em `/mnt/jogos/IA Local/cache/stt/`.
+- **Otimização de Memória & Validação Real em Hardware:** carregamento preguiçoso das abas secundárias via `Loader` e bloqueio de probe CUDA/VAAPI do plugin FFmpeg no startup (`QT_FFMPEG_DECODING_HW_DEVICE_TYPES=none`), alcançando:
+  - Modo GPU padrão: `39 MiB` VRAM (`nvidia-smi`), `94.8 MiB` PSS (`56.8 MiB` Private_Dirty; `222.8 MiB` RSS bruto com `.so`s compartilhados da NVIDIA).
+  - Modo `--software-render`: `0 MiB` VRAM, `118.7 MiB` RSS (`45.8 MiB` PSS / `24.2 MiB` Private_Dirty), retornando ao mesmo patamar imediatamente após transcrição STT em CPU.
+
 ## [0.4.0] — 2026-12-14 (Fase 3)
 ### Adicionado
 - **Scanner de Modelos e Perfis (`ModelScanner` + `ServerView.qml`):** detecção automática de `.basalt` e `.prof`, presets salvos com troca em 1 clique, editor visual de flags (`--max-context`, `--kv`, `--ram-reserve-mib`, `--vram-reserve-mib`, `--ple-io`, `--resident-experts`, `--drafter`, `--spec`, `--vision`, esforço) e alerta visual de proximidade ao teto de 30 GiB RAM / 16 GiB VRAM.

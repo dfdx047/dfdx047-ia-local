@@ -1,3 +1,4 @@
+import DFDX047
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
@@ -141,7 +142,7 @@ Rectangle {
                             Label {
                                 text: modelData.sizeText
                                 color: Theme.textMuted
-                                font.pixelSize: 9.5
+                                font.pixelSize: 10
                             }
                         }
 
@@ -177,7 +178,7 @@ Rectangle {
                           ? "🎙 Ouvindo (clique parar para transcrever)..."
                           : (whisperWorker.state === "transcribing" ? "⏳ Transcrevendo em CPU (0 VRAM)..." : whisperWorker.statusMessage)
                     color: Theme.textPrimary
-                    font.pixelSize: 11.5
+                    font.pixelSize: 12
                     Layout.fillWidth: true
                 }
 
@@ -201,7 +202,7 @@ Rectangle {
                     Layout.preferredHeight: 22
                     onClicked: whisperWorker.cancel()
                     background: Rectangle { radius: 4; color: Theme.bgSurface }
-                    contentItem: Label { text: "Cancelar"; color: Theme.textSecondary; font.pixelSize: 10.5; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
+                    contentItem: Label { text: "Cancelar"; color: Theme.textSecondary; font.pixelSize: 10; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
                 }
             }
         }
@@ -312,7 +313,7 @@ Rectangle {
                 background: Rectangle { radius: Theme.radiusSm; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                 contentItem: Label {
                     text: "Pensar: " + effortBox.displayText
-                    color: Theme.textSecondary; font.pixelSize: 11.5
+                    color: Theme.textSecondary; font.pixelSize: 12
                     verticalAlignment: Text.AlignVCenter; leftPadding: 8; rightPadding: 18
                 }
             }
@@ -326,7 +327,7 @@ Rectangle {
                 contentItem: Label {
                     text: "🌐 Web"
                     color: parent.checked ? Theme.textPrimary : Theme.textMuted
-                    font.pixelSize: 11.5; verticalAlignment: Text.AlignVCenter; leftPadding: 6; rightPadding: 6
+                    font.pixelSize: 12; verticalAlignment: Text.AlignVCenter; leftPadding: 6; rightPadding: 6
                 }
                 background: Rectangle {
                     radius: Theme.radiusSm
@@ -344,7 +345,7 @@ Rectangle {
                 contentItem: Label {
                     text: "🛠 Agente PC"
                     color: parent.checked ? Theme.textPrimary : Theme.textMuted
-                    font.pixelSize: 11.5; verticalAlignment: Text.AlignVCenter; leftPadding: 6; rightPadding: 6
+                    font.pixelSize: 12; verticalAlignment: Text.AlignVCenter; leftPadding: 6; rightPadding: 6
                 }
                 background: Rectangle {
                     radius: Theme.radiusSm
@@ -359,7 +360,7 @@ Rectangle {
                 onClicked: paramsPopup.open()
                 contentItem: Label {
                     text: "Ctx " + Math.round(app.currentContextLimit / 1024) + "k ▾"
-                    color: Theme.textSecondary; font.pixelSize: 11.5; font.family: Theme.fontMono
+                    color: Theme.textSecondary; font.pixelSize: 12; font.family: Theme.fontMono
                     leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter
                 }
                 background: Rectangle { radius: Theme.radiusSm; color: Theme.bgElevated; border.color: Theme.borderSubtle }
@@ -414,7 +415,7 @@ Rectangle {
             Button {
                 Layout.preferredHeight: 28
                 onClicked: serverManager.trimVram()
-                contentItem: Label { text: "Trim VRAM"; color: Theme.textSecondary; font.pixelSize: 11.5; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
+                contentItem: Label { text: "Trim VRAM"; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
                 background: Rectangle { radius: Theme.radiusSm; color: parent.hovered ? Theme.bgHover : Theme.bgElevated; border.color: Theme.borderSubtle }
             }
 
@@ -430,7 +431,7 @@ Rectangle {
                 }
                 contentItem: Label {
                     text: app.isGenerating ? "Parar" : "Enviar"
-                    color: Theme.textPrimary; font.pixelSize: 12.5; font.bold: true
+                    color: Theme.textPrimary; font.pixelSize: 12; font.bold: true
                     horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                 }
                 background: Rectangle {

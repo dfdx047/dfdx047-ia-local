@@ -1,3 +1,4 @@
+import DFDX047
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -5,6 +6,8 @@ import QtQuick.Layouts
 ColumnLayout {
     id: root
     spacing: 14
+
+    Component.onCompleted: benchRunner.reloadRuns()
 
     property int beforeIdx: Math.max(0, benchRunner.runs.length - 2)
     property int afterIdx: Math.max(0, benchRunner.runs.length - 1)
@@ -45,13 +48,13 @@ ColumnLayout {
                 text: "Religar Servidor"
                 onClicked: { benchRunner.dismissRestartPrompt(); serverManager.startServer(); }
                 background: Rectangle { radius: 5; color: Theme.accent }
-                contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 11.5; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
             }
             Button {
                 text: "Depois"
                 onClicked: benchRunner.dismissRestartPrompt()
                 background: Rectangle { radius: 5; color: Theme.bgElevated }
-                contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 11.5; leftPadding: 8; rightPadding: 8; verticalAlignment: Text.AlignVCenter }
+                contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 8; rightPadding: 8; verticalAlignment: Text.AlignVCenter }
             }
         }
     }
@@ -121,15 +124,15 @@ ColumnLayout {
                     color: (index === root.beforeIdx || index === root.afterIdx) ? Theme.bgElevated : "transparent"
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6; spacing: 8
-                        Label { text: modelData.label; color: Theme.textPrimary; font.pixelSize: 11.5; elide: Text.ElideRight; Layout.fillWidth: true }
-                        Label { text: Math.round(modelData.ppTps); color: Theme.textPrimary; font.family: Theme.fontMono; font.pixelSize: 11.5; Layout.preferredWidth: 70 }
-                        Label { text: modelData.tgConv.toFixed(0); color: Theme.textPrimary; font.family: Theme.fontMono; font.pixelSize: 11.5; Layout.preferredWidth: 65 }
-                        Label { text: modelData.tgStruct.toFixed(0); color: Theme.textPrimary; font.family: Theme.fontMono; font.pixelSize: 11.5; Layout.preferredWidth: 65 }
-                        Label { text: modelData.tgProse.toFixed(0); color: Theme.textPrimary; font.family: Theme.fontMono; font.pixelSize: 11.5; Layout.preferredWidth: 65 }
-                        Label { text: modelData.accConv.toFixed(1); color: Theme.textSecondary; font.family: Theme.fontMono; font.pixelSize: 11.5; Layout.preferredWidth: 55 }
-                        Label { text: modelData.peakVramMiB > 0 ? (modelData.peakVramMiB + "M") : "-"; color: Theme.textSecondary; font.family: Theme.fontMono; font.pixelSize: 11.5; Layout.preferredWidth: 70 }
-                        Label { text: modelData.peakRamMiB > 0 ? (modelData.peakRamMiB + "M") : "-"; color: Theme.textSecondary; font.family: Theme.fontMono; font.pixelSize: 11.5; Layout.preferredWidth: 70 }
-                        Label { text: modelData.ssdSpillGiB > 0 ? (modelData.ssdSpillGiB.toFixed(1) + "G") : "0"; color: modelData.ssdSpillGiB > 0 ? Theme.warning : Theme.success; font.family: Theme.fontMono; font.pixelSize: 11.5; Layout.preferredWidth: 55 }
+                        Label { text: modelData.label; color: Theme.textPrimary; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true }
+                        Label { text: Math.round(modelData.ppTps); color: Theme.textPrimary; font.family: Theme.fontMono; font.pixelSize: 12; Layout.preferredWidth: 70 }
+                        Label { text: modelData.tgConv.toFixed(0); color: Theme.textPrimary; font.family: Theme.fontMono; font.pixelSize: 12; Layout.preferredWidth: 65 }
+                        Label { text: modelData.tgStruct.toFixed(0); color: Theme.textPrimary; font.family: Theme.fontMono; font.pixelSize: 12; Layout.preferredWidth: 65 }
+                        Label { text: modelData.tgProse.toFixed(0); color: Theme.textPrimary; font.family: Theme.fontMono; font.pixelSize: 12; Layout.preferredWidth: 65 }
+                        Label { text: modelData.accConv.toFixed(1); color: Theme.textSecondary; font.family: Theme.fontMono; font.pixelSize: 12; Layout.preferredWidth: 55 }
+                        Label { text: modelData.peakVramMiB > 0 ? (modelData.peakVramMiB + "M") : "-"; color: Theme.textSecondary; font.family: Theme.fontMono; font.pixelSize: 12; Layout.preferredWidth: 70 }
+                        Label { text: modelData.peakRamMiB > 0 ? (modelData.peakRamMiB + "M") : "-"; color: Theme.textSecondary; font.family: Theme.fontMono; font.pixelSize: 12; Layout.preferredWidth: 70 }
+                        Label { text: modelData.ssdSpillGiB > 0 ? (modelData.ssdSpillGiB.toFixed(1) + "G") : "0"; color: modelData.ssdSpillGiB > 0 ? Theme.warning : Theme.success; font.family: Theme.fontMono; font.pixelSize: 12; Layout.preferredWidth: 55 }
                     }
                 }
             }

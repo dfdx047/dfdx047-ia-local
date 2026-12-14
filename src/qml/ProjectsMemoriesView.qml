@@ -1,3 +1,4 @@
+import DFDX047
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
@@ -70,7 +71,7 @@ Item {
                             projEditorPopup.open()
                         }
                         background: Rectangle { radius: 6; color: Theme.accent }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 11.5; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
                     }
                 }
 
@@ -128,13 +129,13 @@ Item {
                                         projEditorPopup.open();
                                     }
                                     background: Rectangle { radius: 4; color: Theme.bgHover }
-                                    contentItem: Label { text: "Editar"; color: Theme.textSecondary; font.pixelSize: 10.5; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
+                                    contentItem: Label { text: "Editar"; color: Theme.textSecondary; font.pixelSize: 10; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
                                 }
                                 Button {
                                     Layout.preferredHeight: 22
                                     onClicked: app.deleteProject(modelData.id)
                                     background: Rectangle { radius: 4; color: Theme.bgHover }
-                                    contentItem: Label { text: "✕"; color: Theme.danger; font.pixelSize: 10.5; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
+                                    contentItem: Label { text: "✕"; color: Theme.danger; font.pixelSize: 10; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
                                 }
                             }
 
@@ -142,7 +143,7 @@ Item {
                                 visible: modelData.workingDir.length > 0
                                 text: modelData.workingDir
                                 color: Theme.textMuted
-                                font.pixelSize: 10.5
+                                font.pixelSize: 10
                                 font.family: Theme.fontMono
                                 elide: Text.ElideMiddle
                                 Layout.fillWidth: true
@@ -151,7 +152,7 @@ Item {
                             Label {
                                 text: "Memória: " + modelData.memoryMode + " · Permissão: " + modelData.permissionMode
                                 color: Theme.textSecondary
-                                font.pixelSize: 10.5
+                                font.pixelSize: 10
                             }
                         }
                     }
@@ -188,7 +189,7 @@ Item {
                         text: "Exportar .md"
                         onClicked: memoryManager.syncMarkdownExports()
                         background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-                        contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 11.5; leftPadding: 8; rightPadding: 8; verticalAlignment: Text.AlignVCenter }
+                        contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 8; rightPadding: 8; verticalAlignment: Text.AlignVCenter }
                     }
 
                     Button {
@@ -202,7 +203,7 @@ Item {
                             memEditorPopup.open()
                         }
                         background: Rectangle { radius: 6; color: Theme.accent }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 11.5; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
                     }
                 }
 
@@ -215,20 +216,20 @@ Item {
                         text: "Todas"
                         onClicked: { root.memoryScopeFilter = ""; root.reloadMemories() }
                         background: Rectangle { radius: 6; color: root.memoryScopeFilter === "" ? Theme.accentMuted : Theme.bgElevated; border.color: root.memoryScopeFilter === "" ? Theme.accent : Theme.borderSubtle }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 11.5; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
                     }
                     Button {
                         text: "Global"
                         onClicked: { root.memoryScopeFilter = "global"; root.reloadMemories() }
                         background: Rectangle { radius: 6; color: root.memoryScopeFilter === "global" ? Theme.accentMuted : Theme.bgElevated; border.color: root.memoryScopeFilter === "global" ? Theme.accent : Theme.borderSubtle }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 11.5; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
                     }
                     Button {
                         text: root.selectedProjectId > 0 ? ("Projeto #" + root.selectedProjectId) : "Projeto Atual"
                         enabled: root.selectedProjectId > 0
                         onClicked: { root.memoryScopeFilter = "project"; root.reloadMemories() }
                         background: Rectangle { radius: 6; color: root.memoryScopeFilter === "project" ? Theme.accentMuted : Theme.bgElevated; border.color: root.memoryScopeFilter === "project" ? Theme.accent : Theme.borderSubtle }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 11.5; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
                     }
 
                     TextField {
@@ -244,7 +245,7 @@ Item {
                 Label {
                     text: "Espelho Markdown: " + settings.dataDir + "/memories_export/"
                     color: Theme.textMuted
-                    font.pixelSize: 10.5
+                    font.pixelSize: 10
                     font.family: Theme.fontMono
                 }
 
@@ -300,7 +301,7 @@ Item {
                                     Layout.preferredHeight: 22
                                     onClicked: memoryManager.togglePin(modelData.id)
                                     background: Rectangle { radius: 4; color: Theme.bgElevated }
-                                    contentItem: Label { text: modelData.pinned ? "★ Fixada" : "☆ Fixar"; color: modelData.pinned ? Theme.warning : Theme.textMuted; font.pixelSize: 10.5; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
+                                    contentItem: Label { text: modelData.pinned ? "★ Fixada" : "☆ Fixar"; color: modelData.pinned ? Theme.warning : Theme.textMuted; font.pixelSize: 10; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
                                 }
                                 Button {
                                     Layout.preferredHeight: 22
@@ -312,13 +313,13 @@ Item {
                                         memEditorPopup.open()
                                     }
                                     background: Rectangle { radius: 4; color: Theme.bgElevated }
-                                    contentItem: Label { text: "Editar"; color: Theme.textSecondary; font.pixelSize: 10.5; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
+                                    contentItem: Label { text: "Editar"; color: Theme.textSecondary; font.pixelSize: 10; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
                                 }
                                 Button {
                                     Layout.preferredHeight: 22
                                     onClicked: memoryManager.removeMemory(modelData.id)
                                     background: Rectangle { radius: 4; color: Theme.bgElevated }
-                                    contentItem: Label { text: "✕"; color: Theme.danger; font.pixelSize: 10.5; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
+                                    contentItem: Label { text: "✕"; color: Theme.danger; font.pixelSize: 10; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
                                 }
                             }
 
@@ -367,14 +368,14 @@ Item {
                 Button { text: "Arquivo..."; onClicked: rulesFileDialog.open() }
             }
 
-            Label { text: "Isolamento de Memória:"; color: Theme.textSecondary; font.pixelSize: 11.5 }
+            Label { text: "Isolamento de Memória:"; color: Theme.textSecondary; font.pixelSize: 12 }
             ComboBox {
                 id: projMemMode
                 Layout.fillWidth: true
                 model: ["project_only (Isolado do Projeto)", "global_and_project (Global + Projeto)", "global_only (Somente Global)", "off (Sem Memória)"]
             }
 
-            Label { text: "Permissões do Agente Local:"; color: Theme.textSecondary; font.pixelSize: 11.5 }
+            Label { text: "Permissões do Agente Local:"; color: Theme.textSecondary; font.pixelSize: 12 }
             ComboBox {
                 id: projPermMode
                 Layout.fillWidth: true

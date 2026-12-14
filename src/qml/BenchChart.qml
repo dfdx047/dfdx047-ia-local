@@ -1,3 +1,4 @@
+import DFDX047
 import QtQuick
 
 Canvas {

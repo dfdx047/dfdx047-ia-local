@@ -1,3 +1,4 @@
+import DFDX047
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -430,7 +431,7 @@ Item {
                     Layout.fillWidth: true
                     text: segText
                     color: "#E2E8F0"
-                    font.pixelSize: 12.5
+                    font.pixelSize: 12
                     font.family: Theme.fontMono
                     wrapMode: TextEdit.WrapAnywhere
                     readOnly: true

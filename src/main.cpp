@@ -25,7 +25,7 @@
 #include <cstring>
 
 #ifndef DFDX047_VERSION
-#define DFDX047_VERSION "0.4.0"
+#define DFDX047_VERSION "1.0.0"
 #endif
 
 int main(int argc, char* argv[])
@@ -47,6 +47,12 @@ int main(int argc, char* argv[])
     auto platform = dfdx::PlatformBridge::create();
     const QString baseDir = platform->defaultBaseDir();
     const QString dataDir = cliDataDir.isEmpty() ? platform->defaultDataDir() : cliDataDir;
+
+    // Prevent Qt6 Multimedia FFmpeg plugin from probing CUDA/VAAPI/LLVM at startup (saves ~70+ MiB RSS)
+    qputenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "none");
+    qputenv("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", "none");
+    qputenv("QT_FFMPEG_DISABLE_ENCODER_PROBE", "1");
+    qputenv("QT_DISABLE_HW_TEXTURES_CONVERSION", "1");
 
     if (cliSoftwareRender || dfdx::AppSettings::peekSoftwareRender(dataDir)) {
         qputenv("QSG_RHI_BACKEND", "software");

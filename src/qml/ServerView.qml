@@ -1,3 +1,4 @@
+import DFDX047
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -31,7 +32,7 @@ ScrollView {
                           ? ("Conexão Remota: " + settings.serverBaseUrl)
                           : ("Local Gerenciado: " + settings.serverBaseUrl)
                     color: Theme.textSecondary
-                    font.pixelSize: 12.5
+                    font.pixelSize: 12
                 }
             }
 
@@ -181,7 +182,7 @@ ScrollView {
                         text: "Reescanear Modelos"
                         onClicked: modelScanner.rescan()
                         background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-                        contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 11.5; leftPadding: 8; rightPadding: 8; verticalAlignment: Text.AlignVCenter }
+                        contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 8; rightPadding: 8; verticalAlignment: Text.AlignVCenter }
                     }
                     Button {
                         text: "+ Novo Perfil"
@@ -197,7 +198,7 @@ ScrollView {
                             })
                         }
                         background: Rectangle { radius: 6; color: Theme.accent }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 11.5; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
                     }
                 }
 
@@ -212,7 +213,7 @@ ScrollView {
                             Label {
                                 id: modLbl; anchors.centerIn: parent
                                 text: "📦 " + modelData.name + " (" + modelData.sizeGiB.toFixed(1) + " GiB)"
-                                color: Theme.textSecondary; font.pixelSize: 10.5; font.family: Theme.fontMono
+                                color: Theme.textSecondary; font.pixelSize: 10; font.family: Theme.fontMono
                             }
                         }
                     }
@@ -224,7 +225,7 @@ ScrollView {
                             Label {
                                 id: profLbl; anchors.centerIn: parent
                                 text: "🧭 " + modelData.name
-                                color: Theme.textMuted; font.pixelSize: 10.5; font.family: Theme.fontMono
+                                color: Theme.textMuted; font.pixelSize: 10; font.family: Theme.fontMono
                             }
                         }
                     }
@@ -320,7 +321,7 @@ ScrollView {
                     TextEdit {
                         width: parent.width
                         text: serverManager.logText
-                        color: "#CBD5E1"; font.pixelSize: 11.5; font.family: Theme.fontMono
+                        color: "#CBD5E1"; font.pixelSize: 12; font.family: Theme.fontMono
                         readOnly: true; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere
                     }
                 }
@@ -374,41 +375,41 @@ ScrollView {
 
             GridLayout {
                 Layout.fillWidth: true; columns: 2; columnSpacing: 10; rowSpacing: 6
-                Label { text: "Host:"; color: Theme.textSecondary; font.pixelSize: 11.5 }
+                Label { text: "Host:"; color: Theme.textSecondary; font.pixelSize: 12 }
                 TextField { id: edHost; Layout.fillWidth: true; color: Theme.textPrimary; background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle } }
 
-                Label { text: "Porta:"; color: Theme.textSecondary; font.pixelSize: 11.5 }
+                Label { text: "Porta:"; color: Theme.textSecondary; font.pixelSize: 12 }
                 SpinBox { id: edPort; from: 1; to: 65535; editable: true }
 
-                Label { text: "Modelo .basalt:"; color: Theme.textSecondary; font.pixelSize: 11.5; visible: !edRemote.checked }
+                Label { text: "Modelo .basalt:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
                 TextField { id: edModelPath; Layout.fillWidth: true; visible: !edRemote.checked; color: Theme.textPrimary; background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle } }
 
-                Label { text: "Perfil .prof:"; color: Theme.textSecondary; font.pixelSize: 11.5; visible: !edRemote.checked }
+                Label { text: "Perfil .prof:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
                 TextField { id: edProfPath; Layout.fillWidth: true; visible: !edRemote.checked; color: Theme.textPrimary; background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle } }
 
-                Label { text: "Contexto:"; color: Theme.textSecondary; font.pixelSize: 11.5; visible: !edRemote.checked }
+                Label { text: "Contexto:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
                 ComboBox { id: edCtx; visible: !edRemote.checked; model: ["32k (32768)", "64k (65536)", "128k (131072)", "256k (262144)"] }
 
-                Label { text: "KV Cache:"; color: Theme.textSecondary; font.pixelSize: 11.5; visible: !edRemote.checked }
+                Label { text: "KV Cache:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
                 ComboBox { id: edKv; visible: !edRemote.checked; model: ["int8", "k8v4", "k8v5", "fp16"] }
 
-                Label { text: "--ram-reserve-mib:"; color: Theme.textSecondary; font.pixelSize: 11.5; visible: !edRemote.checked }
+                Label { text: "--ram-reserve-mib:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
                 ComboBox { id: edRamRes; visible: !edRemote.checked; model: ["3072", "4096", "5120", "6144"] }
 
-                Label { text: "--vram-reserve-mib:"; color: Theme.textSecondary; font.pixelSize: 11.5; visible: !edRemote.checked }
+                Label { text: "--vram-reserve-mib:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
                 SpinBox { id: edVramRes; visible: !edRemote.checked; from: 0; to: 4096; stepSize: 256 }
 
-                Label { text: "--ple-io:"; color: Theme.textSecondary; font.pixelSize: 11.5; visible: !edRemote.checked }
+                Label { text: "--ple-io:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
                 ComboBox { id: edPle; visible: !edRemote.checked; model: ["direct", "ram"] }
 
-                Label { text: "Drafter / Spec:"; color: Theme.textSecondary; font.pixelSize: 11.5; visible: !edRemote.checked }
+                Label { text: "Drafter / Spec:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
                 RowLayout {
                     visible: !edRemote.checked
                     ComboBox { id: edDrafter; model: ["dflash2", "mtp", "auto", "none"] }
                     SpinBox { id: edSpec; from: 1; to: 16 }
                 }
 
-                Label { text: "Visão / Esforço:"; color: Theme.textSecondary; font.pixelSize: 11.5; visible: !edRemote.checked }
+                Label { text: "Visão / Esforço:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
                 RowLayout {
                     visible: !edRemote.checked
                     ComboBox { id: edVision; model: ["dynamic", "off"] }

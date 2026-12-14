@@ -19,7 +19,6 @@ BenchRunner::BenchRunner(AppSettings* settings,
 {
     m_sampleTimer.setInterval(500);
     connect(&m_sampleTimer, &QTimer::timeout, this, &BenchRunner::sampleHardware);
-    reloadRuns();
 }
 
 void BenchRunner::reloadRuns()

@@ -1,3 +1,4 @@
+import DFDX047
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -36,7 +37,7 @@ ScrollView {
                     text: "Usar servidor remoto (ex.: túnel SSH ou LAN no macOS)"
                     checked: settings.isRemote
                     onToggled: settings.isRemote = checked
-                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12.5; leftPadding: parent.indicator.width + 6; verticalAlignment: Text.AlignVCenter }
+                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: parent.indicator.width + 6; verticalAlignment: Text.AlignVCenter }
                 }
 
                 GridLayout {
@@ -99,11 +100,11 @@ ScrollView {
                     text: "Modo Zero VRAM (QSG_RHI_BACKEND=software — requer reiniciar o app)"
                     checked: settings.softwareRender
                     onToggled: settings.softwareRender = checked
-                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12.5; leftPadding: parent.indicator.width + 6; verticalAlignment: Text.AlignVCenter }
+                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: parent.indicator.width + 6; verticalAlignment: Text.AlignVCenter }
                 }
                 Label {
                     text: "Plataforma atual: " + app.platformName
-                    color: Theme.textMuted; font.pixelSize: 11.5
+                    color: Theme.textMuted; font.pixelSize: 12
                 }
             }
         }
@@ -127,7 +128,7 @@ ScrollView {
                         enabled: whisperWorker.state !== "installing"
                         onClicked: whisperWorker.installWhisperCpu()
                         background: Rectangle { radius: 6; color: Theme.accent }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 11.5; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
                     }
                 }
 
@@ -135,7 +136,7 @@ ScrollView {
                     text: "Binário: " + (whisperWorker.binaryAvailable ? "OK" : "Não instalado")
                           + "  |  Modelo: " + (whisperWorker.modelAvailable ? "OK (" + settings.sttModel + ")" : "Ausente")
                     color: (whisperWorker.binaryAvailable && whisperWorker.modelAvailable) ? Theme.success : Theme.warning
-                    font.pixelSize: 11.5
+                    font.pixelSize: 12
                 }
 
                 GridLayout {

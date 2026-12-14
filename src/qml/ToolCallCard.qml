@@ -1,3 +1,4 @@
+import DFDX047
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -63,7 +64,7 @@ Rectangle {
                 Label {
                     text: root.summary
                     color: Theme.textSecondary
-                    font.pixelSize: 11.5
+                    font.pixelSize: 12
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
@@ -100,7 +101,7 @@ Rectangle {
             Label {
                 text: "Permitir esta ação local?"
                 color: Theme.warning
-                font.pixelSize: 11.5
+                font.pixelSize: 12
                 Layout.fillWidth: true
             }
 
@@ -108,14 +109,14 @@ Rectangle {
                 Layout.preferredHeight: 26
                 onClicked: agentRunner.approvePending(root.toolId)
                 background: Rectangle { radius: 5; color: Theme.success }
-                contentItem: Label { text: "Aprovar"; color: "#0B140E"; font.bold: true; font.pixelSize: 11.5; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                contentItem: Label { text: "Aprovar"; color: "#0B140E"; font.bold: true; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
             }
 
             Button {
                 Layout.preferredHeight: 26
                 onClicked: agentRunner.denyPending(root.toolId)
                 background: Rectangle { radius: 5; color: Theme.bgElevated; border.color: Theme.danger }
-                contentItem: Label { text: "Recusar"; color: Theme.danger; font.bold: true; font.pixelSize: 11.5; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                contentItem: Label { text: "Recusar"; color: Theme.danger; font.bold: true; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
             }
         }
 
