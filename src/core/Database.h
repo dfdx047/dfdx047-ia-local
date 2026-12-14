@@ -60,6 +60,9 @@ struct ProjectRecord {
     QString description;
     QString workingDir;
     QString rulesFile;
+    QString instructions;
+    QString contextFilesJson = QStringLiteral("[]");
+    QString defaultExecutionMode; // empty = inherit global, or "chat" | "plan" | "agent"
     MemoryMode memoryMode = MemoryMode::ProjectOnly;
     PermissionMode permissionMode = PermissionMode::ReadFreeAskWriteShell;
     QString createdAt;
@@ -76,6 +79,7 @@ struct ChatRecord {
     bool agentModeEnabled = false;
     QString executionMode; // "chat" | "plan" | "agent" (empty = infer from agentModeEnabled)
     int contextLimit = 262144;
+    bool pinned = false;
     QString createdAt;
     QString updatedAt;
 };

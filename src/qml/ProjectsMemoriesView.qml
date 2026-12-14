@@ -6,341 +6,833 @@ import QtQuick.Layouts
 
 Item {
     id: root
+    objectName: "projectsWorkspaceView"
+    clip: true
 
-    property var selectedProjectId: app.currentProjectId
-    property string memoryScopeFilter: "" // "" | "global" | "project"
-    property string memorySearch: ""
+    signal openChatRequested()
+    signal openGlobalMemoryRequested()
 
-    function reloadMemories() {
-        memoryManager.refresh(memoryScopeFilter,
-                              memoryScopeFilter === "project" ? selectedProjectId : 0,
-                              memorySearch);
+    property var selectedProjectId: app.currentProjectId > 0
+                                    ? app.currentProjectId
+                                    : (app.projects.length > 0 ? app.projects[0].id : 0)
+    // 0: Instruções & Contexto | 1: Memória do Projeto | 2: Configurações
+    property int workspaceTab: 0
+    property string projMemorySearch: ""
+    property bool instructionsSavedToast: false
+    property bool settingsSavedToast: false
+
+    readonly property var selectedProject: {
+        for (var i = 0; i < app.projects.length; ++i) {
+            if (app.projects[i].id === root.selectedProjectId) return app.projects[i];
+        }
+        return null;
     }
 
-    Component.onCompleted: reloadMemories()
+    function memoryPolicyLabel(code) {
+        if (code === "project_only") return "Isolada (Projeto)";
+        if (code === "global_only") return "Memória Global";
+        if (code === "global_and_project") return "Global + Projeto";
+        if (code === "off") return "Sem Memória";
+        return code || "Isolada (Projeto)";
+    }
+
+    function syncSelectedProjectFields() {
+        var p = root.selectedProject;
+        if (!p) return;
+        wsInstructionsArea.text = p.instructions || "";
+        cfgName.text = p.name || "";
+        cfgDesc.text = p.description || "";
+        cfgWorkDir.text = p.workingDir || "";
+        cfgRulesFile.text = p.rulesFile || "";
+        var memKeys = ["project_only", "global_only", "global_and_project", "off"];
+        cfgMemMode.currentIndex = Math.max(0, memKeys.indexOf(p.memoryMode));
+        var execKeys = ["", "chat", "plan", "agent"];
+        cfgExecMode.currentIndex = Math.max(0, execKeys.indexOf(p.defaultExecutionMode || ""));
+        var permKeys = ["ask_all", "read_free", "autonomous"];
+        cfgPermMode.currentIndex = Math.max(0, permKeys.indexOf(p.permissionMode));
+        reloadProjectMemories();
+    }
+
+    function reloadProjectMemories() {
+        if (root.selectedProjectId > 0) {
+            memoryManager.refresh("project", root.selectedProjectId, root.projMemorySearch);
+        } else {
+            memoryManager.refresh("project", -1, "");
+        }
+    }
+
+    onSelectedProjectIdChanged: syncSelectedProjectFields()
+
+    Connections {
+        target: app
+        function onProjectsChanged() {
+            if (!root.selectedProject && app.projects.length > 0) {
+                root.selectedProjectId = app.projects[0].id;
+            }
+            root.syncSelectedProjectFields();
+        }
+    }
+
+    Component.onCompleted: syncSelectedProjectFields()
+
+    Timer {
+        id: instrToastTimer
+        interval: 1800
+        onTriggered: root.instructionsSavedToast = false
+    }
+
+    Timer {
+        id: cfgToastTimer
+        interval: 1800
+        onTriggered: root.settingsSavedToast = false
+    }
 
     FolderDialog {
-        id: workDirDialog
-        onAccepted: projWorkDir.text = selectedFolder.toString().replace("file://", "")
+        id: newWorkDirDialog
+        onAccepted: newProjWorkDir.text = selectedFolder.toString().replace("file://", "")
+    }
+
+    FolderDialog {
+        id: cfgWorkDirDialog
+        onAccepted: cfgWorkDir.text = selectedFolder.toString().replace("file://", "")
     }
 
     FileDialog {
-        id: rulesFileDialog
+        id: cfgRulesFileDialog
         currentFolder: "file://" + settings.configsDir
-        nameFilters: ["Markdown (*.md)", "All files (*)"]
-        onAccepted: projRulesFile.text = selectedFile.toString().replace("file://", "")
+        nameFilters: ["Markdown (*.md)", "Todos (*)"]
+        onAccepted: cfgRulesFile.text = selectedFile.toString().replace("file://", "")
+    }
+
+    FileDialog {
+        id: contextFileDialog
+        title: "Anexar Arquivo de Contexto ao Projeto"
+        nameFilters: ["Documentos (*.md *.txt *.json *.yaml *.yml *.csv *.xml *.toml)", "Todos (*)"]
+        onAccepted: {
+            if (root.selectedProjectId > 0) {
+                for (var i = 0; i < selectedFiles.length; ++i) {
+                    app.addProjectContextFile(root.selectedProjectId, selectedFiles[i].toString());
+                }
+            }
+        }
     }
 
     RowLayout {
         anchors.fill: parent
-        anchors.margins: 18
+        anchors.margins: 20
         spacing: 16
 
-        // LEFT COLUMN: Projects Manager
-        Rectangle {
-            Layout.preferredWidth: 380
+        // LEFT COLUMN: Projects List
+        GlassSurface {
+            variant: "card"
+            Layout.preferredWidth: root.width < 760 ? 205 : Math.min(300, Math.max(220, Math.round(root.width * 0.29)))
+            Layout.minimumWidth: 196
             Layout.fillHeight: true
-            radius: Theme.radiusMd
-            color: Theme.bgSurface
-            border.color: Theme.borderSubtle
+            clip: true
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: 12
-                spacing: 10
+                anchors.margins: 14
+                spacing: 12
 
                 RowLayout {
                     Layout.fillWidth: true
+                    spacing: 8
+                    AppIcon { name: "folder"; size: Theme.iconMd; color: Theme.accent }
                     Label {
                         text: "Projetos"
                         color: Theme.textPrimary
                         font.pixelSize: 16
-                        font.bold: true
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
                         Layout.fillWidth: true
                     }
-                    Button {
-                        text: "+ Novo Projeto"
+                    UiButton {
+                        text: "Novo"
+                        iconName: "plus"
+                        variant: "primary"
+                        compact: true
                         onClicked: {
-                            projIdField.text = "0"
-                            projName.text = ""
-                            projDesc.text = ""
-                            projWorkDir.text = ""
-                            projRulesFile.text = settings.configsDir + "/OPENCODE_CORE_RULES.md"
-                            projMemMode.currentIndex = 0
-                            projPermMode.currentIndex = 1
-                            projEditorPopup.open()
+                            newProjName.text = "";
+                            newProjDesc.text = "";
+                            newProjWorkDir.text = "";
+                            newProjMemMode.currentIndex = 0;
+                            newProjExecMode.currentIndex = 0;
+                            newProjPopup.open();
+                            newProjName.forceActiveFocus();
                         }
-                        background: Rectangle { radius: 6; color: Theme.accent }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
                     }
                 }
 
                 ListView {
+                    id: projectsList
+                    objectName: "projectsListView"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
-                    spacing: 6
-                    maximumFlickVelocity: 5000
-                    flickDeceleration: 2500
+                    spacing: 8
+                    boundsBehavior: Flickable.StopAtBounds
                     model: app.projects
-                    FastScroll { flickable: parent; stepPx: 140 }
 
-                    delegate: Rectangle {
-                        width: ListView.view.width
-                        implicitHeight: pCol.implicitHeight + 14
+                    SmoothWheelHandler { flickable: projectsList; stepPx: 130 }
+                    ScrollBar.vertical: StyledScrollBar {}
+
+                    Label {
+                        anchors.centerIn: parent
+                        width: parent.width - 24
+                        visible: projectsList.count === 0
+                        text: "Nenhum projeto criado.\nCrie um projeto para definir instruções Markdown, arquivos de contexto e política de memória."
+                        color: Theme.textMuted
+                        font.pixelSize: 12
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                    }
+
+                    delegate: GlassSurface {
+                        variant: modelData.id === root.selectedProjectId ? "elevated" : "card"
+                        accentBordered: modelData.id === root.selectedProjectId
+                        hovered: projRowHover.hovered
+                        width: ListView.view ? (ListView.view.width - 10) : 240
+                        implicitHeight: pCol.implicitHeight + 18
                         radius: Theme.radiusSm
-                        color: modelData.id === root.selectedProjectId ? Theme.bgElevated : Theme.bgBase
-                        border.color: modelData.id === root.selectedProjectId ? Theme.accent : Theme.borderSubtle
+                        clip: true
+
+                        HoverHandler { id: projRowHover }
 
                         MouseArea {
                             anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                root.selectedProjectId = modelData.id
-                                app.selectProject(modelData.id)
-                                root.reloadMemories()
+                                root.selectedProjectId = modelData.id;
+                                app.selectProject(modelData.id);
                             }
                         }
 
                         ColumnLayout {
                             id: pCol
-                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                            anchors.margins: 8
-                            spacing: 4
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 10
+                            spacing: 5
 
                             RowLayout {
                                 Layout.fillWidth: true
+                                spacing: 4
                                 Label {
                                     text: modelData.name
                                     color: Theme.textPrimary
-                                    font.bold: true
+                                    font.weight: Font.DemiBold
                                     font.pixelSize: 13
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
                                 }
-                                Button {
-                                    Layout.preferredHeight: 22
-                                    onClicked: {
-                                        projIdField.text = String(modelData.id)
-                                        projName.text = modelData.name
-                                        projDesc.text = modelData.description
-                                        projWorkDir.text = modelData.workingDir
-                                        projRulesFile.text = modelData.rulesFile
-                                        var memList = ["project_only", "global_and_project", "global_only", "off"];
-                                        projMemMode.currentIndex = Math.max(0, memList.indexOf(modelData.memoryMode));
-                                        var permList = ["ask_all", "read_free", "autonomous"];
-                                        projPermMode.currentIndex = Math.max(0, permList.indexOf(modelData.permissionMode));
-                                        projEditorPopup.open();
-                                    }
-                                    background: Rectangle { radius: 4; color: Theme.bgHover }
-                                    contentItem: Label { text: "Editar"; color: Theme.textSecondary; font.pixelSize: 10; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
-                                }
-                                Button {
-                                    Layout.preferredHeight: 22
+                                ToolButton {
+                                    Layout.preferredHeight: 24
                                     Layout.preferredWidth: 24
+                                    hoverEnabled: true
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: "Excluir projeto"
                                     onClicked: app.deleteProject(modelData.id)
-                                    background: Rectangle { radius: 4; color: Theme.bgHover }
-                                    contentItem: Item { OutlineIcon { anchors.centerIn: parent; name: "close"; size: 11 } }
+                                    background: Rectangle { radius: 4; color: parent.hovered ? Theme.dangerMuted : "transparent" }
+                                    contentItem: Item { AppIcon { anchors.centerIn: parent; name: "trash"; size: 12; color: parent.hovered ? Theme.danger : Theme.textMuted } }
                                 }
                             }
 
                             Label {
-                                visible: modelData.workingDir.length > 0
-                                text: modelData.workingDir
-                                color: Theme.textMuted
-                                font.pixelSize: 10
-                                font.family: Theme.fontMono
-                                elide: Text.ElideMiddle
+                                visible: modelData.description && modelData.description.length > 0
+                                text: modelData.description
+                                color: Theme.textSecondary
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
-
-                            Label {
-                                text: "Memória: " + modelData.memoryMode + " · Permissão: " + modelData.permissionMode
-                                color: Theme.textSecondary
-                                font.pixelSize: 10
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // RIGHT COLUMN: 2-Layer Memory Manager
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            radius: Theme.radiusMd
-            color: Theme.bgSurface
-            border.color: Theme.borderSubtle
-
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: 12
-                spacing: 10
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-
-                    Label {
-                        text: "Memória Persistente (Global & Por Projeto)"
-                        color: Theme.textPrimary
-                        font.pixelSize: 16
-                        font.bold: true
-                        Layout.fillWidth: true
-                    }
-
-                    Button {
-                        text: "Exportar .md"
-                        onClicked: memoryManager.syncMarkdownExports()
-                        background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-                        contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 8; rightPadding: 8; verticalAlignment: Text.AlignVCenter }
-                    }
-
-                    Button {
-                        text: "+ Nova Memória"
-                        onClicked: {
-                            memIdField.text = "0"
-                            memTitle.text = ""
-                            memContent.text = ""
-                            memPinned.checked = false
-                            memScopeBox.currentIndex = (root.selectedProjectId > 0) ? 1 : 0
-                            memEditorPopup.open()
-                        }
-                        background: Rectangle { radius: 6; color: Theme.accent }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
-                    }
-                }
-
-                // Filters Row
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-
-                    Button {
-                        text: "Todas"
-                        onClicked: { root.memoryScopeFilter = ""; root.reloadMemories() }
-                        background: Rectangle { radius: 6; color: root.memoryScopeFilter === "" ? Theme.accentMuted : Theme.bgElevated; border.color: root.memoryScopeFilter === "" ? Theme.accent : Theme.borderSubtle }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
-                    }
-                    Button {
-                        text: "Global"
-                        onClicked: { root.memoryScopeFilter = "global"; root.reloadMemories() }
-                        background: Rectangle { radius: 6; color: root.memoryScopeFilter === "global" ? Theme.accentMuted : Theme.bgElevated; border.color: root.memoryScopeFilter === "global" ? Theme.accent : Theme.borderSubtle }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
-                    }
-                    Button {
-                        text: root.selectedProjectId > 0 ? ("Projeto #" + root.selectedProjectId) : "Projeto Atual"
-                        enabled: root.selectedProjectId > 0
-                        onClicked: { root.memoryScopeFilter = "project"; root.reloadMemories() }
-                        background: Rectangle { radius: 6; color: root.memoryScopeFilter === "project" ? Theme.accentMuted : Theme.bgElevated; border.color: root.memoryScopeFilter === "project" ? Theme.accent : Theme.borderSubtle }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
-                    }
-
-                    TextField {
-                        Layout.fillWidth: true
-                        placeholderText: "Buscar memórias..."
-                        placeholderTextColor: Theme.textMuted
-                        color: Theme.textPrimary
-                        onTextChanged: { root.memorySearch = text; root.reloadMemories() }
-                        background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-                    }
-                }
-
-                Label {
-                    text: "Espelho Markdown: " + settings.dataDir + "/memories_export/"
-                    color: Theme.textMuted
-                    font.pixelSize: 10
-                    font.family: Theme.fontMono
-                }
-
-                ListView {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    spacing: 8
-                    maximumFlickVelocity: 5000
-                    flickDeceleration: 2500
-                    model: memoryManager.memories
-                    FastScroll { flickable: parent; stepPx: 145 }
-
-                    delegate: Rectangle {
-                        width: ListView.view.width
-                        implicitHeight: mCol.implicitHeight + 16
-                        radius: Theme.radiusSm
-                        color: Theme.bgBase
-                        border.color: modelData.pinned ? Theme.accent : Theme.borderSubtle
-
-                        ColumnLayout {
-                            id: mCol
-                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                            anchors.margins: 8
-                            spacing: 4
 
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 6
-
                                 Rectangle {
-                                    height: 20
-                                    width: scopeLbl.implicitWidth + 12
-                                    radius: 10
-                                    color: modelData.scope === "project" ? Theme.accentMuted : Theme.bgElevated
+                                    Layout.preferredHeight: 18
+                                    Layout.preferredWidth: polLbl.implicitWidth + 10
+                                    radius: 9
+                                    color: Theme.accentMuted
+                                    border.color: Theme.accentBorder
                                     Label {
-                                        id: scopeLbl
+                                        id: polLbl
                                         anchors.centerIn: parent
-                                        text: modelData.scope === "project" ? ("Projeto #" + modelData.projectId) : "Global"
-                                        color: modelData.scope === "project" ? Theme.accent : Theme.info
+                                        text: root.memoryPolicyLabel(modelData.memoryMode)
+                                        color: Theme.accentText
                                         font.pixelSize: 10
-                                        font.bold: true
+                                        font.weight: Font.Medium
+                                    }
+                                }
+                                Label {
+                                    visible: modelData.contextFiles && modelData.contextFiles.length > 0
+                                    text: modelData.contextFiles.length + " arq."
+                                    color: Theme.textMuted
+                                    font.pixelSize: 10
+                                    font.family: Theme.fontMono
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // RIGHT COLUMN: Dedicated Project Workspace
+        GlassSurface {
+            variant: "card"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.fillHeight: true
+            clip: true
+
+            // Empty State when no project is selected
+            ColumnLayout {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 48, 420)
+                visible: root.selectedProject === null
+                spacing: 12
+
+                AppIcon { name: "folder"; size: 32; color: Theme.accent; Layout.alignment: Qt.AlignHCenter }
+                Label {
+                    text: "Workspace de Projetos"
+                    color: Theme.textPrimary
+                    font.pixelSize: 18
+                    font.weight: Font.DemiBold
+                    Layout.alignment: Qt.AlignHCenter
+                }
+                Label {
+                    text: "Selecione um projeto à esquerda ou crie um novo para editar instruções Markdown, anexar arquivos de contexto, configurar política de memória e organizar seus chats."
+                    color: Theme.textSecondary
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
+                    Layout.fillWidth: true
+                }
+                UiButton {
+                    text: "Criar Primeiro Projeto"
+                    iconName: "plus"
+                    variant: "primary"
+                    Layout.alignment: Qt.AlignHCenter
+                    onClicked: {
+                        newProjName.text = "";
+                        newProjDesc.text = "";
+                        newProjWorkDir.text = "";
+                        newProjMemMode.currentIndex = 0;
+                        newProjExecMode.currentIndex = 0;
+                        newProjPopup.open();
+                        newProjName.forceActiveFocus();
+                    }
+                }
+            }
+
+            // Active Project Workspace
+            ColumnLayout {
+                visible: root.selectedProject !== null
+                anchors.fill: parent
+                anchors.margins: 16
+                spacing: 12
+
+                // Workspace Header
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: 10
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 120
+                        spacing: 2
+                        Label {
+                            text: root.selectedProject ? root.selectedProject.name : ""
+                            color: Theme.textPrimary
+                            font.pixelSize: 18
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                        }
+                        Label {
+                            text: root.selectedProject
+                                  ? ("Política de Memória: " + root.memoryPolicyLabel(root.selectedProject.memoryMode)
+                                     + (root.selectedProject.workingDir ? ("  ·  " + root.selectedProject.workingDir) : ""))
+                                  : ""
+                            color: Theme.textSecondary
+                            font.pixelSize: 11
+                            elide: Text.ElideMiddle
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                        }
+                    }
+
+                    UiButton {
+                        text: "Abrir Chat"
+                        iconName: "chat"
+                        variant: "primary"
+                        compact: true
+                        onClicked: {
+                            if (root.selectedProject) {
+                                app.selectProject(root.selectedProject.id);
+                                root.openChatRequested();
+                            }
+                        }
+                    }
+                }
+
+                // Internal Project Workspace Sub-Tabs (wraps gracefully on 940px windows)
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        model: [
+                            { idx: 0, icon: "plan",     label: "Instruções & Contexto" },
+                            { idx: 1, icon: "sparkles", label: "Memória do Projeto" },
+                            { idx: 2, icon: "sliders",  label: "Configurações" }
+                        ]
+                        delegate: Button {
+                            id: wsTabBtn
+                            height: 30
+                            leftPadding: 11
+                            rightPadding: 12
+                            hoverEnabled: true
+                            readonly property bool isActive: root.workspaceTab === modelData.idx
+                            onClicked: {
+                                root.workspaceTab = modelData.idx;
+                                if (modelData.idx === 1) root.reloadProjectMemories();
+                            }
+
+                            background: Rectangle {
+                                radius: 15
+                                color: wsTabBtn.isActive ? Theme.accentMuted : (wsTabBtn.hovered ? Theme.bgHover : Theme.bgElevated)
+                                border.width: 1
+                                border.color: wsTabBtn.isActive ? Theme.accentBorder : Theme.borderSubtle
+                                Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Easing.OutCubic } }
+                            }
+                            contentItem: RowLayout {
+                                spacing: 6
+                                AppIcon { name: modelData.icon; size: Theme.iconXs; color: wsTabBtn.isActive ? Theme.accentText : Theme.textSecondary }
+                                Label {
+                                    text: modelData.label
+                                    color: wsTabBtn.isActive ? Theme.accentText : Theme.textSecondary
+                                    font.pixelSize: 12
+                                    font.weight: wsTabBtn.isActive ? Font.DemiBold : Font.Medium
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
+
+                // Workspace Stack
+                StackLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.fillHeight: true
+                    currentIndex: root.workspaceTab
+                    clip: true
+
+                    // TAB 0: INSTRUÇÕES MARKDOWN + ARQUIVOS DE CONTEXTO ANEXÁVEIS
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        spacing: 12
+
+                        // Instructions Header
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            spacing: 8
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredWidth: 120
+                                spacing: 1
+                                Label { text: "Página de Instruções do Projeto (Markdown)"; color: Theme.textPrimary; font.weight: Font.DemiBold; font.pixelSize: 13; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                                Label {
+                                    text: "Salva no SQLite e injetada automaticamente no system prompt de todos os chats deste projeto (ideal para roteiros, estilo, arquitetura ou regras)."
+                                    color: Theme.textMuted
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredWidth: 120
+                                }
+                            }
+                            UiButton {
+                                text: root.instructionsSavedToast ? "Salvo!" : "Salvar Instruções"
+                                iconName: root.instructionsSavedToast ? "check" : "download"
+                                variant: root.instructionsSavedToast ? "accentOutline" : "primary"
+                                compact: true
+                                onClicked: {
+                                    if (root.selectedProject) {
+                                        app.updateProjectInstructions(root.selectedProject.id, wsInstructionsArea.text);
+                                        root.instructionsSavedToast = true;
+                                        instrToastTimer.restart();
+                                    }
+                                }
+                            }
+                        }
+
+                        // Large Markdown Editor
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.minimumHeight: 140
+                            clip: true
+
+                            Flickable {
+                                id: instrScroll
+                                anchors.fill: parent
+                                clip: true
+                                contentWidth: width
+                                contentHeight: Math.max(height, wsInstructionsArea.implicitHeight)
+                                boundsBehavior: Flickable.StopAtBounds
+                                ScrollBar.vertical: StyledScrollBar {}
+                                SmoothWheelHandler { flickable: instrScroll; stepPx: 120 }
+
+                                TextArea {
+                                    id: wsInstructionsArea
+                                    objectName: "projectInstructionsArea"
+                                    width: Math.max(0, instrScroll.width - 8)
+                                    height: Math.max(instrScroll.height, implicitHeight)
+                                    placeholderText: "Ex.: Você é co-roteirista desta série. Mantenha tom cinematográfico realista, diálogos curtos e consistência com a bíblia de personagens..."
+                                    placeholderTextColor: Theme.textMuted
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 12
+                                    wrapMode: TextEdit.Wrap
+                                    padding: 12
+                                    background: Rectangle {
+                                        radius: Theme.radiusSm
+                                        color: Theme.bgCode
+                                        border.color: wsInstructionsArea.activeFocus ? Theme.accent : Theme.borderSubtle
+                                        border.width: 1
+                                    }
+                                }
+                            }
+                        }
+
+                        // Attachable Context Files Section
+                        GlassSurface {
+                            variant: "elevated"
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.min(180, Math.max(96, ctxFilesCol.implicitHeight + 22))
+                            radius: Theme.radiusSm
+                            clip: true
+
+                            ColumnLayout {
+                                id: ctxFilesCol
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                spacing: 8
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    spacing: 8
+                                    AppIcon { name: "paperclip"; size: Theme.iconXs; color: Theme.accent }
+                                    Label {
+                                        text: "Arquivos de Contexto Anexados (.md, .txt, .json...)"
+                                        color: Theme.textPrimary
+                                        font.weight: Font.DemiBold
+                                        font.pixelSize: 12
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        Layout.preferredWidth: 100
+                                        elide: Text.ElideRight
+                                    }
+                                    UiButton {
+                                        text: "Anexar..."
+                                        iconName: "plus"
+                                        variant: "secondary"
+                                        compact: true
+                                        onClicked: contextFileDialog.open()
                                     }
                                 }
 
                                 Label {
-                                    text: modelData.title
-                                    color: Theme.textPrimary
-                                    font.bold: true
-                                    font.pixelSize: 13
+                                    visible: !root.selectedProject || !root.selectedProject.contextFiles || root.selectedProject.contextFiles.length === 0
+                                    text: "Nenhum arquivo anexado. Anexe bíblias de projeto, especificações ou notas sem precisar configurar pasta de código."
+                                    color: Theme.textMuted
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
                                     Layout.fillWidth: true
-                                    elide: Text.ElideRight
+                                    Layout.minimumWidth: 0
+                                    Layout.preferredWidth: 100
                                 }
 
-                                Button {
-                                    Layout.preferredHeight: 22
-                                    onClicked: memoryManager.togglePin(modelData.id)
-                                    background: Rectangle { radius: 4; color: Theme.bgElevated }
-                                    contentItem: RowLayout {
-                                        spacing: 4
-                                        OutlineIcon { name: "pin"; size: 11; opacity: modelData.pinned ? 1.0 : 0.45 }
-                                        Label { text: modelData.pinned ? "Fixada" : "Fixar"; color: modelData.pinned ? Theme.warning : Theme.textMuted; font.pixelSize: 10; rightPadding: 4 }
+                                ListView {
+                                    visible: root.selectedProject && root.selectedProject.contextFiles && root.selectedProject.contextFiles.length > 0
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    clip: true
+                                    spacing: 4
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    model: root.selectedProject ? root.selectedProject.contextFiles : []
+                                    ScrollBar.vertical: StyledScrollBar {}
+
+                                    delegate: Rectangle {
+                                        width: ListView.view ? (ListView.view.width - 8) : 360
+                                        height: 30
+                                        radius: Theme.radiusXs
+                                        color: Theme.bgSurface
+                                        border.color: Theme.borderSubtle
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 8
+                                            anchors.rightMargin: 4
+                                            spacing: 8
+                                            AppIcon { name: "box"; size: 12; color: Theme.accentText }
+                                            Label { text: modelData.name; color: Theme.textPrimary; font.pixelSize: 11; font.weight: Font.Medium; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                                            Label { text: modelData.sizeText || ""; color: Theme.textMuted; font.family: Theme.fontMono; font.pixelSize: 10 }
+                                            ToolButton {
+                                                Layout.preferredWidth: 22; Layout.preferredHeight: 22; hoverEnabled: true
+                                                ToolTip.visible: hovered; ToolTip.text: "Remover arquivo do projeto"
+                                                onClicked: {
+                                                    if (root.selectedProject) {
+                                                        app.removeProjectContextFile(root.selectedProject.id, modelData.path);
+                                                    }
+                                                }
+                                                background: Rectangle { radius: 4; color: parent.hovered ? Theme.dangerMuted : "transparent" }
+                                                contentItem: Item { AppIcon { anchors.centerIn: parent; name: "close"; size: 11; color: parent.hovered ? Theme.danger : Theme.textMuted } }
+                                            }
+                                        }
                                     }
-                                }
-                                Button {
-                                    Layout.preferredHeight: 22
-                                    onClicked: {
-                                        memIdField.text = String(modelData.id)
-                                        memTitle.text = modelData.title
-                                        memContent.text = modelData.content
-                                        memPinned.checked = modelData.pinned
-                                        memEditorPopup.open()
-                                    }
-                                    background: Rectangle { radius: 4; color: Theme.bgElevated }
-                                    contentItem: Label { text: "Editar"; color: Theme.textSecondary; font.pixelSize: 10; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
-                                }
-                                Button {
-                                    Layout.preferredHeight: 22
-                                    Layout.preferredWidth: 24
-                                    onClicked: memoryManager.removeMemory(modelData.id)
-                                    background: Rectangle { radius: 4; color: Theme.bgElevated }
-                                    contentItem: Item { OutlineIcon { anchors.centerIn: parent; name: "close"; size: 11 } }
                                 }
                             }
+                        }
+                    }
+
+                    // TAB 1: MEMÓRIA ESPECÍFICA DESTE PROJETO
+                    ColumnLayout {
+                        spacing: 10
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Label {
+                                text: "Memórias Isoladas de " + (root.selectedProject ? root.selectedProject.name : "")
+                                color: Theme.textPrimary
+                                font.weight: Font.DemiBold
+                                font.pixelSize: 13
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                            }
+                            UiButton {
+                                text: "Memória Global..."
+                                iconName: "settings"
+                                variant: "ghost"
+                                compact: true
+                                onClicked: root.openGlobalMemoryRequested()
+                            }
+                            UiButton {
+                                text: "Nova Memória"
+                                iconName: "plus"
+                                variant: "primary"
+                                compact: true
+                                onClicked: {
+                                    projMemIdField.text = "0";
+                                    projMemTitle.text = "";
+                                    projMemContent.text = "";
+                                    projMemPinned.checked = false;
+                                    projMemPopup.open();
+                                    projMemTitle.forceActiveFocus();
+                                }
+                            }
+                        }
+
+                        UiTextField {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 32
+                            placeholderText: "Buscar nas memórias deste projeto..."
+                            onTextChanged: { root.projMemorySearch = text; root.reloadProjectMemories() }
+                        }
+
+                        ListView {
+                            id: projMemList
+                            objectName: "projectMemoriesListView"
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+                            spacing: 8
+                            boundsBehavior: Flickable.StopAtBounds
+                            model: memoryManager.memories
+
+                            SmoothWheelHandler { flickable: projMemList; stepPx: 135 }
+                            ScrollBar.vertical: StyledScrollBar {}
 
                             Label {
-                                text: modelData.content
-                                color: Theme.textSecondary
+                                anchors.centerIn: parent
+                                width: parent.width - 32
+                                visible: projMemList.count === 0
+                                text: "Nenhuma memória registrada neste projeto ainda."
+                                color: Theme.textMuted
                                 font.pixelSize: 12
+                                horizontalAlignment: Text.AlignHCenter
                                 wrapMode: Text.Wrap
+                            }
+
+                            delegate: GlassSurface {
+                                variant: "elevated"
+                                accentBordered: modelData.pinned
+                                width: ListView.view ? (ListView.view.width - 10) : 380
+                                implicitHeight: pmCol.implicitHeight + 18
+                                radius: Theme.radiusSm
+
+                                ColumnLayout {
+                                    id: pmCol
+                                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                                    anchors.margins: 10
+                                    spacing: 5
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Label { text: modelData.title; color: Theme.textPrimary; font.weight: Font.DemiBold; font.pixelSize: 13; Layout.fillWidth: true; elide: Text.ElideRight }
+                                        ToolButton {
+                                            Layout.preferredHeight: 24; Layout.preferredWidth: 24; hoverEnabled: true
+                                            onClicked: { memoryManager.togglePin(modelData.id); root.reloadProjectMemories(); }
+                                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                            contentItem: Item { AppIcon { anchors.centerIn: parent; name: "pin"; size: 12; color: modelData.pinned ? Theme.accent : Theme.textMuted } }
+                                        }
+                                        ToolButton {
+                                            Layout.preferredHeight: 24; Layout.preferredWidth: 24; hoverEnabled: true
+                                            onClicked: {
+                                                projMemIdField.text = String(modelData.id);
+                                                projMemTitle.text = modelData.title;
+                                                projMemContent.text = modelData.content;
+                                                projMemPinned.checked = modelData.pinned;
+                                                projMemPopup.open();
+                                            }
+                                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                            contentItem: Item { AppIcon { anchors.centerIn: parent; name: "edit"; size: 12; color: Theme.textSecondary } }
+                                        }
+                                        ToolButton {
+                                            Layout.preferredHeight: 24; Layout.preferredWidth: 24; hoverEnabled: true
+                                            onClicked: { memoryManager.removeMemory(modelData.id); root.reloadProjectMemories(); }
+                                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.dangerMuted : "transparent" }
+                                            contentItem: Item { AppIcon { anchors.centerIn: parent; name: "trash"; size: 12; color: parent.hovered ? Theme.danger : Theme.textMuted } }
+                                        }
+                                    }
+
+                                    Label {
+                                        text: modelData.content
+                                        color: Theme.textSecondary
+                                        font.pixelSize: 12
+                                        wrapMode: Text.Wrap
+                                        Layout.fillWidth: true
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 2: CONFIGURAÇÕES DO PROJETO
+                    Flickable {
+                        id: projCfgScroll
+                        clip: true
+                        contentWidth: width
+                        contentHeight: projCfgCol.implicitHeight + 24
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: StyledScrollBar {}
+                        SmoothWheelHandler { flickable: projCfgScroll; stepPx: 120 }
+
+                        ColumnLayout {
+                            id: projCfgCol
+                            width: Math.max(0, projCfgScroll.width - 12)
+                            spacing: 10
+
+                            Label { text: "Nome do Projeto:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                            UiTextField { id: cfgName; Layout.fillWidth: true; placeholderText: "Nome do projeto" }
+
+                            Label { text: "Descrição:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                            UiTextField { id: cfgDesc; Layout.fillWidth: true; placeholderText: "Descrição curta opcional" }
+
+                            Label { text: "Política de Memória do Projeto:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                            DarkComboBox {
+                                id: cfgMemMode
                                 Layout.fillWidth: true
+                                model: [
+                                    "Memória Própria do Projeto (Isolada)",
+                                    "Memória Global",
+                                    "Global + Projeto (Combina ambas)",
+                                    "Sem Memória (Efêmero)"
+                                ]
+                            }
+
+                            Label { text: "Modo de Execução Padrão (novos chats):"; color: Theme.textSecondary; font.pixelSize: 12 }
+                            DarkComboBox {
+                                id: cfgExecMode
+                                Layout.fillWidth: true
+                                model: [
+                                    "Herdar padrão global",
+                                    "Chat Puro",
+                                    "Modo Plano (analisa e pergunta)",
+                                    "Modo Agente (executa automático)"
+                                ]
+                            }
+
+                            Label { text: "Pasta raiz no PC (working_dir — opcional):"; color: Theme.textSecondary; font.pixelSize: 12 }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                UiTextField { id: cfgWorkDir; Layout.fillWidth: true; placeholderText: "Opcional para projetos de código" }
+                                UiButton { text: "Pasta..."; compact: true; onClicked: cfgWorkDirDialog.open() }
+                            }
+
+                            Label { text: "Arquivo de regras externo (.md — opcional):"; color: Theme.textSecondary; font.pixelSize: 12 }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                UiTextField { id: cfgRulesFile; Layout.fillWidth: true; placeholderText: "Opcional" }
+                                UiButton { text: "Arquivo..."; compact: true; onClicked: cfgRulesFileDialog.open() }
+                            }
+
+                            Label { text: "Permissões de Ferramentas (Modo Plano / Fallback):"; color: Theme.textSecondary; font.pixelSize: 12 }
+                            DarkComboBox {
+                                id: cfgPermMode
+                                Layout.fillWidth: true
+                                model: [
+                                    "Perguntar tudo (ask_all)",
+                                    "Leitura livre / Confirmar escrita e shell (read_free)",
+                                    "Autônomo no working_dir (autonomous)"
+                                ]
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.topMargin: 6
+                                spacing: 8
+                                Item { Layout.fillWidth: true }
+                                UiButton {
+                                    text: root.settingsSavedToast ? "Configurações Salvas!" : "Salvar Configurações do Projeto"
+                                    iconName: root.settingsSavedToast ? "check" : "download"
+                                    variant: "primary"
+                                    onClicked: {
+                                        if (!root.selectedProject) return;
+                                        var memKeys = ["project_only", "global_only", "global_and_project", "off"];
+                                        var execKeys = ["", "chat", "plan", "agent"];
+                                        var permKeys = ["ask_all", "read_free", "autonomous"];
+                                        app.updateProject(
+                                            root.selectedProject.id,
+                                            cfgName.text,
+                                            cfgDesc.text,
+                                            cfgWorkDir.text,
+                                            cfgRulesFile.text,
+                                            memKeys[cfgMemMode.currentIndex],
+                                            permKeys[cfgPermMode.currentIndex],
+                                            "__KEEP__",
+                                            execKeys[cfgExecMode.currentIndex]
+                                        );
+                                        root.settingsSavedToast = true;
+                                        cfgToastTimer.restart();
+                                    }
+                                }
                             }
                         }
                     }
@@ -349,135 +841,139 @@ Item {
         }
     }
 
-    // Project Editor Popup
+    // New Project Popup
     Popup {
-        id: projEditorPopup
+        id: newProjPopup
         anchors.centerIn: parent
-        width: 480
+        width: Math.min(480, root.width - 40)
         modal: true
         padding: 16
-        background: Rectangle { radius: Theme.radiusMd; color: Theme.bgElevated; border.color: Theme.borderFocus }
+        background: GlassSurface { variant: "popup"; radius: Theme.radiusMd; focused: true }
 
         ColumnLayout {
             anchors.fill: parent
-            spacing: 8
-            Text { id: projIdField; visible: false; text: "0" }
+            spacing: 10
 
-            Label { text: projIdField.text === "0" ? "Novo Projeto" : "Editar Projeto"; color: Theme.textPrimary; font.bold: true; font.pixelSize: 15 }
+            Label { text: "Novo Projeto"; color: Theme.textPrimary; font.bold: true; font.pixelSize: 15 }
+            UiTextField { id: newProjName; Layout.fillWidth: true; placeholderText: "Nome do Projeto (ex.: Roteiro Curta-Metragem)" }
+            UiTextField { id: newProjDesc; Layout.fillWidth: true; placeholderText: "Descrição opcional" }
 
-            TextField { id: projName; Layout.fillWidth: true; placeholderText: "Nome do Projeto"; color: Theme.textPrimary; background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle } }
-            TextField { id: projDesc; Layout.fillWidth: true; placeholderText: "Descrição opcional"; color: Theme.textPrimary; background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle } }
-
-            RowLayout {
-                Layout.fillWidth: true
-                TextField { id: projWorkDir; Layout.fillWidth: true; placeholderText: "Pasta raiz no PC (working_dir)"; color: Theme.textPrimary; background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle } }
-                Button {
-                    text: "Pasta..."; onClicked: workDirDialog.open()
-                    background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle }
-                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 8; rightPadding: 8; verticalAlignment: Text.AlignVCenter }
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                TextField { id: projRulesFile; Layout.fillWidth: true; placeholderText: "Arquivo de regras .md (opcional)"; color: Theme.textPrimary; background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle } }
-                Button {
-                    text: "Arquivo..."; onClicked: rulesFileDialog.open()
-                    background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle }
-                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 8; rightPadding: 8; verticalAlignment: Text.AlignVCenter }
-                }
-            }
-
-            Label { text: "Isolamento de Memória:"; color: Theme.textSecondary; font.pixelSize: 12 }
+            Label { text: "Política de Memória:"; color: Theme.textSecondary; font.pixelSize: 12 }
             DarkComboBox {
-                id: projMemMode
+                id: newProjMemMode
                 Layout.fillWidth: true
-                model: ["project_only (Isolado do Projeto)", "global_and_project (Global + Projeto)", "global_only (Somente Global)", "off (Sem Memória)"]
+                model: [
+                    "Memória Própria do Projeto (Isolada)",
+                    "Memória Global",
+                    "Global + Projeto",
+                    "Sem Memória"
+                ]
             }
 
-            Label { text: "Permissões do Agente Local:"; color: Theme.textSecondary; font.pixelSize: 12 }
+            Label { text: "Modo de Execução Padrão:"; color: Theme.textSecondary; font.pixelSize: 12 }
             DarkComboBox {
-                id: projPermMode
+                id: newProjExecMode
                 Layout.fillWidth: true
-                model: ["ask_all (Perguntar tudo)", "read_free (Leitura livre / Confirmar escrita e shell)", "autonomous (Autônomo no working_dir)"]
+                model: ["Herdar padrão global", "Chat Puro", "Modo Plano", "Modo Agente"]
             }
 
             RowLayout {
                 Layout.fillWidth: true
+                spacing: 6
+                UiTextField { id: newProjWorkDir; Layout.fillWidth: true; placeholderText: "Pasta raiz no PC (opcional)" }
+                UiButton { text: "Pasta..."; compact: true; onClicked: newWorkDirDialog.open() }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
                 Item { Layout.fillWidth: true }
-                Button {
-                    text: "Cancelar"; onClicked: projEditorPopup.close()
-                    background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle }
-                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
-                }
-                Button {
-                    text: "Salvar"
-                    background: Rectangle { radius: 6; color: Theme.accent }
-                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 12; rightPadding: 12; verticalAlignment: Text.AlignVCenter }
+                UiButton { text: "Cancelar"; variant: "secondary"; compact: true; onClicked: newProjPopup.close() }
+                UiButton {
+                    text: "Criar Projeto"
+                    variant: "primary"
+                    compact: true
                     onClicked: {
-                        var memKeys = ["project_only", "global_and_project", "global_only", "off"];
-                        var permKeys = ["ask_all", "read_free", "autonomous"];
-                        var pid = Number(projIdField.text);
-                        if (pid === 0) {
-                            app.createProject(projName.text, projDesc.text, projWorkDir.text, projRulesFile.text, memKeys[projMemMode.currentIndex], permKeys[projPermMode.currentIndex]);
-                        } else {
-                            app.updateProject(pid, projName.text, projDesc.text, projWorkDir.text, projRulesFile.text, memKeys[projMemMode.currentIndex], permKeys[projPermMode.currentIndex]);
-                        }
-                        projEditorPopup.close();
+                        var memKeys = ["project_only", "global_only", "global_and_project", "off"];
+                        var execKeys = ["", "chat", "plan", "agent"];
+                        var newId = app.createProject(
+                            newProjName.text,
+                            newProjDesc.text,
+                            newProjWorkDir.text,
+                            "",
+                            memKeys[newProjMemMode.currentIndex],
+                            "read_free",
+                            "",
+                            execKeys[newProjExecMode.currentIndex]
+                        );
+                        if (newId > 0) root.selectedProjectId = newId;
+                        newProjPopup.close();
                     }
                 }
             }
         }
     }
 
-    // Memory Editor Popup
+    // Project Memory Editor Popup
     Popup {
-        id: memEditorPopup
+        id: projMemPopup
         anchors.centerIn: parent
-        width: 440
+        width: Math.min(460, root.width - 40)
         modal: true
         padding: 16
-        background: Rectangle { radius: Theme.radiusMd; color: Theme.bgElevated; border.color: Theme.borderFocus }
+        background: GlassSurface { variant: "popup"; radius: Theme.radiusMd; focused: true }
 
         ColumnLayout {
             anchors.fill: parent
-            spacing: 8
-            Text { id: memIdField; visible: false; text: "0" }
+            spacing: 10
+            Text { id: projMemIdField; visible: false; text: "0" }
 
-            Label { text: memIdField.text === "0" ? "Nova Memória" : "Editar Memória"; color: Theme.textPrimary; font.bold: true; font.pixelSize: 15 }
-
-            DarkComboBox {
-                id: memScopeBox
-                visible: memIdField.text === "0"
-                Layout.fillWidth: true
-                model: root.selectedProjectId > 0 ? ["global", "project"] : ["global"]
+            Label {
+                text: projMemIdField.text === "0" ? "Nova Memória do Projeto" : "Editar Memória do Projeto"
+                color: Theme.textPrimary
+                font.bold: true
+                font.pixelSize: 15
             }
 
-            TextField { id: memTitle; Layout.fillWidth: true; placeholderText: "Título curto"; color: Theme.textPrimary; background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle } }
-            TextArea { id: memContent; Layout.fillWidth: true; Layout.preferredHeight: 110; placeholderText: "Fato ou preferência..."; color: Theme.textPrimary; wrapMode: TextEdit.Wrap; background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle } }
-            CheckBox { id: memPinned; text: "Fixar no topo (sempre incluída)"; contentItem: Label { text: parent.text; color: Theme.textSecondary; leftPadding: parent.indicator.width + 6; verticalAlignment: Text.AlignVCenter } }
+            UiTextField { id: projMemTitle; Layout.fillWidth: true; placeholderText: "Título curto" }
+
+            TextArea {
+                id: projMemContent
+                Layout.fillWidth: true
+                Layout.preferredHeight: 120
+                placeholderText: "Fato, decisão ou detalhe exclusivo deste projeto..."
+                placeholderTextColor: Theme.textMuted
+                color: Theme.textPrimary
+                font.pixelSize: 12
+                wrapMode: TextEdit.Wrap
+                padding: 10
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: Theme.bgSurface
+                    border.color: projMemContent.activeFocus ? Theme.accent : Theme.borderSubtle
+                }
+            }
+
+            UiCheckBox { id: projMemPinned; text: "Fixar no topo (sempre incluída no contexto do projeto)" }
 
             RowLayout {
                 Layout.fillWidth: true
+                spacing: 8
                 Item { Layout.fillWidth: true }
-                Button {
-                    text: "Cancelar"; onClicked: memEditorPopup.close()
-                    background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle }
-                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
-                }
-                Button {
+                UiButton { text: "Cancelar"; variant: "secondary"; compact: true; onClicked: projMemPopup.close() }
+                UiButton {
                     text: "Salvar"
-                    background: Rectangle { radius: 6; color: Theme.accent }
-                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 12; rightPadding: 12; verticalAlignment: Text.AlignVCenter }
+                    variant: "primary"
+                    compact: true
                     onClicked: {
-                        var mid = Number(memIdField.text);
+                        var mid = Number(projMemIdField.text);
                         if (mid === 0) {
-                            var sc = memScopeBox.currentText;
-                            memoryManager.addMemory(sc, sc === "project" ? root.selectedProjectId : 0, memTitle.text, memContent.text, memPinned.checked, "user");
+                            memoryManager.addMemory("project", root.selectedProjectId, projMemTitle.text, projMemContent.text, projMemPinned.checked, "user");
                         } else {
-                            memoryManager.editMemory(mid, memTitle.text, memContent.text, memPinned.checked);
+                            memoryManager.editMemory(mid, projMemTitle.text, projMemContent.text, projMemPinned.checked);
                         }
-                        memEditorPopup.close();
+                        projMemPopup.close();
+                        root.reloadProjectMemories();
                     }
                 }
             }

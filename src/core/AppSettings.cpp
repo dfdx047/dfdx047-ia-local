@@ -1,5 +1,6 @@
 #include "core/AppSettings.h"
 
+#include <QColor>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -135,6 +136,14 @@ void AppSettings::load()
     m_backupMirrorDir = o.value(QStringLiteral("backupMirrorDir")).toString();
 
     m_softwareRender = o.value(QStringLiteral("softwareRender")).toBool(m_softwareRender);
+    const QString loadedTheme = o.value(QStringLiteral("themeMode")).toString(m_themeMode).trimmed().toLower();
+    m_themeMode = (loadedTheme == QStringLiteral("solid")) ? QStringLiteral("solid") : QStringLiteral("liquid_glass");
+    const QString loadedAccent = o.value(QStringLiteral("accentColor")).toString(m_accentColor).trimmed();
+    if (QColor::isValidColorName(loadedAccent)) {
+        m_accentColor = QColor(loadedAccent).name(QColor::HexRgb).toUpper();
+    }
+    m_glassOpacity = qBound(0.45, o.value(QStringLiteral("glassOpacity")).toDouble(m_glassOpacity), 0.95);
+    m_kwinBlurEnabled = o.value(QStringLiteral("kwinBlurEnabled")).toBool(m_kwinBlurEnabled);
     m_isRemote = o.value(QStringLiteral("isRemote")).toBool(m_isRemote);
     m_serverHost = o.value(QStringLiteral("serverHost")).toString(m_serverHost);
     m_serverPort = o.value(QStringLiteral("serverPort")).toInt(m_serverPort);
@@ -173,6 +182,10 @@ void AppSettings::save()
     o.insert(QStringLiteral("repoDir"), m_repoDir);
     o.insert(QStringLiteral("backupMirrorDir"), m_backupMirrorDir);
     o.insert(QStringLiteral("softwareRender"), m_softwareRender);
+    o.insert(QStringLiteral("themeMode"), m_themeMode);
+    o.insert(QStringLiteral("accentColor"), m_accentColor);
+    o.insert(QStringLiteral("glassOpacity"), m_glassOpacity);
+    o.insert(QStringLiteral("kwinBlurEnabled"), m_kwinBlurEnabled);
     o.insert(QStringLiteral("isRemote"), m_isRemote);
     o.insert(QStringLiteral("serverHost"), m_serverHost);
     o.insert(QStringLiteral("serverPort"), m_serverPort);
@@ -217,6 +230,60 @@ void AppSettings::setDataDir(const QString& v) { SET_AND_SAVE(m_dataDir, v) }
 void AppSettings::setRepoDir(const QString& v) { SET_AND_SAVE(m_repoDir, v) }
 void AppSettings::setBackupMirrorDir(const QString& v) { SET_AND_SAVE(m_backupMirrorDir, v) }
 void AppSettings::setSoftwareRender(bool v) { SET_AND_SAVE(m_softwareRender, v) }
+
+void AppSettings::setSoftwareRenderActive(bool v)
+{
+    if (m_softwareRenderActive == v) return;
+    m_softwareRenderActive = v;
+    emit runtimeInfoChanged();
+}
+
+void AppSettings::setKwinBlurSupported(bool v)
+{
+    if (m_kwinBlurSupported == v) return;
+    m_kwinBlurSupported = v;
+    emit runtimeInfoChanged();
+}
+
+void AppSettings::setThemeMode(const QString& v)
+{
+    const QString norm = (v.trimmed().toLower() == QStringLiteral("solid"))
+        ? QStringLiteral("solid")
+        : QStringLiteral("liquid_glass");
+    SET_AND_SAVE(m_themeMode, norm)
+}
+
+void AppSettings::setAccentColor(const QString& v)
+{
+    QString raw = v.trimmed();
+    if (!raw.startsWith(QLatin1Char('#')) && raw.size() == 6) {
+        raw.prepend(QLatin1Char('#'));
+    }
+    if (!QColor::isValidColorName(raw)) return;
+    const QString norm = QColor(raw).name(QColor::HexRgb).toUpper();
+    SET_AND_SAVE(m_accentColor, norm)
+}
+
+void AppSettings::setGlassOpacity(double v)
+{
+    const double clamped = qBound(0.45, v, 0.95);
+    if (qAbs(m_glassOpacity - clamped) < 0.001) return;
+    m_glassOpacity = clamped;
+    save();
+    emit settingsChanged();
+}
+
+void AppSettings::setKwinBlurEnabled(bool v) { SET_AND_SAVE(m_kwinBlurEnabled, v) }
+
+void AppSettings::resetThemeDefaults()
+{
+    m_themeMode = QStringLiteral("liquid_glass");
+    m_accentColor = QStringLiteral("#D97757");
+    m_glassOpacity = 0.78;
+    m_kwinBlurEnabled = true;
+    save();
+    emit settingsChanged();
+}
 void AppSettings::setIsRemote(bool v) { SET_AND_SAVE(m_isRemote, v) }
 void AppSettings::setServerHost(const QString& v) { SET_AND_SAVE(m_serverHost, v) }
 void AppSettings::setServerPort(int v) { SET_AND_SAVE(m_serverPort, v) }

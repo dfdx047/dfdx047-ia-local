@@ -6,11 +6,13 @@ SpinBox {
     id: control
     implicitHeight: 32
     implicitWidth: 132
+    hoverEnabled: true
 
     background: Rectangle {
         radius: Theme.radiusSm
         color: Theme.bgElevated
         border.color: control.activeFocus ? Theme.borderFocus : Theme.borderSubtle
+        border.width: 1
     }
 
     contentItem: TextInput {
@@ -30,28 +32,28 @@ SpinBox {
     up.indicator: Rectangle {
         x: control.width - width
         height: control.height
-        width: 26
+        width: 28
         radius: Theme.radiusSm
         color: control.up.pressed ? Theme.accentMuted : (control.up.hovered ? Theme.bgHover : "transparent")
-        Text {
+        AppIcon {
             anchors.centerIn: parent
-            text: "+"
-            color: Theme.textPrimary
-            font.pixelSize: 14
+            name: "plus"
+            size: Theme.iconXs
+            color: control.enabled ? Theme.textSecondary : Theme.textMuted
         }
     }
 
     down.indicator: Rectangle {
         x: 0
         height: control.height
-        width: 26
+        width: 28
         radius: Theme.radiusSm
         color: control.down.pressed ? Theme.accentMuted : (control.down.hovered ? Theme.bgHover : "transparent")
-        Text {
+        AppIcon {
             anchors.centerIn: parent
-            text: "−"
-            color: Theme.textPrimary
-            font.pixelSize: 14
+            name: "minus"
+            size: Theme.iconXs
+            color: control.enabled ? Theme.textSecondary : Theme.textMuted
         }
     }
 }

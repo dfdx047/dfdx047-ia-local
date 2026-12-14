@@ -49,8 +49,8 @@ SystemMemoryInfo LinuxPlatform::systemMemoryInfo() const
     }
     uint64_t memTotalKiB = 0;
     uint64_t memAvailKiB = 0;
-    while (!f.atEnd()) {
-        const QByteArray line = f.readLine();
+    const QList<QByteArray> lines = f.readAll().split('\n');
+    for (const QByteArray& line : lines) {
         if (line.startsWith("MemTotal:")) {
             const auto parts = line.simplified().split(' ');
             if (parts.size() >= 2) memTotalKiB = parts[1].toULongLong();
@@ -95,8 +95,8 @@ double LinuxPlatform::processRssMiB() const
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
         return 0.0;
     }
-    while (!f.atEnd()) {
-        const QByteArray line = f.readLine();
+    const QList<QByteArray> lines = f.readAll().split('\n');
+    for (const QByteArray& line : lines) {
         if (line.startsWith("VmRSS:")) {
             const auto parts = line.simplified().split(' ');
             if (parts.size() >= 2) {

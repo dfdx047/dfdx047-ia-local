@@ -104,6 +104,9 @@ bool Database::initSchema()
             description TEXT NOT NULL DEFAULT '',
             working_dir TEXT NOT NULL DEFAULT '',
             rules_file TEXT NOT NULL DEFAULT '',
+            instructions TEXT NOT NULL DEFAULT '',
+            context_files_json TEXT NOT NULL DEFAULT '[]',
+            default_execution_mode TEXT NOT NULL DEFAULT '',
             memory_mode TEXT NOT NULL DEFAULT 'project_only',
             permission_mode TEXT NOT NULL DEFAULT 'read_free',
             created_at TEXT NOT NULL,
@@ -120,6 +123,7 @@ bool Database::initSchema()
             agent_mode_enabled INTEGER NOT NULL DEFAULT 0,
             execution_mode TEXT NOT NULL DEFAULT '',
             context_limit INTEGER NOT NULL DEFAULT 262144,
+            pinned INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -186,8 +190,12 @@ bool Database::initSchema()
     if (!execSimple(ddl)) {
         return false;
     }
-    // Non-destructive migration for existing DBs created before v1.0.2
+    // Non-destructive migrations for existing DBs
     sqlite3_exec(m_db, "ALTER TABLE chats ADD COLUMN execution_mode TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE projects ADD COLUMN instructions TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE projects ADD COLUMN context_files_json TEXT NOT NULL DEFAULT '[]';", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE projects ADD COLUMN default_execution_mode TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
     return true;
 }
 
@@ -195,17 +203,20 @@ int64_t Database::createProject(const ProjectRecord& p)
 {
     const QString now = utcNowIso();
     StmtGuard g;
-    const char* sql = "INSERT INTO projects(name, description, working_dir, rules_file, memory_mode, permission_mode, created_at, updated_at) "
-                      "VALUES(?, ?, ?, ?, ?, ?, ?, ?);";
+    const char* sql = "INSERT INTO projects(name, description, working_dir, rules_file, instructions, context_files_json, default_execution_mode, memory_mode, permission_mode, created_at, updated_at) "
+                      "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return 0;
     bindText(g.stmt, 1, p.name);
     bindText(g.stmt, 2, p.description);
     bindText(g.stmt, 3, p.workingDir);
     bindText(g.stmt, 4, p.rulesFile);
-    bindText(g.stmt, 5, memoryModeToString(p.memoryMode));
-    bindText(g.stmt, 6, permissionModeToString(p.permissionMode));
-    bindText(g.stmt, 7, now);
-    bindText(g.stmt, 8, now);
+    bindText(g.stmt, 5, p.instructions);
+    bindText(g.stmt, 6, p.contextFilesJson.isEmpty() ? QStringLiteral("[]") : p.contextFilesJson);
+    bindText(g.stmt, 7, p.defaultExecutionMode);
+    bindText(g.stmt, 8, memoryModeToString(p.memoryMode));
+    bindText(g.stmt, 9, permissionModeToString(p.permissionMode));
+    bindText(g.stmt, 10, now);
+    bindText(g.stmt, 11, now);
     if (sqlite3_step(g.stmt) != SQLITE_DONE) {
         m_lastError = QString::fromUtf8(sqlite3_errmsg(m_db));
         return 0;
@@ -216,16 +227,19 @@ int64_t Database::createProject(const ProjectRecord& p)
 bool Database::updateProject(const ProjectRecord& p)
 {
     StmtGuard g;
-    const char* sql = "UPDATE projects SET name=?, description=?, working_dir=?, rules_file=?, memory_mode=?, permission_mode=?, updated_at=? WHERE id=?;";
+    const char* sql = "UPDATE projects SET name=?, description=?, working_dir=?, rules_file=?, instructions=?, context_files_json=?, default_execution_mode=?, memory_mode=?, permission_mode=?, updated_at=? WHERE id=?;";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
     bindText(g.stmt, 1, p.name);
     bindText(g.stmt, 2, p.description);
     bindText(g.stmt, 3, p.workingDir);
     bindText(g.stmt, 4, p.rulesFile);
-    bindText(g.stmt, 5, memoryModeToString(p.memoryMode));
-    bindText(g.stmt, 6, permissionModeToString(p.permissionMode));
-    bindText(g.stmt, 7, utcNowIso());
-    sqlite3_bind_int64(g.stmt, 8, p.id);
+    bindText(g.stmt, 5, p.instructions);
+    bindText(g.stmt, 6, p.contextFilesJson.isEmpty() ? QStringLiteral("[]") : p.contextFilesJson);
+    bindText(g.stmt, 7, p.defaultExecutionMode);
+    bindText(g.stmt, 8, memoryModeToString(p.memoryMode));
+    bindText(g.stmt, 9, permissionModeToString(p.permissionMode));
+    bindText(g.stmt, 10, utcNowIso());
+    sqlite3_bind_int64(g.stmt, 11, p.id);
     return sqlite3_step(g.stmt) == SQLITE_DONE;
 }
 
@@ -242,7 +256,7 @@ QVector<ProjectRecord> Database::listProjects()
 {
     QVector<ProjectRecord> out;
     StmtGuard g;
-    const char* sql = "SELECT id, name, description, working_dir, rules_file, memory_mode, permission_mode, created_at, updated_at "
+    const char* sql = "SELECT id, name, description, working_dir, rules_file, instructions, context_files_json, default_execution_mode, memory_mode, permission_mode, created_at, updated_at "
                       "FROM projects ORDER BY updated_at DESC, id DESC;";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return out;
     while (sqlite3_step(g.stmt) == SQLITE_ROW) {
@@ -252,10 +266,14 @@ QVector<ProjectRecord> Database::listProjects()
         p.description = colText(g.stmt, 2);
         p.workingDir = colText(g.stmt, 3);
         p.rulesFile = colText(g.stmt, 4);
-        p.memoryMode = memoryModeFromString(colText(g.stmt, 5), MemoryMode::ProjectOnly);
-        p.permissionMode = permissionModeFromString(colText(g.stmt, 6));
-        p.createdAt = colText(g.stmt, 7);
-        p.updatedAt = colText(g.stmt, 8);
+        p.instructions = colText(g.stmt, 5);
+        p.contextFilesJson = colText(g.stmt, 6);
+        if (p.contextFilesJson.isEmpty()) p.contextFilesJson = QStringLiteral("[]");
+        p.defaultExecutionMode = colText(g.stmt, 7);
+        p.memoryMode = memoryModeFromString(colText(g.stmt, 8), MemoryMode::ProjectOnly);
+        p.permissionMode = permissionModeFromString(colText(g.stmt, 9));
+        p.createdAt = colText(g.stmt, 10);
+        p.updatedAt = colText(g.stmt, 11);
         out.append(p);
     }
     return out;
@@ -264,7 +282,7 @@ QVector<ProjectRecord> Database::listProjects()
 std::optional<ProjectRecord> Database::getProject(int64_t projectId)
 {
     StmtGuard g;
-    const char* sql = "SELECT id, name, description, working_dir, rules_file, memory_mode, permission_mode, created_at, updated_at "
+    const char* sql = "SELECT id, name, description, working_dir, rules_file, instructions, context_files_json, default_execution_mode, memory_mode, permission_mode, created_at, updated_at "
                       "FROM projects WHERE id=?;";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return std::nullopt;
     sqlite3_bind_int64(g.stmt, 1, projectId);
@@ -275,10 +293,14 @@ std::optional<ProjectRecord> Database::getProject(int64_t projectId)
     p.description = colText(g.stmt, 2);
     p.workingDir = colText(g.stmt, 3);
     p.rulesFile = colText(g.stmt, 4);
-    p.memoryMode = memoryModeFromString(colText(g.stmt, 5), MemoryMode::ProjectOnly);
-    p.permissionMode = permissionModeFromString(colText(g.stmt, 6));
-    p.createdAt = colText(g.stmt, 7);
-    p.updatedAt = colText(g.stmt, 8);
+    p.instructions = colText(g.stmt, 5);
+    p.contextFilesJson = colText(g.stmt, 6);
+    if (p.contextFilesJson.isEmpty()) p.contextFilesJson = QStringLiteral("[]");
+    p.defaultExecutionMode = colText(g.stmt, 7);
+    p.memoryMode = memoryModeFromString(colText(g.stmt, 8), MemoryMode::ProjectOnly);
+    p.permissionMode = permissionModeFromString(colText(g.stmt, 9));
+    p.createdAt = colText(g.stmt, 10);
+    p.updatedAt = colText(g.stmt, 11);
     return p;
 }
 
@@ -286,8 +308,8 @@ int64_t Database::createChat(const ChatRecord& c)
 {
     const QString now = utcNowIso();
     StmtGuard g;
-    const char* sql = "INSERT INTO chats(project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, created_at, updated_at) "
-                      "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+    const char* sql = "INSERT INTO chats(project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, pinned, created_at, updated_at) "
+                      "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return 0;
     bindOptInt64(g.stmt, 1, c.projectId);
     bindText(g.stmt, 2, c.title.isEmpty() ? QStringLiteral("Novo Chat") : c.title);
@@ -297,8 +319,9 @@ int64_t Database::createChat(const ChatRecord& c)
     sqlite3_bind_int(g.stmt, 6, c.agentModeEnabled ? 1 : 0);
     bindText(g.stmt, 7, c.executionMode);
     sqlite3_bind_int(g.stmt, 8, c.contextLimit > 0 ? c.contextLimit : 262144);
-    bindText(g.stmt, 9, now);
+    sqlite3_bind_int(g.stmt, 9, c.pinned ? 1 : 0);
     bindText(g.stmt, 10, now);
+    bindText(g.stmt, 11, now);
     if (sqlite3_step(g.stmt) != SQLITE_DONE) return 0;
     return sqlite3_last_insert_rowid(m_db);
 }
@@ -306,7 +329,7 @@ int64_t Database::createChat(const ChatRecord& c)
 bool Database::updateChat(const ChatRecord& c)
 {
     StmtGuard g;
-    const char* sql = "UPDATE chats SET project_id=?, title=?, memory_mode_override=?, reasoning_effort=?, web_search_enabled=?, agent_mode_enabled=?, execution_mode=?, context_limit=?, updated_at=? WHERE id=?;";
+    const char* sql = "UPDATE chats SET project_id=?, title=?, memory_mode_override=?, reasoning_effort=?, web_search_enabled=?, agent_mode_enabled=?, execution_mode=?, context_limit=?, pinned=?, updated_at=? WHERE id=?;";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
     bindOptInt64(g.stmt, 1, c.projectId);
     bindText(g.stmt, 2, c.title);
@@ -316,8 +339,9 @@ bool Database::updateChat(const ChatRecord& c)
     sqlite3_bind_int(g.stmt, 6, c.agentModeEnabled ? 1 : 0);
     bindText(g.stmt, 7, c.executionMode);
     sqlite3_bind_int(g.stmt, 8, c.contextLimit);
-    bindText(g.stmt, 9, utcNowIso());
-    sqlite3_bind_int64(g.stmt, 10, c.id);
+    sqlite3_bind_int(g.stmt, 9, c.pinned ? 1 : 0);
+    bindText(g.stmt, 10, utcNowIso());
+    sqlite3_bind_int64(g.stmt, 11, c.id);
     return sqlite3_step(g.stmt) == SQLITE_DONE;
 }
 
@@ -336,14 +360,14 @@ QVector<ChatRecord> Database::listChats(std::optional<int64_t> projectId, bool o
     StmtGuard g;
     const char* sql = nullptr;
     if (onlyStandalone) {
-        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, created_at, updated_at "
-              "FROM chats WHERE project_id IS NULL ORDER BY updated_at DESC, id DESC;";
+        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, pinned, created_at, updated_at "
+              "FROM chats WHERE project_id IS NULL ORDER BY pinned DESC, updated_at DESC, id DESC;";
     } else if (projectId.has_value()) {
-        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, created_at, updated_at "
-              "FROM chats WHERE project_id=? ORDER BY updated_at DESC, id DESC;";
+        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, pinned, created_at, updated_at "
+              "FROM chats WHERE project_id=? ORDER BY pinned DESC, updated_at DESC, id DESC;";
     } else {
-        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, created_at, updated_at "
-              "FROM chats ORDER BY updated_at DESC, id DESC;";
+        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, pinned, created_at, updated_at "
+              "FROM chats ORDER BY pinned DESC, updated_at DESC, id DESC;";
     }
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return out;
     if (projectId.has_value() && !onlyStandalone) {
@@ -360,8 +384,9 @@ QVector<ChatRecord> Database::listChats(std::optional<int64_t> projectId, bool o
         c.agentModeEnabled = sqlite3_column_int(g.stmt, 6) != 0;
         c.executionMode = colText(g.stmt, 7);
         c.contextLimit = sqlite3_column_int(g.stmt, 8);
-        c.createdAt = colText(g.stmt, 9);
-        c.updatedAt = colText(g.stmt, 10);
+        c.pinned = sqlite3_column_int(g.stmt, 9) != 0;
+        c.createdAt = colText(g.stmt, 10);
+        c.updatedAt = colText(g.stmt, 11);
         out.append(c);
     }
     return out;
@@ -370,7 +395,7 @@ QVector<ChatRecord> Database::listChats(std::optional<int64_t> projectId, bool o
 std::optional<ChatRecord> Database::getChat(int64_t chatId)
 {
     StmtGuard g;
-    const char* sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, created_at, updated_at "
+    const char* sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, pinned, created_at, updated_at "
                       "FROM chats WHERE id=?;";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return std::nullopt;
     sqlite3_bind_int64(g.stmt, 1, chatId);
@@ -385,8 +410,9 @@ std::optional<ChatRecord> Database::getChat(int64_t chatId)
     c.agentModeEnabled = sqlite3_column_int(g.stmt, 6) != 0;
     c.executionMode = colText(g.stmt, 7);
     c.contextLimit = sqlite3_column_int(g.stmt, 8);
-    c.createdAt = colText(g.stmt, 9);
-    c.updatedAt = colText(g.stmt, 10);
+    c.pinned = sqlite3_column_int(g.stmt, 9) != 0;
+    c.createdAt = colText(g.stmt, 10);
+    c.updatedAt = colText(g.stmt, 11);
     return c;
 }
 

@@ -11,6 +11,26 @@ Canvas {
     onWidthChanged: requestPaint()
     onHeightChanged: requestPaint()
 
+    Connections {
+        target: Theme
+        function onAccentBaseChanged() { root.requestPaint(); }
+        function onModeChanged() { root.requestPaint(); }
+    }
+
+    function drawRoundedBar(ctx, x, y, w, h, r) {
+        if (h <= 0.5) return;
+        var rad = Math.min(r, w * 0.5, h);
+        ctx.beginPath();
+        ctx.moveTo(x, y + h);
+        ctx.lineTo(x, y + rad);
+        ctx.quadraticCurveTo(x, y, x + rad, y);
+        ctx.lineTo(x + w - rad, y);
+        ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+        ctx.lineTo(x + w, y + h);
+        ctx.closePath();
+        ctx.fill();
+    }
+
     onPaint: {
         var ctx = getContext("2d");
         ctx.reset();
@@ -18,25 +38,37 @@ Canvas {
         if (!beforeRun && !afterRun) return;
 
         var metrics = [
-            { label: "tg conv",   b: beforeRun ? beforeRun.tgConv : 0,   a: afterRun ? afterRun.tgConv : 0,   unit: "t/s" },
-            { label: "tg struct", b: beforeRun ? beforeRun.tgStruct : 0, a: afterRun ? afterRun.tgStruct : 0, unit: "t/s" },
-            { label: "tg prose",  b: beforeRun ? beforeRun.tgProse : 0,  a: afterRun ? afterRun.tgProse : 0,  unit: "t/s" },
-            { label: "pp / 20",   b: beforeRun ? (beforeRun.ppTps / 20.0) : 0, a: afterRun ? (afterRun.ppTps / 20.0) : 0, unit: "x20" }
+            { label: "tg conv",   b: beforeRun ? beforeRun.tgConv : 0,   a: afterRun ? afterRun.tgConv : 0 },
+            { label: "tg struct", b: beforeRun ? beforeRun.tgStruct : 0, a: afterRun ? afterRun.tgStruct : 0 },
+            { label: "tg prose",  b: beforeRun ? beforeRun.tgProse : 0,  a: afterRun ? afterRun.tgProse : 0 },
+            { label: "pp / 20",   b: beforeRun ? (beforeRun.ppTps / 20.0) : 0, a: afterRun ? (afterRun.ppTps / 20.0) : 0 }
         ];
 
         var maxVal = 10;
         for (var i = 0; i < metrics.length; ++i) {
             maxVal = Math.max(maxVal, metrics[i].b, metrics[i].a);
         }
+        maxVal = maxVal * 1.12;
 
-        var padL = 40, padR = 20, padT = 26, padB = 34;
+        var padL = 32, padR = 20, padT = 24, padB = 30;
         var plotW = Math.max(100, width - padL - padR);
-        var plotH = Math.max(60, height - padT - padB);
+        var plotH = Math.max(50, height - padT - padB);
         var groupW = plotW / metrics.length;
-        var barW = Math.min(34, groupW * 0.28);
+        var barW = Math.min(34, Math.max(16, groupW * 0.25));
+
+        // Subtle horizontal gridlines
+        ctx.strokeStyle = "#292930";
+        ctx.lineWidth = 1;
+        for (var step = 1; step <= 3; ++step) {
+            var gy = padT + plotH - (plotH * step / 3.0);
+            ctx.beginPath();
+            ctx.moveTo(padL, gy);
+            ctx.lineTo(padL + plotW, gy);
+            ctx.stroke();
+        }
 
         // Baseline
-        ctx.strokeStyle = "#2E2E35";
+        ctx.strokeStyle = "#3F3F4A";
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(padL, padT + plotH);
@@ -53,18 +85,18 @@ Canvas {
 
             // Before bar
             ctx.fillStyle = "#60A5FA";
-            ctx.fillRect(cx - barW - 3, padT + plotH - hb, barW, hb);
-            ctx.fillStyle = "#A1A1AA";
-            ctx.fillText(Math.round(metrics[g].b), cx - barW * 0.5 - 3, padT + plotH - hb - 5);
+            drawRoundedBar(ctx, cx - barW - 4, padT + plotH - hb, barW, hb, 4);
+            ctx.fillStyle = "#A5A5B2";
+            ctx.fillText(Math.round(metrics[g].b), cx - barW * 0.5 - 4, padT + plotH - hb - 6);
 
-            // After bar
-            ctx.fillStyle = "#D97757";
-            ctx.fillRect(cx + 3, padT + plotH - ha, barW, ha);
-            ctx.fillStyle = "#ECECF1";
-            ctx.fillText(Math.round(metrics[g].a), cx + barW * 0.5 + 3, padT + plotH - ha - 5);
+            // After bar (uses live customizable accent color)
+            ctx.fillStyle = String(Theme.accent);
+            drawRoundedBar(ctx, cx + 4, padT + plotH - ha, barW, ha, 4);
+            ctx.fillStyle = String(Theme.textPrimary);
+            ctx.fillText(Math.round(metrics[g].a), cx + barW * 0.5 + 4, padT + plotH - ha - 6);
 
             // Group label
-            ctx.fillStyle = "#A1A1AA";
+            ctx.fillStyle = "#A5A5B2";
             ctx.fillText(metrics[g].label, cx, padT + plotH + 18);
         }
     }

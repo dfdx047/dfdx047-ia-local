@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(dfdx047-ai VERSION 1.0.2 LANGUAGES CXX)
+project(dfdx047-ai VERSION 1.0.3 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,6 +18,7 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS
     Test
 )
 find_package(SQLite3 REQUIRED)
+find_package(KF6WindowSystem QUIET)
 
 qt_standard_project_setup(REQUIRES 6.5)
 
@@ -32,6 +33,8 @@ set(DFDX_CORE_SOURCES
     src/core/MemoryManager.cpp
     src/core/MessageModel.h
     src/core/MessageModel.cpp
+    src/core/SvgIconProvider.h
+    src/core/SvgIconProvider.cpp
     src/core/AppController.h
     src/core/AppController.cpp
     src/platform/PlatformBridge.h
@@ -78,6 +81,7 @@ target_link_libraries(dfdx047_core PUBLIC
     Qt6::Quick
     Qt6::Network
     Qt6::Multimedia
+    Qt6::Svg
     SQLite3::SQLite3
 )
 
@@ -107,8 +111,15 @@ qt_add_qml_module(dfdx047-ai
     VERSION 1.0
     QML_FILES
         src/qml/Theme.qml
+        src/qml/GlassSurface.qml
+        src/qml/AppIcon.qml
         src/qml/OutlineIcon.qml
+        src/qml/SmoothWheelHandler.qml
         src/qml/FastScroll.qml
+        src/qml/StyledScrollBar.qml
+        src/qml/UiButton.qml
+        src/qml/UiTextField.qml
+        src/qml/UiCheckBox.qml
         src/qml/DarkComboBox.qml
         src/qml/DarkSpinBox.qml
         src/qml/Main.qml
@@ -117,6 +128,7 @@ qt_add_qml_module(dfdx047-ai
         src/qml/MessageBubble.qml
         src/qml/ToolCallCard.qml
         src/qml/ComposerBar.qml
+        src/qml/AttachFileDialog.qml
         src/qml/ProjectsMemoriesView.qml
         src/qml/ServerView.qml
         src/qml/BenchChart.qml
@@ -132,6 +144,10 @@ target_link_libraries(dfdx047-ai PRIVATE
     Qt6::QuickControls2
     Qt6::Svg
 )
+if(KF6WindowSystem_FOUND)
+    target_compile_definitions(dfdx047-ai PRIVATE DFDX047_HAS_KWINDOWSYSTEM=1)
+    target_link_libraries(dfdx047-ai PRIVATE KF6::WindowSystem)
+endif()
 
 if(UNIX AND NOT APPLE)
     install(TARGETS dfdx047-ai RUNTIME DESTINATION bin)
@@ -165,6 +181,7 @@ dfdx_add_test(test_stt_lifecycle tests/test_stt_lifecycle.cpp)
 dfdx_add_test(test_bench_parser tests/test_bench_parser.cpp)
 dfdx_add_test(test_backup_restore tests/test_backup_restore.cpp)
 dfdx_add_test(test_ui_e2e tests/test_ui_e2e.cpp)
+target_sources(test_ui_e2e PRIVATE resources/resources.qrc)
 
 add_executable(dfdx047_live_eval EXCLUDE_FROM_ALL tests/live_eval_tool.cpp)
 target_link_libraries(dfdx047_live_eval PRIVATE dfdx047_core)

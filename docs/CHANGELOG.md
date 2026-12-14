@@ -2,6 +2,24 @@
 
 Todas as alterações notáveis do aplicativo **DFDX047** são registradas cronologicamente neste arquivo.
 
+## [1.0.3] — 2026-12-14 (Temas Liquid Glass & Sólido, Cor Predominante, Sidebar Ultra-Limpa & Projetos)
+### Adicionado e Refinado
+- **Sistema de Temas Dinâmicos (`AppSettings` + `Theme.qml` + `GlassSurface.qml`):**
+  - **Liquid Glass (Novo Padrão):** estética fumê escura inspirada em vidro líquido, ultraleve (zero `MultiEffect`/`FastBlur`), com superfícies translúcidas em camadas, borda especular de `1px`, brilho atmosférico discreto, micro-animações (`140ms`, `Easing.OutCubic`) e controle de intensidade/opacidade (`glassOpacity`).
+  - **Blur real do KDE Plasma Wayland (KWin):** integração opcional via `KF6::WindowSystem` (`KWindowEffects::enableBlurBehind`, habilitada por padrão em modo GPU com fallback limpo em `--software-render` e compilação resiliente sem a lib).
+  - **Tema Sólido (Opcional):** preserva o tema grafite escuro sólido clássico.
+  - **Cor Predominante Personalizável (ambos os temas):** 7 presets curados (*Âmbar*, *Gelo*, *Safira*, *Esmeralda*, *Violeta*, *Quartzo*, *Grafite*) + seletor Hex/`ColorDialog`, com derivação automática de `accentHover`, `accentMuted`, `accentBorder`, `accentText`, tint de vidro e contraste automático `textOnAccent` (WCAG) refletido em tempo real em `SvgIconProvider`, `BenchChart` e todos os componentes QML.
+- **Barra Lateral Ultra-Limpa (`Sidebar.qml` + `Main.qml`):**
+  - Menu principal reduzido a **3 itens essenciais**: **Chat**, **Projetos** e **Atualizações**, preservando abaixo as seções **PROJETOS**, **FIXADOS** e **CHATS RECENTES**.
+  - Rodapé `Basalt Online / Offline` com telemetria compacta (`VRAM`/`RAM`), botão rápido de ligar/parar e **2 botões principais dedicados**: **Servidor** (`ServerView`) e **Ajustes** (`SettingsView`).
+- **Central de Configurações Unificada (`SettingsView.qml`):**
+  - 5 sub-abas responsivas com `SmoothWheelHandler`: **Geral** (conexão, padrões globais `defaultExecutionMode`/`defaultWebSearch`, VRAM/KWin blur, Voz STT, Pesquisa Web e caminhos), **Temas** (prévia ao vivo + seletor visual + cor predominante), **Memória** (gerenciador global e consolidado), **Benchmarks** (`BenchmarksView` com faixa de KPIs Antes × Depois verde/vermelha) e **Backup & Ideias** (`BackupIdeasView`).
+- **Workspace de Projetos Aprimorado (`ProjectsMemoriesView.qml` + SQLite):**
+  - Política de memória configurável diretamente por projeto (`project_only`, `global_only`, `global_and_project`, `off`), modo de execução padrão por projeto (`default_execution_mode`), **Página de Instruções Markdown** (`projects.instructions` injetada no system prompt), **Arquivos de Contexto Anexáveis** (`projects.context_files_json` independente de `working_dir`) e visão das memórias isoladas do projeto.
+- **Polimento de `ComposerBar.qml` e Orçamento de Memória:**
+  - Chips `Chat`/`Plano`/`Agente` e `off`/`low`/`high`/`xhigh` com ícone + largura dinâmica sem nunca truncar com `...` entre `940px` e `1280px+`.
+  - Carregamento sob demanda de diálogos (`AttachFileDialog.qml`) e perfil enxuto em `--software-render`: `117.2 MiB` RSS (`57.4 MiB` PSS / `29.1 MiB` Private_Dirty) e `0 MiB` VRAM; `ctest` `7/7` passando com `0` warnings QML.
+
 ## [1.0.2] — 2026-12-14 (Modo Plano × Agente Autônomo, Ícones Outline & FastScroll)
 ### Adicionado e Refinado
 - **Modos `Chat` | `Plano` | `Agente` (com persistência global):**

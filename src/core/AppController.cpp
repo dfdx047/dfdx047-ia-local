@@ -189,6 +189,9 @@ void AppController::reloadAll()
         map.insert(QStringLiteral("description"), p.description);
         map.insert(QStringLiteral("workingDir"), p.workingDir);
         map.insert(QStringLiteral("rulesFile"), p.rulesFile);
+        map.insert(QStringLiteral("instructions"), p.instructions);
+        map.insert(QStringLiteral("contextFiles"), QJsonDocument::fromJson(p.contextFilesJson.toUtf8()).array().toVariantList());
+        map.insert(QStringLiteral("defaultExecutionMode"), p.defaultExecutionMode);
         map.insert(QStringLiteral("memoryMode"), memoryModeToString(p.memoryMode));
         map.insert(QStringLiteral("permissionMode"), permissionModeToString(p.permissionMode));
         m_projects.append(map);
@@ -213,6 +216,7 @@ void AppController::loadChatsForContext()
         m_standaloneChats.append(QVariantMap{
             {QStringLiteral("id"), static_cast<qint64>(c.id)},
             {QStringLiteral("title"), c.title},
+            {QStringLiteral("pinned"), c.pinned},
             {QStringLiteral("updatedAt"), c.updatedAt}
         });
     }
@@ -223,6 +227,7 @@ void AppController::loadChatsForContext()
             m_projectChats.append(QVariantMap{
                 {QStringLiteral("id"), static_cast<qint64>(c.id)},
                 {QStringLiteral("title"), c.title},
+                {QStringLiteral("pinned"), c.pinned},
                 {QStringLiteral("updatedAt"), c.updatedAt}
             });
         }
@@ -303,16 +308,20 @@ void AppController::newChat(qint64 projectId)
     if (m_isGenerating) stopGeneration();
 
     ChatRecord c;
+    QString projExecMode;
     if (projectId > 0) {
         c.projectId = projectId;
         const auto pOpt = m_db->getProject(projectId);
         c.title = pOpt ? QStringLiteral("Chat em %1").arg(pOpt->name) : QStringLiteral("Novo Chat");
+        if (pOpt && !pOpt->defaultExecutionMode.isEmpty()) {
+            projExecMode = pOpt->defaultExecutionMode;
+        }
     } else {
         c.title = QStringLiteral("Novo Chat");
     }
     c.reasoningEffort = m_settings->defaultEffort();
     c.webSearchEnabled = m_settings->defaultWebSearch();
-    c.executionMode = m_settings->defaultExecutionMode();
+    c.executionMode = projExecMode.isEmpty() ? m_settings->defaultExecutionMode() : projExecMode;
     c.agentModeEnabled = (c.executionMode == QStringLiteral("agent") || c.executionMode == QStringLiteral("plan"));
     c.contextLimit = m_settings->defaultContextLimit();
     const int64_t newId = m_db->createChat(c);
@@ -354,18 +363,36 @@ void AppController::renameChat(qint64 chatId, const QString& title)
     loadChatsForContext();
 }
 
+void AppController::toggleChatPin(qint64 chatId)
+{
+    const auto chatOpt = m_db->getChat(chatId);
+    if (!chatOpt.has_value()) return;
+    ChatRecord updated = *chatOpt;
+    updated.pinned = !updated.pinned;
+    m_db->updateChat(updated);
+    loadChatsForContext();
+}
+
 qint64 AppController::createProject(const QString& name,
                                     const QString& description,
                                     const QString& workingDir,
                                     const QString& rulesFile,
                                     const QString& memoryMode,
-                                    const QString& permissionMode)
+                                    const QString& permissionMode,
+                                    const QString& instructions,
+                                    const QString& defaultExecutionMode)
 {
     ProjectRecord p;
     p.name = name.trimmed().isEmpty() ? QStringLiteral("Projeto") : name.trimmed();
     p.description = description;
     p.workingDir = workingDir.trimmed();
     p.rulesFile = rulesFile.trimmed();
+    p.instructions = instructions;
+    p.contextFilesJson = QStringLiteral("[]");
+    const QString normExec = defaultExecutionMode.trimmed().toLower();
+    if (normExec == QStringLiteral("chat") || normExec == QStringLiteral("plan") || normExec == QStringLiteral("agent")) {
+        p.defaultExecutionMode = normExec;
+    }
     p.memoryMode = memoryModeFromString(memoryMode, MemoryMode::ProjectOnly);
     p.permissionMode = permissionModeFromString(permissionMode);
     const int64_t id = m_db->createProject(p);
@@ -380,14 +407,28 @@ void AppController::updateProject(qint64 id,
                                   const QString& workingDir,
                                   const QString& rulesFile,
                                   const QString& memoryMode,
-                                  const QString& permissionMode)
+                                  const QString& permissionMode,
+                                  const QString& instructions,
+                                  const QString& defaultExecutionMode)
 {
-    ProjectRecord p;
+    const auto existingOpt = m_db->getProject(id);
+    ProjectRecord p = existingOpt.value_or(ProjectRecord{});
     p.id = id;
-    p.name = name.trimmed();
+    p.name = name.trimmed().isEmpty() ? p.name : name.trimmed();
     p.description = description;
     p.workingDir = workingDir.trimmed();
     p.rulesFile = rulesFile.trimmed();
+    if (instructions != QStringLiteral("__KEEP__")) {
+        p.instructions = instructions;
+    }
+    if (defaultExecutionMode != QStringLiteral("__KEEP__")) {
+        const QString normExec = defaultExecutionMode.trimmed().toLower();
+        if (normExec == QStringLiteral("chat") || normExec == QStringLiteral("plan") || normExec == QStringLiteral("agent")) {
+            p.defaultExecutionMode = normExec;
+        } else {
+            p.defaultExecutionMode.clear();
+        }
+    }
     p.memoryMode = memoryModeFromString(memoryMode, MemoryMode::ProjectOnly);
     p.permissionMode = permissionModeFromString(permissionMode);
     m_db->updateProject(p);
@@ -396,6 +437,69 @@ void AppController::updateProject(qint64 id,
         m_currentProjectName = p.name;
         emit currentContextChanged();
     }
+}
+
+void AppController::updateProjectInstructions(qint64 id, const QString& instructions)
+{
+    auto pOpt = m_db->getProject(id);
+    if (!pOpt.has_value()) return;
+    pOpt->instructions = instructions;
+    m_db->updateProject(*pOpt);
+    reloadAll();
+}
+
+bool AppController::addProjectContextFile(qint64 id, const QString& filePathOrUrl)
+{
+    auto pOpt = m_db->getProject(id);
+    if (!pOpt.has_value()) return false;
+
+    QString path = filePathOrUrl.trimmed();
+    const QUrl url(path);
+    if (url.isLocalFile()) {
+        path = url.toLocalFile();
+    }
+    const QFileInfo fi(path);
+    if (!fi.exists() || !fi.isFile()) return false;
+
+    QJsonArray arr = QJsonDocument::fromJson(pOpt->contextFilesJson.toUtf8()).array();
+    const QString absPath = fi.absoluteFilePath();
+    for (const auto& item : arr) {
+        if (item.toObject().value(QStringLiteral("path")).toString() == absPath) {
+            return true; // already attached
+        }
+    }
+    arr.append(QJsonObject{
+        {QStringLiteral("path"), absPath},
+        {QStringLiteral("name"), fi.fileName()},
+        {QStringLiteral("sizeBytes"), fi.size()},
+        {QStringLiteral("sizeText"), humanSizeStr(fi.size())}
+    });
+    pOpt->contextFilesJson = QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+    if (!m_db->updateProject(*pOpt)) return false;
+    reloadAll();
+    return true;
+}
+
+bool AppController::removeProjectContextFile(qint64 id, const QString& filePath)
+{
+    auto pOpt = m_db->getProject(id);
+    if (!pOpt.has_value()) return false;
+
+    const QJsonArray arr = QJsonDocument::fromJson(pOpt->contextFilesJson.toUtf8()).array();
+    QJsonArray next;
+    bool removed = false;
+    for (const auto& item : arr) {
+        if (item.toObject().value(QStringLiteral("path")).toString() == filePath) {
+            removed = true;
+            continue;
+        }
+        next.append(item);
+    }
+    if (!removed) return false;
+    pOpt->contextFilesJson = QString::fromUtf8(QJsonDocument(next).toJson(QJsonDocument::Compact));
+    if (!m_db->updateProject(*pOpt)) return false;
+    reloadAll();
+    return true;
 }
 
 void AppController::deleteProject(qint64 projectId)
@@ -644,6 +748,26 @@ QJsonArray AppController::buildApiMessages() const
                 QFile rf(pOpt->rulesFile);
                 if (rf.open(QIODevice::ReadOnly | QIODevice::Text)) {
                     sysPrompt += QStringLiteral("\n\nRegras do projeto:\n") + QString::fromUtf8(rf.read(16384));
+                }
+            }
+            if (!pOpt->instructions.trimmed().isEmpty()) {
+                sysPrompt += QStringLiteral("\n\nInstruções do projeto:\n") + pOpt->instructions.left(24576);
+            }
+            const QJsonArray ctxFiles = QJsonDocument::fromJson(pOpt->contextFilesJson.toUtf8()).array();
+            int totalCtxChars = 0;
+            for (const auto& item : ctxFiles) {
+                if (totalCtxChars >= 36864) break;
+                const QJsonObject obj = item.toObject();
+                const QString fpath = obj.value(QStringLiteral("path")).toString();
+                const QString fname = obj.value(QStringLiteral("name")).toString();
+                if (fpath.isEmpty() || !QFile::exists(fpath)) continue;
+                QFile cf(fpath);
+                if (cf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                    const QString chunk = QString::fromUtf8(cf.read(12288));
+                    if (!chunk.isEmpty()) {
+                        sysPrompt += QStringLiteral("\n\nArquivo de contexto do projeto (%1):\n%2").arg(fname, chunk);
+                        totalCtxChars += chunk.size();
+                    }
                 }
             }
         }

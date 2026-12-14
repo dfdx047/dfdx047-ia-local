@@ -22,11 +22,18 @@ class AppSettings : public QObject {
     Q_PROPERTY(QString cacheDir READ cacheDir NOTIFY settingsChanged)
     Q_PROPERTY(QString sttDir READ sttDir NOTIFY settingsChanged)
     Q_PROPERTY(QString backupsDir READ backupsDir NOTIFY settingsChanged)
+    Q_PROPERTY(QString logFilePath READ logFilePath NOTIFY settingsChanged)
     Q_PROPERTY(QString repoDir READ repoDir WRITE setRepoDir NOTIFY settingsChanged)
     Q_PROPERTY(QString backupMirrorDir READ backupMirrorDir WRITE setBackupMirrorDir NOTIFY settingsChanged)
 
-    // Rendering & UI
+    // Rendering & UI / Themes
     Q_PROPERTY(bool softwareRender READ softwareRender WRITE setSoftwareRender NOTIFY settingsChanged)
+    Q_PROPERTY(bool softwareRenderActive READ softwareRenderActive NOTIFY runtimeInfoChanged)
+    Q_PROPERTY(bool kwinBlurSupported READ kwinBlurSupported NOTIFY runtimeInfoChanged)
+    Q_PROPERTY(QString themeMode READ themeMode WRITE setThemeMode NOTIFY settingsChanged)
+    Q_PROPERTY(QString accentColor READ accentColor WRITE setAccentColor NOTIFY settingsChanged)
+    Q_PROPERTY(double glassOpacity READ glassOpacity WRITE setGlassOpacity NOTIFY settingsChanged)
+    Q_PROPERTY(bool kwinBlurEnabled READ kwinBlurEnabled WRITE setKwinBlurEnabled NOTIFY settingsChanged)
 
     // Connection / Active Server
     Q_PROPERTY(bool isRemote READ isRemote WRITE setIsRemote NOTIFY settingsChanged)
@@ -109,6 +116,26 @@ public:
     bool softwareRender() const { return m_softwareRender; }
     void setSoftwareRender(bool v);
 
+    bool softwareRenderActive() const { return m_softwareRenderActive; }
+    void setSoftwareRenderActive(bool v);
+
+    bool kwinBlurSupported() const { return m_kwinBlurSupported; }
+    void setKwinBlurSupported(bool v);
+
+    QString themeMode() const { return m_themeMode; }
+    void setThemeMode(const QString& v);
+
+    QString accentColor() const { return m_accentColor; }
+    void setAccentColor(const QString& v);
+
+    double glassOpacity() const { return m_glassOpacity; }
+    void setGlassOpacity(double v);
+
+    bool kwinBlurEnabled() const { return m_kwinBlurEnabled; }
+    void setKwinBlurEnabled(bool v);
+
+    Q_INVOKABLE void resetThemeDefaults();
+
     bool isRemote() const { return m_isRemote; }
     void setIsRemote(bool v);
 
@@ -189,6 +216,7 @@ public:
 
 signals:
     void settingsChanged();
+    void runtimeInfoChanged();
 
 private:
     QString m_baseDir;
@@ -197,6 +225,12 @@ private:
     QString m_backupMirrorDir;
 
     bool m_softwareRender = false;
+    bool m_softwareRenderActive = false;
+    bool m_kwinBlurSupported = false;
+    QString m_themeMode = QStringLiteral("liquid_glass");
+    QString m_accentColor = QStringLiteral("#D97757");
+    double m_glassOpacity = 0.78;
+    bool m_kwinBlurEnabled = true;
 
     bool m_isRemote = false;
     QString m_serverHost = QStringLiteral("127.0.0.1");

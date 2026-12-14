@@ -5,11 +5,12 @@ import QtQuick.Layouts
 
 Rectangle {
     id: root
-    implicitHeight: cardCol.implicitHeight + 12
+    implicitHeight: cardCol.implicitHeight + 16
     radius: Theme.radiusSm
     color: Theme.bgSurface
     border.color: status === "awaiting_approval" ? Theme.warning
                   : (status === "error" ? Theme.danger : Theme.borderSubtle)
+    border.width: 1
 
     property string toolId: ""
     property string toolName: ""
@@ -24,12 +25,12 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.margins: 6
-        spacing: 6
+        anchors.margins: 8
+        spacing: 8
 
         MouseArea {
             Layout.fillWidth: true
-            height: 24
+            Layout.preferredHeight: 24
             cursorShape: Qt.PointingHandCursor
             onClicked: root.expanded = !root.expanded
 
@@ -38,18 +39,15 @@ Rectangle {
                 spacing: 8
 
                 Rectangle {
-                    width: 8; height: 8; radius: 4
+                    Layout.preferredWidth: 7
+                    Layout.preferredHeight: 7
+                    radius: 3.5
+                    Layout.alignment: Qt.AlignVCenter
                     color: {
                         if (root.status === "running") return Theme.accent;
                         if (root.status === "awaiting_approval") return Theme.warning;
                         if (root.status === "done") return Theme.success;
                         return Theme.danger;
-                    }
-                    SequentialAnimation on opacity {
-                        running: root.status === "running"
-                        loops: Animation.Infinite
-                        NumberAnimation { to: 0.25; duration: 450 }
-                        NumberAnimation { to: 1.0; duration: 450 }
                     }
                 }
 
@@ -84,10 +82,10 @@ Rectangle {
                     font.bold: true
                 }
 
-                Label {
-                    text: root.expanded ? "▾" : "▸"
+                AppIcon {
+                    name: root.expanded ? "chevron-down" : "chevron-right"
+                    size: Theme.iconXs
                     color: Theme.textMuted
-                    font.pixelSize: 11
                 }
             }
         }
@@ -103,20 +101,23 @@ Rectangle {
                 color: Theme.warning
                 font.pixelSize: 12
                 Layout.fillWidth: true
+                elide: Text.ElideRight
             }
 
-            Button {
-                Layout.preferredHeight: 26
+            UiButton {
+                text: "Aprovar"
+                iconName: "check"
+                variant: "primary"
+                compact: true
                 onClicked: agentRunner.approvePending(root.toolId)
-                background: Rectangle { radius: 5; color: Theme.success }
-                contentItem: Label { text: "Aprovar"; color: "#0B140E"; font.bold: true; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
             }
 
-            Button {
-                Layout.preferredHeight: 26
+            UiButton {
+                text: "Recusar"
+                iconName: "close"
+                variant: "danger"
+                compact: true
                 onClicked: agentRunner.denyPending(root.toolId)
-                background: Rectangle { radius: 5; color: Theme.bgElevated; border.color: Theme.danger }
-                contentItem: Label { text: "Recusar"; color: Theme.danger; font.bold: true; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
             }
         }
 
@@ -124,17 +125,19 @@ Rectangle {
         ColumnLayout {
             visible: root.expanded
             Layout.fillWidth: true
-            spacing: 4
+            spacing: 6
 
             Rectangle {
                 Layout.fillWidth: true
-                implicitHeight: Math.min(120, argsEdit.implicitHeight + 10)
-                radius: 4
+                implicitHeight: Math.min(120, argsEdit.implicitHeight + 12)
+                radius: Theme.radiusXs
                 color: Theme.bgCode
+                clip: true
+
                 TextEdit {
                     id: argsEdit
                     anchors.fill: parent
-                    anchors.margins: 5
+                    anchors.margins: 6
                     text: "Args: " + root.argumentsJson
                     color: Theme.textMuted
                     font.pixelSize: 11
@@ -148,17 +151,23 @@ Rectangle {
             Rectangle {
                 visible: root.output.length > 0
                 Layout.fillWidth: true
-                implicitHeight: Math.min(220, outScroll.contentHeight + 10)
-                radius: 4
+                implicitHeight: Math.min(220, Math.max(40, outEdit.implicitHeight + 12))
+                radius: Theme.radiusXs
                 color: Theme.bgCode
+                clip: true
 
                 ScrollView {
                     id: outScroll
                     anchors.fill: parent
-                    anchors.margins: 5
+                    anchors.margins: 6
                     clip: true
+                    contentWidth: availableWidth
+                    ScrollBar.vertical: StyledScrollBar {}
+                    SmoothWheelHandler { flickable: outScroll.contentItem; stepPx: 110 }
+
                     TextEdit {
-                        width: outScroll.width
+                        id: outEdit
+                        width: outScroll.availableWidth
                         text: root.output
                         color: Theme.textSecondary
                         font.pixelSize: 11

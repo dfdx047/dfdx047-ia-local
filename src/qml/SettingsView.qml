@@ -1,302 +1,1340 @@
 import DFDX047
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
-ScrollView {
+Item {
     id: root
+    objectName: "settingsRoot"
     clip: true
-    FastScroll { flickable: root.contentItem; stepPx: 155 }
+
+    // 0: Geral | 1: Temas | 2: Memória | 3: Benchmarks | 4: Backup & Ideias
+    property int activeSubTab: 0
+    property string memoryScopeFilter: "" // "" | "global" | "project"
+    property var memoryProjectFilterId: 0
+    property string memorySearch: ""
+
+    function reloadMemories() {
+        memoryManager.refresh(memoryScopeFilter,
+                              memoryScopeFilter === "project" ? memoryProjectFilterId : 0,
+                              memorySearch);
+    }
+
+    onActiveSubTabChanged: {
+        if (activeSubTab === 2) {
+            reloadMemories();
+        }
+    }
+
+    ColorDialog {
+        id: accentColorDialog
+        title: "Escolher Cor Predominante"
+        selectedColor: settings.accentColor
+        onAccepted: {
+            var hex = selectedColor.toString();
+            if (hex.length === 9 && hex.startsWith("#")) {
+                hex = "#" + hex.slice(3);
+            }
+            settings.accentColor = hex.toUpperCase();
+        }
+    }
 
     ColumnLayout {
-        width: Math.min(root.width - 40, 820)
-        x: 20
-        y: 20
-        spacing: 18
+        anchors.fill: parent
+        spacing: 0
 
-        Label {
-            text: "Configurações — DFDX047"
-            color: Theme.textPrimary
-            font.pixelSize: 20
-            font.bold: true
-        }
-
-        // Connection Group
-        Rectangle {
+        // Unified Top Sub-Tab Navigation Bar
+        GlassSurface {
+            variant: "panel"
             Layout.fillWidth: true
-            implicitHeight: connCol.implicitHeight + 24
-            radius: Theme.radiusMd
-            color: Theme.bgSurface
-            border.color: Theme.borderSubtle
+            implicitHeight: topHeaderCol.implicitHeight + 18
+            z: 5
 
-            ColumnLayout {
-                id: connCol
-                anchors.fill: parent; anchors.margins: 12; spacing: 10
-                Label { text: "Conexão ao Servidor (Basalt-Ada / Remoto)"; color: Theme.textPrimary; font.bold: true; font.pixelSize: 14 }
-
-                CheckBox {
-                    text: "Usar servidor remoto (ex.: túnel SSH ou LAN no macOS)"
-                    checked: settings.isRemote
-                    onToggled: settings.isRemote = checked
-                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: parent.indicator.width + 6; verticalAlignment: Text.AlignVCenter }
-                }
-
-                GridLayout {
-                    Layout.fillWidth: true
-                    columns: 2
-                    columnSpacing: 12
-                    rowSpacing: 8
-
-                    Label { text: "Host / URL:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    TextField {
-                        Layout.fillWidth: true
-                        text: settings.serverHost
-                        onEditingFinished: settings.serverHost = text
-                        color: Theme.textPrimary
-                        background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-                    }
-
-                    Label { text: "Porta:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    DarkSpinBox {
-                        from: 1; to: 65535; editable: true
-                        value: settings.serverPort
-                        onValueModified: settings.serverPort = value
-                    }
-
-                    Label { text: "Alias do Modelo:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    TextField {
-                        Layout.fillWidth: true
-                        text: settings.modelAlias
-                        onEditingFinished: settings.modelAlias = text
-                        color: Theme.textPrimary
-                        background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-                    }
-
-                    Label { text: "API Key:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    TextField {
-                        Layout.fillWidth: true
-                        text: settings.apiKey
-                        echoMode: TextInput.PasswordEchoOnEdit
-                        onEditingFinished: settings.apiKey = text
-                        color: Theme.textPrimary
-                        background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-                    }
-                }
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: Theme.borderSubtle
             }
-        }
-
-        // Rendering & Zero VRAM
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: renCol.implicitHeight + 24
-            radius: Theme.radiusMd
-            color: Theme.bgSurface
-            border.color: Theme.borderSubtle
 
             ColumnLayout {
-                id: renCol
-                anchors.fill: parent; anchors.margins: 12; spacing: 8
-                Label { text: "Orçamento de VRAM & Renderização"; color: Theme.textPrimary; font.bold: true; font.pixelSize: 14 }
-                CheckBox {
-                    text: "Modo Zero VRAM (QSG_RHI_BACKEND=software — requer reiniciar o app)"
-                    checked: settings.softwareRender
-                    onToggled: settings.softwareRender = checked
-                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: parent.indicator.width + 6; verticalAlignment: Text.AlignVCenter }
-                }
-                Label {
-                    text: "Plataforma atual: " + app.platformName
-                    color: Theme.textMuted; font.pixelSize: 12
-                }
-            }
-        }
+                id: topHeaderCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: 20
+                anchors.rightMargin: 20
+                anchors.topMargin: 12
+                spacing: 10
 
-        // Voice STT (whisper.cpp CPU)
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: sttCol.implicitHeight + 24
-            radius: Theme.radiusMd
-            color: Theme.bgSurface
-            border.color: Theme.borderSubtle
-
-            ColumnLayout {
-                id: sttCol
-                anchors.fill: parent; anchors.margins: 12; spacing: 8
                 RowLayout {
                     Layout.fillWidth: true
-                    Label { text: "Digitação por Voz (whisper.cpp CPU · 0 MiB VRAM)"; color: Theme.textPrimary; font.bold: true; font.pixelSize: 14; Layout.fillWidth: true }
-                    Button {
-                        text: whisperWorker.binaryAvailable && whisperWorker.modelAvailable ? "Reinstalar / Atualizar" : "Instalar whisper.cpp (CPU)"
-                        enabled: whisperWorker.state !== "installing"
-                        onClicked: whisperWorker.installWhisperCpu()
-                        background: Rectangle { radius: 6; color: Theme.accent }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                    spacing: 10
+
+                    AppIcon { name: "settings"; size: Theme.iconMd; color: Theme.accent }
+                    Label {
+                        text: "Configurações"
+                        color: Theme.textPrimary
+                        font.pixelSize: 18
+                        font.weight: Font.DemiBold
+                    }
+                    Label {
+                        text: "·  DFDX047"
+                        color: Theme.textMuted
+                        font.pixelSize: 13
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
                     }
                 }
 
-                Label {
-                    text: "Binário: " + (whisperWorker.binaryAvailable ? "OK" : "Não instalado")
-                          + "  |  Modelo: " + (whisperWorker.modelAvailable ? "OK (" + settings.sttModel + ")" : "Ausente")
-                    color: (whisperWorker.binaryAvailable && whisperWorker.modelAvailable) ? Theme.success : Theme.warning
-                    font.pixelSize: 12
+                // Responsive Clean Sub-Tabs Pill Bar
+                Flow {
+                    objectName: "settingsSubTabBar"
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        model: [
+                            { idx: 0, icon: "sliders",  label: "Geral" },
+                            { idx: 1, icon: "sparkles", label: "Temas" },
+                            { idx: 2, icon: "box",      label: "Memória" },
+                            { idx: 3, icon: "chart",    label: "Benchmarks" },
+                            { idx: 4, icon: "archive",  label: "Backup & Ideias" }
+                        ]
+
+                        delegate: Button {
+                            id: subTabBtn
+                            objectName: "settingsSubTabBtn_" + modelData.idx
+                            height: 32
+                            leftPadding: 12
+                            rightPadding: 13
+                            hoverEnabled: true
+                            readonly property bool isActive: root.activeSubTab === modelData.idx
+                            onClicked: root.activeSubTab = modelData.idx
+
+                            background: Rectangle {
+                                radius: 16
+                                color: subTabBtn.isActive ? Theme.accentMuted
+                                       : (subTabBtn.hovered ? Theme.bgHover : Theme.bgElevated)
+                                border.width: 1
+                                border.color: subTabBtn.isActive ? Theme.accentBorder
+                                              : (subTabBtn.hovered ? Theme.borderFocus : Theme.borderSubtle)
+                                Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Easing.OutCubic } }
+                                Behavior on border.color { ColorAnimation { duration: Theme.animFast; easing.type: Easing.OutCubic } }
+                            }
+
+                            contentItem: RowLayout {
+                                spacing: 6
+                                AppIcon {
+                                    name: modelData.icon
+                                    size: Theme.iconXs
+                                    color: subTabBtn.isActive ? Theme.accentText : (subTabBtn.hovered ? Theme.textPrimary : Theme.textSecondary)
+                                }
+                                Label {
+                                    text: modelData.label
+                                    color: subTabBtn.isActive ? Theme.accentText : (subTabBtn.hovered ? Theme.textPrimary : Theme.textSecondary)
+                                    font.pixelSize: 12
+                                    font.weight: subTabBtn.isActive ? Font.DemiBold : Font.Medium
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+        }
 
-                GridLayout {
-                    Layout.fillWidth: true; columns: 2; columnSpacing: 12; rowSpacing: 8
+        // Sub-Tab Stack
+        StackLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            currentIndex: root.activeSubTab
+            clip: true
 
-                    Label { text: "Microfone:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    DarkComboBox {
+            // =================================================================
+            // SUB-TAB 0: GERAL
+            // =================================================================
+            Flickable {
+                id: geralScroll
+                objectName: "settingsScrollView"
+                clip: true
+                contentWidth: width
+                contentHeight: settingsCol.implicitHeight + 48
+                boundsBehavior: Flickable.StopAtBounds
+
+                ScrollBar.vertical: StyledScrollBar {}
+                SmoothWheelHandler { flickable: geralScroll; stepPx: 145 }
+
+                ColumnLayout {
+                    id: settingsCol
+                    width: Math.min(Math.max(0, geralScroll.width - 40), 860)
+                    x: Math.max(20, (geralScroll.width - width) / 2)
+                    y: 20
+                    spacing: 14
+
+                    // Global Chat Defaults (Execution Mode, Web Search, Effort)
+                    GlassSurface {
+                        variant: "card"
                         Layout.fillWidth: true
-                        textRole: "description"
-                        model: whisperWorker.inputDevices
-                        onActivated: function(idx) {
-                            if (model[idx]) settings.sttDeviceId = model[idx].id;
+                        implicitHeight: defaultsCol.implicitHeight + 28
+
+                        ColumnLayout {
+                            id: defaultsCol
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                            anchors.margins: 14
+                            spacing: 10
+
+                            RowLayout {
+                                spacing: 8
+                                AppIcon { name: "compass"; size: Theme.iconSm; color: Theme.accent }
+                                Label { text: "Padrões Globais de Novos Chats"; color: Theme.textPrimary; font.weight: Font.DemiBold; font.pixelSize: 14 }
+                            }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: 14
+                                rowSpacing: 8
+
+                                Label { text: "Modo de execução padrão:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                DarkComboBox {
+                                    Layout.fillWidth: true
+                                    readonly property var execKeys: ["chat", "plan", "agent"]
+                                    model: ["Chat Puro", "Modo Plano (analisa e pergunta)", "Modo Agente (executa automático)"]
+                                    currentIndex: Math.max(0, execKeys.indexOf(settings.defaultExecutionMode))
+                                    onActivated: function(idx) { settings.defaultExecutionMode = execKeys[idx] }
+                                }
+
+                                Label { text: "Esforço de pensamento padrão:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                DarkComboBox {
+                                    Layout.fillWidth: true
+                                    model: ["off", "low", "high", "xhigh"]
+                                    currentIndex: Math.max(0, model.indexOf(settings.defaultEffort))
+                                    onActivated: function(idx) { settings.defaultEffort = model[idx] }
+                                }
+                            }
+
+                            UiCheckBox {
+                                text: "Manter Pesquisa Web Nativa ativada por padrão em novos chats"
+                                checked: settings.defaultWebSearch
+                                onToggled: settings.defaultWebSearch = checked
+                            }
                         }
                     }
 
-                    Label { text: "Modelo CPU:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    DarkComboBox {
+                    // Connection Group
+                    GlassSurface {
+                        variant: "card"
                         Layout.fillWidth: true
-                        model: ["small-q5_1", "base-q5_1", "medium-q5_0"]
-                        currentIndex: Math.max(0, model.indexOf(settings.sttModel))
-                        onActivated: function(idx) { settings.sttModel = model[idx] }
+                        implicitHeight: connCol.implicitHeight + 28
+
+                        ColumnLayout {
+                            id: connCol
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                            anchors.margins: 14
+                            spacing: 10
+
+                            RowLayout {
+                                spacing: 8
+                                AppIcon { name: "server"; size: Theme.iconSm; color: Theme.accent }
+                                Label { text: "Conexão ao Servidor (Basalt-Ada / Remoto)"; color: Theme.textPrimary; font.weight: Font.DemiBold; font.pixelSize: 14 }
+                            }
+
+                            UiCheckBox {
+                                text: "Usar servidor remoto (ex.: túnel SSH ou LAN no macOS)"
+                                checked: settings.isRemote
+                                onToggled: settings.isRemote = checked
+                            }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: 14
+                                rowSpacing: 8
+
+                                Label { text: "Host / URL:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                UiTextField {
+                                    Layout.fillWidth: true
+                                    text: settings.serverHost
+                                    onEditingFinished: settings.serverHost = text
+                                }
+
+                                Label { text: "Porta:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                DarkSpinBox {
+                                    from: 1; to: 65535; editable: true
+                                    value: settings.serverPort
+                                    onValueModified: settings.serverPort = value
+                                }
+
+                                Label { text: "Alias do Modelo:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                UiTextField {
+                                    Layout.fillWidth: true
+                                    text: settings.modelAlias
+                                    onEditingFinished: settings.modelAlias = text
+                                }
+
+                                Label { text: "API Key:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                UiTextField {
+                                    Layout.fillWidth: true
+                                    text: settings.apiKey
+                                    echoMode: TextInput.PasswordEchoOnEdit
+                                    onEditingFinished: settings.apiKey = text
+                                }
+                            }
+                        }
                     }
 
-                    Label { text: "Idioma:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    DarkComboBox {
+                    // Rendering & Zero VRAM
+                    GlassSurface {
+                        variant: "card"
                         Layout.fillWidth: true
-                        model: ["pt", "auto", "en"]
-                        currentIndex: Math.max(0, model.indexOf(settings.sttLanguage))
-                        onActivated: function(idx) { settings.sttLanguage = model[idx] }
+                        implicitHeight: renCol.implicitHeight + 28
+
+                        ColumnLayout {
+                            id: renCol
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                            anchors.margins: 14
+                            spacing: 8
+
+                            RowLayout {
+                                spacing: 8
+                                AppIcon { name: "zap"; size: Theme.iconSm; color: Theme.accent }
+                                Label { text: "Orçamento de VRAM & Renderização"; color: Theme.textPrimary; font.weight: Font.DemiBold; font.pixelSize: 14 }
+                            }
+
+                            UiCheckBox {
+                                text: "Modo Zero VRAM (QSG_RHI_BACKEND=software — requer reiniciar o app)"
+                                checked: settings.softwareRender
+                                onToggled: settings.softwareRender = checked
+                            }
+
+                            UiCheckBox {
+                                text: "Blur real da janela no compositor KDE Plasma Wayland (KWin, apenas modo GPU)"
+                                checked: settings.kwinBlurEnabled
+                                onToggled: settings.kwinBlurEnabled = checked
+                            }
+
+                            Label {
+                                text: "Plataforma: " + app.platformName
+                                      + "  ·  Renderização atual: " + (settings.softwareRenderActive ? "Software (0 MiB VRAM)" : "GPU")
+                                      + "  ·  KWin Blur: " + (settings.kwinBlurSupported ? "Suportado" : "Fallback leve")
+                                color: Theme.textMuted
+                                font.pixelSize: 11
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+                        }
                     }
 
-                    Label { text: "Atalho de Voz:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    TextField {
-                        Layout.fillWidth: true; text: settings.sttShortcut
-                        onEditingFinished: settings.sttShortcut = text
-                        color: Theme.textPrimary
-                        background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                    // Voice STT (whisper.cpp CPU)
+                    GlassSurface {
+                        variant: "card"
+                        Layout.fillWidth: true
+                        implicitHeight: sttCol.implicitHeight + 28
+
+                        ColumnLayout {
+                            id: sttCol
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                            anchors.margins: 14
+                            spacing: 10
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                AppIcon { name: "mic"; size: Theme.iconSm; color: Theme.accent }
+                                Label {
+                                    text: "Digitação por Voz (whisper.cpp CPU · 0 MiB VRAM)"
+                                    color: Theme.textPrimary
+                                    font.weight: Font.DemiBold
+                                    font.pixelSize: 14
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                UiButton {
+                                    text: whisperWorker.binaryAvailable && whisperWorker.modelAvailable ? "Reinstalar / Atualizar" : "Instalar whisper.cpp"
+                                    iconName: "download"
+                                    variant: "primary"
+                                    compact: true
+                                    enabled: whisperWorker.state !== "installing"
+                                    onClicked: whisperWorker.installWhisperCpu()
+                                }
+                            }
+
+                            Label {
+                                text: "Binário: " + (whisperWorker.binaryAvailable ? "OK" : "Não instalado")
+                                      + "  ·  Modelo: " + (whisperWorker.modelAvailable ? "OK (" + settings.sttModel + ")" : "Ausente")
+                                color: (whisperWorker.binaryAvailable && whisperWorker.modelAvailable) ? Theme.success : Theme.warning
+                                font.pixelSize: 12
+                            }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: 14
+                                rowSpacing: 8
+
+                                Label { text: "Microfone:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                DarkComboBox {
+                                    Layout.fillWidth: true
+                                    textRole: "description"
+                                    model: whisperWorker.inputDevices
+                                    currentIndex: {
+                                        var devs = whisperWorker.inputDevices;
+                                        if (!devs || devs.length === 0) return -1;
+                                        for (var i = 0; i < devs.length; ++i) {
+                                            if (devs[i].id === settings.sttDeviceId) return i;
+                                        }
+                                        return 0;
+                                    }
+                                    onActivated: function(idx) {
+                                        if (model[idx]) settings.sttDeviceId = model[idx].id;
+                                    }
+                                }
+
+                                Label { text: "Modelo CPU:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                DarkComboBox {
+                                    Layout.fillWidth: true
+                                    model: ["small-q5_1", "base-q5_1", "medium-q5_0"]
+                                    currentIndex: Math.max(0, model.indexOf(settings.sttModel))
+                                    onActivated: function(idx) { settings.sttModel = model[idx] }
+                                }
+
+                                Label { text: "Idioma:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                DarkComboBox {
+                                    Layout.fillWidth: true
+                                    model: ["pt", "auto", "en"]
+                                    currentIndex: Math.max(0, model.indexOf(settings.sttLanguage))
+                                    onActivated: function(idx) { settings.sttLanguage = model[idx] }
+                                }
+
+                                Label { text: "Atalho de Voz:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                UiTextField {
+                                    Layout.fillWidth: true
+                                    text: settings.sttShortcut
+                                    onEditingFinished: settings.sttShortcut = text
+                                }
+                            }
+
+                            UiCheckBox {
+                                text: "Enviar mensagem automaticamente ao terminar de ditar"
+                                checked: settings.sttAutoSend
+                                onToggled: settings.sttAutoSend = checked
+                            }
+                            UiCheckBox {
+                                text: "Modo Segurar para Falar (Push-to-Talk no botão de microfone)"
+                                checked: settings.sttPushToTalk
+                                onToggled: settings.sttPushToTalk = checked
+                            }
+                            Label {
+                                visible: whisperWorker.statusMessage.length > 0
+                                text: whisperWorker.statusMessage
+                                color: Theme.textMuted
+                                font.pixelSize: 11
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+
+                    // Web Search Provider (No Browser)
+                    GlassSurface {
+                        variant: "card"
+                        Layout.fillWidth: true
+                        implicitHeight: webCol.implicitHeight + 28
+
+                        ColumnLayout {
+                            id: webCol
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                            anchors.margins: 14
+                            spacing: 10
+
+                            RowLayout {
+                                spacing: 8
+                                AppIcon { name: "globe"; size: Theme.iconSm; color: Theme.accent }
+                                Label { text: "Pesquisa Web Nativa (Zero Chromium)"; color: Theme.textPrimary; font.weight: Font.DemiBold; font.pixelSize: 14 }
+                            }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: 14
+                                rowSpacing: 8
+
+                                Label { text: "Provedor:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                DarkComboBox {
+                                    Layout.fillWidth: true
+                                    model: ["ddg", "searxng", "brave", "tavily"]
+                                    currentIndex: Math.max(0, model.indexOf(settings.webProvider))
+                                    onActivated: function(idx) { settings.webProvider = model[idx] }
+                                }
+
+                                Label { text: "SearXNG URL:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                UiTextField {
+                                    Layout.fillWidth: true
+                                    text: settings.searxngUrl
+                                    onEditingFinished: settings.searxngUrl = text
+                                }
+
+                                Label { text: "Brave API Key:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                UiTextField {
+                                    Layout.fillWidth: true
+                                    text: settings.braveApiKey
+                                    echoMode: TextInput.PasswordEchoOnEdit
+                                    placeholderText: "Opcional"
+                                    onEditingFinished: settings.braveApiKey = text
+                                }
+
+                                Label { text: "Tavily API Key:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                UiTextField {
+                                    Layout.fillWidth: true
+                                    text: settings.tavilyApiKey
+                                    echoMode: TextInput.PasswordEchoOnEdit
+                                    placeholderText: "Opcional"
+                                    onEditingFinished: settings.tavilyApiKey = text
+                                }
+                            }
+                        }
+                    }
+
+                    // Centralized Paths
+                    GlassSurface {
+                        variant: "card"
+                        Layout.fillWidth: true
+                        implicitHeight: pathCol.implicitHeight + 28
+
+                        ColumnLayout {
+                            id: pathCol
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                            anchors.margins: 14
+                            spacing: 10
+
+                            RowLayout {
+                                spacing: 8
+                                AppIcon { name: "folder"; size: Theme.iconSm; color: Theme.accent }
+                                Label { text: "Caminhos Centralizados"; color: Theme.textPrimary; font.weight: Font.DemiBold; font.pixelSize: 14 }
+                            }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: 14
+                                rowSpacing: 8
+
+                                Label { text: "Pasta IA Local:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                UiTextField {
+                                    Layout.fillWidth: true
+                                    text: settings.baseDir
+                                    onEditingFinished: settings.baseDir = text
+                                }
+
+                                Label { text: "Repositório DFDX047:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                UiTextField {
+                                    Layout.fillWidth: true
+                                    text: settings.repoDir
+                                    onEditingFinished: settings.repoDir = text
+                                }
+
+                                Label { text: "Espelho Backup/Nuvem:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                UiTextField {
+                                    Layout.fillWidth: true
+                                    text: settings.backupMirrorDir
+                                    placeholderText: "Opcional: pasta sincronizada (Google Drive / rclone)"
+                                    onEditingFinished: settings.backupMirrorDir = text
+                                }
+                            }
+                        }
                     }
                 }
+            }
 
-                CheckBox {
-                    text: "Enviar mensagem automaticamente ao terminar de ditar"
-                    checked: settings.sttAutoSend
-                    onToggled: settings.sttAutoSend = checked
-                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: parent.indicator.width + 6; verticalAlignment: Text.AlignVCenter }
+            // =================================================================
+            // SUB-TAB 1: TEMAS (Liquid Glass + Sólido + Cor Predominante)
+            // =================================================================
+            Flickable {
+                id: themesScroll
+                objectName: "themesScrollView"
+                clip: true
+                contentWidth: width
+                contentHeight: themesCol.implicitHeight + 48
+                boundsBehavior: Flickable.StopAtBounds
+
+                ScrollBar.vertical: StyledScrollBar {}
+                SmoothWheelHandler { flickable: themesScroll; stepPx: 145 }
+
+                ColumnLayout {
+                    id: themesCol
+                    width: Math.min(Math.max(0, themesScroll.width - 40), 860)
+                    x: Math.max(20, (themesScroll.width - width) / 2)
+                    y: 20
+                    spacing: 14
+
+                    // Live Theme Preview Banner
+                    GlassSurface {
+                        variant: "card"
+                        accentBordered: true
+                        Layout.fillWidth: true
+                        implicitHeight: previewCol.implicitHeight + 28
+
+                        ColumnLayout {
+                            id: previewCol
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                            anchors.margins: 14
+                            spacing: 10
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                AppIcon { name: "sparkles"; size: Theme.iconSm; color: Theme.accent }
+                                Label {
+                                    text: "Prévia ao Vivo — " + (Theme.isGlass ? "Liquid Glass" : "Sólido") + " · " + settings.accentColor
+                                    color: Theme.textPrimary
+                                    font.weight: Font.DemiBold
+                                    font.pixelSize: 14
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                }
+                                UiButton {
+                                    text: "Restaurar Padrão"
+                                    iconName: "rotate-ccw"
+                                    variant: "secondary"
+                                    compact: true
+                                    onClicked: settings.resetThemeDefaults()
+                                }
+                            }
+
+                            // Mini interactive UI sample showing surfaces, pills, bubble, and primary CTA
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 112
+                                radius: Theme.radiusMd
+                                clip: true
+                                border.width: 1
+                                border.color: Theme.borderSubtle
+                                gradient: Gradient {
+                                    GradientStop { position: 0.0; color: Theme.bgCanvasTop }
+                                    GradientStop { position: 1.0; color: Theme.bgCanvasBottom }
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 12
+                                    spacing: 12
+
+                                    // Mini Sidebar preview
+                                    GlassSurface {
+                                        variant: "sidebar"
+                                        radius: Theme.radiusSm
+                                        border.width: 1
+                                        border.color: Theme.borderSubtle
+                                        Layout.preferredWidth: 132
+                                        Layout.fillHeight: true
+
+                                        ColumnLayout {
+                                            anchors.fill: parent
+                                            anchors.margins: 8
+                                            spacing: 6
+                                            Rectangle {
+                                                Layout.fillWidth: true; Layout.preferredHeight: 22; radius: 6
+                                                color: Theme.accent
+                                                Label { anchors.centerIn: parent; text: "+ Novo Chat"; color: Theme.textOnAccent; font.pixelSize: 10; font.bold: true }
+                                            }
+                                            Rectangle {
+                                                Layout.fillWidth: true; Layout.preferredHeight: 20; radius: 5
+                                                color: Theme.bgElevated
+                                                RowLayout {
+                                                    anchors.fill: parent; anchors.leftMargin: 6; spacing: 5
+                                                    Rectangle { width: 3; height: 10; radius: 1.5; color: Theme.accent }
+                                                    Label { text: "Chat Ativo"; color: Theme.textPrimary; font.pixelSize: 10 }
+                                                }
+                                            }
+                                            Item { Layout.fillHeight: true }
+                                        }
+                                    }
+
+                                    // Mini Chat & Composer preview
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        spacing: 8
+
+                                        GlassSurface {
+                                            variant: "elevated"
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 36
+                                            radius: Theme.radiusSm
+                                            RowLayout {
+                                                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 8
+                                                Rectangle { width: 18; height: 18; radius: 5; color: Theme.accentMuted; border.color: Theme.accentBorder; AppIcon { anchors.centerIn: parent; name: "sparkles"; size: 11; color: Theme.accentText } }
+                                                Label { text: "Leitura nítida em superfícies translúcidas com borda especular."; color: Theme.textPrimary; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
+                                            }
+                                        }
+
+                                        GlassSurface {
+                                            variant: "composer"
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 40
+                                            radius: Theme.radiusMd
+                                            RowLayout {
+                                                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 8; spacing: 6
+                                                Rectangle {
+                                                    height: 24; width: 72; radius: 12; color: Theme.accentMuted; border.color: Theme.accentBorder
+                                                    Row { anchors.centerIn: parent; spacing: 4; AppIcon { name: "terminal"; size: 11; color: Theme.accentText } Label { text: "Agente"; color: Theme.accentText; font.pixelSize: 10; font.weight: Font.Medium } }
+                                                }
+                                                Rectangle {
+                                                    height: 24; width: 64; radius: 12; color: Theme.bgElevated; border.color: Theme.borderSubtle
+                                                    Row { anchors.centerIn: parent; spacing: 4; AppIcon { name: "sparkles"; size: 11; color: Theme.accentText } Label { text: "xhigh"; color: Theme.textPrimary; font.pixelSize: 10; font.weight: Font.Medium } }
+                                                }
+                                                Item { Layout.fillWidth: true }
+                                                Rectangle {
+                                                    height: 24; width: 64; radius: 7; color: Theme.accent
+                                                    Label { anchors.centerIn: parent; text: "Enviar"; color: Theme.textOnAccent; font.pixelSize: 10; font.bold: true }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Theme Mode Selector: Liquid Glass (Default) vs Solid
+                    GlassSurface {
+                        variant: "card"
+                        Layout.fillWidth: true
+                        implicitHeight: modeSelCol.implicitHeight + 28
+
+                        ColumnLayout {
+                            id: modeSelCol
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                            anchors.margins: 14
+                            spacing: 10
+
+                            Label { text: "Estilo Visual"; color: Theme.textPrimary; font.weight: Font.DemiBold; font.pixelSize: 14 }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: themesCol.width < 560 ? 1 : 2
+                                columnSpacing: 12
+                                rowSpacing: 12
+
+                                // Card 1: Liquid Glass
+                                GlassSurface {
+                                    id: glassModeCard
+                                    objectName: "themeCardLiquidGlass"
+                                    variant: "elevated"
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 180
+                                    Layout.minimumWidth: 0
+                                    implicitHeight: gmCol.implicitHeight + 24
+                                    accentBordered: settings.themeMode === "liquid_glass"
+                                    hovered: gmMouse.containsMouse
+
+                                    MouseArea {
+                                        id: gmMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: settings.themeMode = "liquid_glass"
+                                    }
+
+                                    ColumnLayout {
+                                        id: gmCol
+                                        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                                        anchors.margins: 12
+                                        spacing: 6
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Label { text: "Liquid Glass (Padrão)"; color: Theme.textPrimary; font.weight: Font.DemiBold; font.pixelSize: 13; Layout.fillWidth: true }
+                                            Rectangle {
+                                                visible: settings.themeMode === "liquid_glass"
+                                                Layout.preferredHeight: 20; Layout.preferredWidth: 54; radius: 10
+                                                color: Theme.accentMuted; border.color: Theme.accentBorder
+                                                Label { anchors.centerIn: parent; text: "Ativo"; color: Theme.accentText; font.pixelSize: 10; font.bold: true }
+                                            }
+                                        }
+                                        Label {
+                                            text: "Vidro escuro fumê em camadas com borda especular de 1px, brilho atmosférico sutil e blur KWin opcional. Ultraleve em GPU e CPU."
+                                            color: Theme.textSecondary
+                                            font.pixelSize: 11
+                                            wrapMode: Text.Wrap
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+                                }
+
+                                // Card 2: Sólido
+                                GlassSurface {
+                                    id: solidModeCard
+                                    objectName: "themeCardSolid"
+                                    variant: "elevated"
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 180
+                                    Layout.minimumWidth: 0
+                                    implicitHeight: smCol.implicitHeight + 24
+                                    accentBordered: settings.themeMode === "solid"
+                                    hovered: smMouse.containsMouse
+
+                                    MouseArea {
+                                        id: smMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: settings.themeMode = "solid"
+                                    }
+
+                                    ColumnLayout {
+                                        id: smCol
+                                        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                                        anchors.margins: 12
+                                        spacing: 6
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Label { text: "Sólido"; color: Theme.textPrimary; font.weight: Font.DemiBold; font.pixelSize: 13; Layout.fillWidth: true }
+                                            Rectangle {
+                                                visible: settings.themeMode === "solid"
+                                                Layout.preferredHeight: 20; Layout.preferredWidth: 54; radius: 10
+                                                color: Theme.accentMuted; border.color: Theme.accentBorder
+                                                Label { anchors.centerIn: parent; text: "Ativo"; color: Theme.accentText; font.pixelSize: 10; font.bold: true }
+                                            }
+                                        }
+                                        Label {
+                                            text: "Tema escuro grafite sólido clássico, sem translucidez, mantendo nitidez máxima e a mesma personalização de cor predominante."
+                                            color: Theme.textSecondary
+                                            font.pixelSize: 11
+                                            wrapMode: Text.Wrap
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Glass translucency + KWin blur controls
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                enabled: settings.themeMode === "liquid_glass"
+                                opacity: enabled ? 1.0 : 0.48
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    Label { text: "Intensidade / Opacidade do Vidro:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                    Slider {
+                                        id: opacitySlider
+                                        Layout.fillWidth: true
+                                        implicitHeight: 24
+                                        from: 0.45
+                                        to: 0.95
+                                        stepSize: 0.02
+                                        value: settings.glassOpacity
+                                        onMoved: settings.glassOpacity = Number(value.toFixed(2))
+
+                                        background: Rectangle {
+                                            x: opacitySlider.leftPadding
+                                            y: opacitySlider.topPadding + opacitySlider.availableHeight / 2 - height / 2
+                                            width: opacitySlider.availableWidth
+                                            height: 5
+                                            radius: 2.5
+                                            color: Theme.bgElevated
+                                            border.color: Theme.borderSubtle
+                                            border.width: 1
+
+                                            Rectangle {
+                                                width: opacitySlider.visualPosition * parent.width
+                                                height: parent.height
+                                                radius: 2.5
+                                                color: Theme.accent
+                                            }
+                                        }
+
+                                        handle: Rectangle {
+                                            x: opacitySlider.leftPadding + opacitySlider.visualPosition * (opacitySlider.availableWidth - width)
+                                            y: opacitySlider.topPadding + opacitySlider.availableHeight / 2 - height / 2
+                                            width: 16
+                                            height: 16
+                                            radius: 8
+                                            color: opacitySlider.pressed ? Theme.accentHover : Theme.textPrimary
+                                            border.color: Theme.accent
+                                            border.width: 2
+                                        }
+                                    }
+                                    Label {
+                                        text: Math.round(settings.glassOpacity * 100) + "%"
+                                        color: Theme.textPrimary
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 12
+                                        Layout.preferredWidth: 40
+                                        horizontalAlignment: Text.AlignRight
+                                    }
+                                }
+
+                                UiCheckBox {
+                                    Layout.fillWidth: true
+                                    text: "Ativar blur real atrás da janela no KDE Plasma Wayland (KWin · desligado automaticamente em --software-render)"
+                                    checked: settings.kwinBlurEnabled
+                                    onToggled: settings.kwinBlurEnabled = checked
+                                }
+                            }
+                        }
+                    }
+
+                    // Predominant Accent Color Picker (applies to BOTH Liquid Glass & Solid)
+                    GlassSurface {
+                        variant: "card"
+                        Layout.fillWidth: true
+                        implicitHeight: accentCol.implicitHeight + 28
+
+                        ColumnLayout {
+                            id: accentCol
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                            anchors.margins: 14
+                            spacing: 12
+
+                            ColumnLayout {
+                                spacing: 2
+                                Label { text: "Cor Predominante (Liquid Glass e Sólido)"; color: Theme.textPrimary; font.weight: Font.DemiBold; font.pixelSize: 14 }
+                                Label {
+                                    text: "Adapta automaticamente destaque, hover, tint de vidro, bordas especulares, ícones e contraste do texto."
+                                    color: Theme.textSecondary
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
+                                    Layout.fillWidth: true
+                                }
+                            }
+
+                            // Curated Swatch Grid
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Repeater {
+                                    model: Theme.accentPresets
+
+                                    delegate: Button {
+                                        id: swatchBtn
+                                        objectName: "accentPreset_" + index
+                                        height: 44
+                                        leftPadding: 10
+                                        rightPadding: 12
+                                        hoverEnabled: true
+                                        readonly property bool isSelected: settings.accentColor.toUpperCase() === modelData.hex.toUpperCase()
+                                        onClicked: settings.accentColor = modelData.hex
+
+                                        background: Rectangle {
+                                            radius: Theme.radiusSm
+                                            color: swatchBtn.isSelected ? Theme.accentMuted : (swatchBtn.hovered ? Theme.bgHover : Theme.bgElevated)
+                                            border.width: swatchBtn.isSelected ? 1.5 : 1
+                                            border.color: swatchBtn.isSelected ? Theme.accent : (swatchBtn.hovered ? Theme.borderFocus : Theme.borderSubtle)
+                                            Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Easing.OutCubic } }
+                                        }
+
+                                        contentItem: RowLayout {
+                                            spacing: 8
+                                            Rectangle {
+                                                Layout.preferredWidth: 20
+                                                Layout.preferredHeight: 20
+                                                radius: 10
+                                                color: modelData.hex
+                                                border.width: 1
+                                                border.color: Qt.rgba(1, 1, 1, 0.28)
+                                                AppIcon {
+                                                    visible: swatchBtn.isSelected
+                                                    anchors.centerIn: parent
+                                                    name: "check"
+                                                    size: 11
+                                                    color: Theme.relativeLuminance(modelData.hex) > 0.46 ? "#111216" : "#FFFFFF"
+                                                }
+                                            }
+                                            ColumnLayout {
+                                                spacing: 0
+                                                Label { text: modelData.name; color: Theme.textPrimary; font.pixelSize: 12; font.weight: Font.Medium }
+                                                Label { text: modelData.subtitle; color: Theme.textMuted; font.pixelSize: 10 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Custom Hex + ColorDialog Row
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Rectangle {
+                                    Layout.preferredWidth: 32
+                                    Layout.preferredHeight: 32
+                                    radius: Theme.radiusSm
+                                    color: settings.accentColor
+                                    border.width: 1
+                                    border.color: Theme.borderFocus
+                                }
+
+                                UiTextField {
+                                    id: customHexField
+                                    objectName: "customAccentHexField"
+                                    Layout.preferredWidth: 140
+                                    text: settings.accentColor
+                                    placeholderText: "#D97757"
+                                    font.family: Theme.fontMono
+                                    onEditingFinished: settings.accentColor = text
+                                    onAccepted: settings.accentColor = text
+                                }
+
+                                UiButton {
+                                    text: "Aplicar Hex"
+                                    variant: "secondary"
+                                    compact: true
+                                    onClicked: settings.accentColor = customHexField.text
+                                }
+
+                                UiButton {
+                                    text: "Seletor de Cor..."
+                                    iconName: "sliders"
+                                    variant: "accentOutline"
+                                    compact: true
+                                    onClicked: {
+                                        accentColorDialog.selectedColor = settings.accentColor;
+                                        accentColorDialog.open();
+                                    }
+                                }
+
+                                Item { Layout.fillWidth: true }
+                            }
+                        }
+                    }
                 }
-                CheckBox {
-                    text: "Modo Segurar para Falar (Push-to-Talk no botão de microfone)"
-                    checked: settings.sttPushToTalk
-                    onToggled: settings.sttPushToTalk = checked
-                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: parent.indicator.width + 6; verticalAlignment: Text.AlignVCenter }
+            }
+
+            // =================================================================
+            // SUB-TAB 2: MEMÓRIA (Global & Visão Consolidada)
+            // =================================================================
+            Item {
+                id: memoryTabRoot
+                objectName: "settingsMemoryTab"
+                clip: true
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 20
+                    spacing: 12
+
+                    GlassSurface {
+                        variant: "card"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 14
+                            spacing: 10
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                AppIcon { name: "sparkles"; size: Theme.iconMd; color: Theme.accent }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+                                    Label {
+                                        text: "Memória Global & Visão Consolidada"
+                                        color: Theme.textPrimary
+                                        font.pixelSize: 16
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+                                    Label {
+                                        text: "Espelho Markdown: " + settings.dataDir + "/memories_export/"
+                                        color: Theme.textMuted
+                                        font.pixelSize: 10
+                                        font.family: Theme.fontMono
+                                        elide: Text.ElideMiddle
+                                        Layout.fillWidth: true
+                                    }
+                                }
+
+                                UiButton {
+                                    text: "Exportar .md"
+                                    iconName: "download"
+                                    variant: "secondary"
+                                    compact: true
+                                    onClicked: memoryManager.syncMarkdownExports()
+                                }
+
+                                UiButton {
+                                    text: "Nova Memória"
+                                    iconName: "plus"
+                                    variant: "primary"
+                                    compact: true
+                                    onClicked: {
+                                        memIdField.text = "0";
+                                        memTitle.text = "";
+                                        memContent.text = "";
+                                        memPinned.checked = false;
+                                        memScopeBox.currentIndex = 0;
+                                        memEditorPopup.open();
+                                        memTitle.forceActiveFocus();
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                UiButton {
+                                    text: "Todas"
+                                    compact: true
+                                    variant: root.memoryScopeFilter === "" ? "accentOutline" : "secondary"
+                                    onClicked: { root.memoryScopeFilter = ""; root.reloadMemories() }
+                                }
+                                UiButton {
+                                    text: "Global"
+                                    compact: true
+                                    variant: root.memoryScopeFilter === "global" ? "accentOutline" : "secondary"
+                                    onClicked: { root.memoryScopeFilter = "global"; root.reloadMemories() }
+                                }
+                                DarkComboBox {
+                                    id: memProjFilterCombo
+                                    Layout.preferredWidth: 196
+                                    Layout.preferredHeight: 28
+                                    textRole: "label"
+                                    model: {
+                                        var arr = [{ id: 0, label: "Filtrar por Projeto..." }];
+                                        for (var i = 0; i < app.projects.length; ++i) {
+                                            arr.push({ id: app.projects[i].id, label: app.projects[i].name });
+                                        }
+                                        return arr;
+                                    }
+                                    onActivated: function(idx) {
+                                        var item = model[idx];
+                                        if (!item || item.id <= 0) {
+                                            root.memoryScopeFilter = "";
+                                            root.memoryProjectFilterId = 0;
+                                        } else {
+                                            root.memoryScopeFilter = "project";
+                                            root.memoryProjectFilterId = item.id;
+                                        }
+                                        root.reloadMemories();
+                                    }
+                                }
+
+                                UiTextField {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 30
+                                    placeholderText: "Buscar memórias por título ou conteúdo..."
+                                    onTextChanged: { root.memorySearch = text; root.reloadMemories() }
+                                }
+                            }
+
+                            ListView {
+                                id: memoriesList
+                                objectName: "memoriesListView"
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                spacing: 8
+                                boundsBehavior: Flickable.StopAtBounds
+                                model: memoryManager.memories
+
+                                SmoothWheelHandler { flickable: memoriesList; stepPx: 135 }
+                                ScrollBar.vertical: StyledScrollBar {}
+
+                                Label {
+                                    anchors.centerIn: parent
+                                    width: parent.width - 32
+                                    visible: memoriesList.count === 0
+                                    text: "Nenhuma memória encontrada para este filtro."
+                                    color: Theme.textMuted
+                                    font.pixelSize: 12
+                                    horizontalAlignment: Text.AlignHCenter
+                                    wrapMode: Text.Wrap
+                                }
+
+                                delegate: GlassSurface {
+                                    variant: "elevated"
+                                    width: ListView.view ? (ListView.view.width - 10) : 400
+                                    implicitHeight: mCol.implicitHeight + 18
+                                    radius: Theme.radiusSm
+                                    accentBordered: modelData.pinned
+                                    clip: true
+
+                                    ColumnLayout {
+                                        id: mCol
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.margins: 10
+                                        spacing: 6
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+
+                                            Rectangle {
+                                                Layout.preferredHeight: 20
+                                                Layout.preferredWidth: scopeLbl.implicitWidth + 12
+                                                radius: 10
+                                                color: modelData.scope === "project" ? Theme.accentMuted : Theme.infoMuted
+                                                Label {
+                                                    id: scopeLbl
+                                                    anchors.centerIn: parent
+                                                    text: modelData.scope === "project" ? ("Proj #" + modelData.projectId) : "Global"
+                                                    color: modelData.scope === "project" ? Theme.accentText : Theme.info
+                                                    font.pixelSize: 10
+                                                    font.bold: true
+                                                }
+                                            }
+
+                                            Label {
+                                                text: modelData.title
+                                                color: Theme.textPrimary
+                                                font.weight: Font.DemiBold
+                                                font.pixelSize: 13
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideRight
+                                            }
+
+                                            ToolButton {
+                                                Layout.preferredHeight: 24; Layout.preferredWidth: 24; hoverEnabled: true
+                                                ToolTip.visible: hovered; ToolTip.text: modelData.pinned ? "Desafixar" : "Fixar no topo"
+                                                onClicked: memoryManager.togglePin(modelData.id)
+                                                background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                                contentItem: Item { AppIcon { anchors.centerIn: parent; name: "pin"; size: 12; color: modelData.pinned ? Theme.accent : Theme.textMuted } }
+                                            }
+                                            ToolButton {
+                                                Layout.preferredHeight: 24; Layout.preferredWidth: 24; hoverEnabled: true
+                                                ToolTip.visible: hovered; ToolTip.text: "Editar memória"
+                                                onClicked: {
+                                                    memIdField.text = String(modelData.id);
+                                                    memTitle.text = modelData.title;
+                                                    memContent.text = modelData.content;
+                                                    memPinned.checked = modelData.pinned;
+                                                    memEditorPopup.open();
+                                                }
+                                                background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                                contentItem: Item { AppIcon { anchors.centerIn: parent; name: "edit"; size: 12; color: Theme.textSecondary } }
+                                            }
+                                            ToolButton {
+                                                Layout.preferredHeight: 24; Layout.preferredWidth: 24; hoverEnabled: true
+                                                ToolTip.visible: hovered; ToolTip.text: "Remover memória"
+                                                onClicked: memoryManager.removeMemory(modelData.id)
+                                                background: Rectangle { radius: 4; color: parent.hovered ? Theme.dangerMuted : "transparent" }
+                                                contentItem: Item { AppIcon { anchors.centerIn: parent; name: "trash"; size: 12; color: parent.hovered ? Theme.danger : Theme.textMuted } }
+                                            }
+                                        }
+
+                                        Label {
+                                            text: modelData.content
+                                            color: Theme.textSecondary
+                                            font.pixelSize: 12
+                                            wrapMode: Text.Wrap
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                Label {
-                    visible: whisperWorker.statusMessage.length > 0
-                    text: whisperWorker.statusMessage
-                    color: Theme.textMuted; font.pixelSize: 11
+            }
+
+            // =================================================================
+            // SUB-TAB 3: BENCHMARKS (full BenchmarksView embedded)
+            // =================================================================
+            Loader {
+                objectName: "settingsBenchLoader"
+                active: root.activeSubTab === 3
+                source: "qrc:/qt/qml/DFDX047/src/qml/BenchmarksView.qml"
+            }
+
+            // =================================================================
+            // SUB-TAB 4: BACKUP & IDEIAS (full BackupIdeasView embedded)
+            // =================================================================
+            Loader {
+                objectName: "settingsBackupLoader"
+                active: root.activeSubTab === 4
+                source: "qrc:/qt/qml/DFDX047/src/qml/BackupIdeasView.qml"
+            }
+        }
+    }
+
+    // Memory Editor Popup (Global / Project)
+    Popup {
+        id: memEditorPopup
+        anchors.centerIn: parent
+        width: Math.min(460, root.width - 40)
+        modal: true
+        padding: 16
+        background: GlassSurface { variant: "popup"; radius: Theme.radiusMd; focused: true }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+            Text { id: memIdField; visible: false; text: "0" }
+
+            Label {
+                text: memIdField.text === "0" ? "Nova Memória" : "Editar Memória"
+                color: Theme.textPrimary
+                font.bold: true
+                font.pixelSize: 15
+            }
+
+            DarkComboBox {
+                id: memScopeBox
+                visible: memIdField.text === "0"
+                Layout.fillWidth: true
+                model: root.memoryProjectFilterId > 0 ? ["global", "project"] : ["global"]
+            }
+
+            UiTextField { id: memTitle; Layout.fillWidth: true; placeholderText: "Título curto" }
+
+            TextArea {
+                id: memContent
+                Layout.fillWidth: true
+                Layout.preferredHeight: 120
+                placeholderText: "Fato ou preferência persistente..."
+                placeholderTextColor: Theme.textMuted
+                color: Theme.textPrimary
+                font.pixelSize: 12
+                wrapMode: TextEdit.Wrap
+                padding: 10
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: Theme.bgSurface
+                    border.color: memContent.activeFocus ? Theme.accent : Theme.borderSubtle
+                }
+            }
+
+            UiCheckBox { id: memPinned; text: "Fixar no topo (sempre incluída no contexto)" }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                UiButton { text: "Cancelar"; variant: "secondary"; compact: true; onClicked: memEditorPopup.close() }
+                UiButton {
+                    text: "Salvar"
+                    variant: "primary"
+                    compact: true
+                    onClicked: {
+                        var mid = Number(memIdField.text);
+                        if (mid === 0) {
+                            var sc = memScopeBox.currentText;
+                            memoryManager.addMemory(sc, sc === "project" ? root.memoryProjectFilterId : 0, memTitle.text, memContent.text, memPinned.checked, "user");
+                        } else {
+                            memoryManager.editMemory(mid, memTitle.text, memContent.text, memPinned.checked);
+                        }
+                        memEditorPopup.close();
+                        root.reloadMemories();
+                    }
                 }
             }
         }
-
-        // Web Search Provider (No Browser)
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: webCol.implicitHeight + 24
-            radius: Theme.radiusMd
-            color: Theme.bgSurface
-            border.color: Theme.borderSubtle
-
-            ColumnLayout {
-                id: webCol
-                anchors.fill: parent; anchors.margins: 12; spacing: 8
-                Label { text: "Pesquisa Web Nativa (Zero Chromium)"; color: Theme.textPrimary; font.bold: true; font.pixelSize: 14 }
-
-                GridLayout {
-                    Layout.fillWidth: true; columns: 2; columnSpacing: 12; rowSpacing: 8
-
-                    Label { text: "Provedor:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    DarkComboBox {
-                        Layout.fillWidth: true
-                        model: ["ddg", "searxng", "brave", "tavily"]
-                        currentIndex: Math.max(0, model.indexOf(settings.webProvider))
-                        onActivated: function(idx) { settings.webProvider = model[idx] }
-                    }
-
-                    Label { text: "SearXNG URL:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    TextField {
-                        Layout.fillWidth: true; text: settings.searxngUrl
-                        onEditingFinished: settings.searxngUrl = text
-                        color: Theme.textPrimary
-                        background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-                    }
-
-                    Label { text: "Brave API Key:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    TextField {
-                        Layout.fillWidth: true; text: settings.braveApiKey; echoMode: TextInput.PasswordEchoOnEdit
-                        placeholderText: "Opcional"
-                        placeholderTextColor: Theme.textMuted
-                        onEditingFinished: settings.braveApiKey = text
-                        color: Theme.textPrimary
-                        background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-                    }
-
-                    Label { text: "Tavily API Key:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    TextField {
-                        Layout.fillWidth: true; text: settings.tavilyApiKey; echoMode: TextInput.PasswordEchoOnEdit
-                        placeholderText: "Opcional"
-                        placeholderTextColor: Theme.textMuted
-                        onEditingFinished: settings.tavilyApiKey = text
-                        color: Theme.textPrimary
-                        background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-                    }
-                }
-            }
-        }
-
-        // Paths
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: pathCol.implicitHeight + 24
-            radius: Theme.radiusMd
-            color: Theme.bgSurface
-            border.color: Theme.borderSubtle
-
-            ColumnLayout {
-                id: pathCol
-                anchors.fill: parent; anchors.margins: 12; spacing: 8
-                Label { text: "Caminhos Centralizados"; color: Theme.textPrimary; font.bold: true; font.pixelSize: 14 }
-                GridLayout {
-                    Layout.fillWidth: true; columns: 2; columnSpacing: 12; rowSpacing: 8
-
-                    Label { text: "Pasta IA Local:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    TextField {
-                        Layout.fillWidth: true; text: settings.baseDir
-                        onEditingFinished: settings.baseDir = text
-                        color: Theme.textPrimary
-                        background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-                    }
-
-                    Label { text: "Repositório DFDX047:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    TextField {
-                        Layout.fillWidth: true; text: settings.repoDir
-                        onEditingFinished: settings.repoDir = text
-                        color: Theme.textPrimary
-                        background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-                    }
-
-                    Label { text: "Espelho Backup/Nuvem:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    TextField {
-                        Layout.fillWidth: true; text: settings.backupMirrorDir
-                        placeholderText: "Opcional: pasta sincronizada (Google Drive / rclone)"
-                        placeholderTextColor: Theme.textMuted
-                        onEditingFinished: settings.backupMirrorDir = text
-                        color: Theme.textPrimary
-                        background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-                    }
-                }
-            }
-        }
-
-        Item { height: 24 }
     }
 }

@@ -91,20 +91,28 @@ public:
     Q_INVOKABLE void newChat(qint64 projectId = 0);
     Q_INVOKABLE void deleteChat(qint64 chatId);
     Q_INVOKABLE void renameChat(qint64 chatId, const QString& title);
+    Q_INVOKABLE void toggleChatPin(qint64 chatId);
 
     Q_INVOKABLE qint64 createProject(const QString& name,
                                      const QString& description,
                                      const QString& workingDir,
                                      const QString& rulesFile,
                                      const QString& memoryMode,
-                                     const QString& permissionMode);
+                                     const QString& permissionMode,
+                                     const QString& instructions = QString(),
+                                     const QString& defaultExecutionMode = QString());
     Q_INVOKABLE void updateProject(qint64 id,
                                    const QString& name,
                                    const QString& description,
                                    const QString& workingDir,
                                    const QString& rulesFile,
                                    const QString& memoryMode,
-                                   const QString& permissionMode);
+                                   const QString& permissionMode,
+                                   const QString& instructions = QStringLiteral("__KEEP__"),
+                                   const QString& defaultExecutionMode = QStringLiteral("__KEEP__"));
+    Q_INVOKABLE void updateProjectInstructions(qint64 id, const QString& instructions);
+    Q_INVOKABLE bool addProjectContextFile(qint64 id, const QString& filePathOrUrl);
+    Q_INVOKABLE bool removeProjectContextFile(qint64 id, const QString& filePath);
     Q_INVOKABLE void deleteProject(qint64 projectId);
 
     Q_INVOKABLE QVariantMap prepareAttachmentFromPath(const QString& filePathOrUrl);

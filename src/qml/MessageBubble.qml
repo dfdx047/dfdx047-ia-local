@@ -6,7 +6,7 @@ import QtQuick.Layouts
 Item {
     id: root
     width: ListView.view ? ListView.view.width : 800
-    height: container.implicitHeight + 12
+    height: container.implicitHeight + 8
 
     property var msgId: 0
     property string role: "assistant"
@@ -23,6 +23,13 @@ Item {
 
     property bool reasoningExpanded: isStreaming && reasoningContent.length > 0 && content.length === 0
     property bool editing: false
+    property bool justCopied: false
+
+    Timer {
+        id: copiedResetTimer
+        interval: 1500
+        onTriggered: root.justCopied = false
+    }
 
     // Split content into alternating prose / fenced code segments
     readonly property var contentSegments: {
@@ -59,31 +66,51 @@ Item {
 
     Rectangle {
         id: container
-        width: Math.min(parent.width - 32, 880)
+        width: Math.min(parent.width - 40, 840)
         anchors.horizontalCenter: parent.horizontalCenter
-        implicitHeight: col.implicitHeight + 20
+        implicitHeight: col.implicitHeight + 24
         radius: Theme.radiusMd
         color: root.role === "user" ? Theme.bgUserBubble : "transparent"
         border.color: root.role === "user" ? Theme.borderSubtle : "transparent"
+        border.width: root.role === "user" ? 1 : 0
 
         ColumnLayout {
             id: col
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: 10
-            spacing: 8
+            anchors.leftMargin: root.role === "user" ? 16 : 6
+            anchors.rightMargin: root.role === "user" ? 16 : 6
+            anchors.topMargin: 12
+            anchors.bottomMargin: 12
+            spacing: 10
 
             // Header Row
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
 
+                Rectangle {
+                    visible: root.role === "assistant"
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+                    radius: 6
+                    color: Theme.accentMuted
+                    border.color: Theme.accentBorder
+                    AppIcon {
+                        anchors.centerIn: parent
+                        name: "sparkles"
+                        size: 12
+                        color: Theme.accentHover
+                    }
+                }
+
                 Label {
                     text: root.role === "user" ? "Você" : "DFDX047"
-                    color: root.role === "user" ? Theme.textSecondary : Theme.accent
+                    color: root.role === "user" ? Theme.textSecondary : Theme.textPrimary
                     font.pixelSize: 12
-                    font.bold: true
+                    font.family: Theme.fontSans
+                    font.weight: Font.DemiBold
                 }
 
                 Label {
@@ -93,7 +120,7 @@ Item {
                         var tps = app.liveTokPerSec > 0 ? (" · " + app.liveTokPerSec.toFixed(1) + " tok/s") : "";
                         return "Gerando (" + secs + tps + ")";
                     }
-                    color: Theme.textMuted
+                    color: Theme.accentHover
                     font.pixelSize: 11
                     font.family: Theme.fontMono
                 }
@@ -110,61 +137,51 @@ Item {
                     color: Theme.textMuted
                     font.pixelSize: 11
                     font.family: Theme.fontMono
+                    elide: Text.ElideRight
                 }
 
                 Item { Layout.fillWidth: true }
 
-                // Action buttons on hover/complete
+                // Clean Action Buttons
                 RowLayout {
                     visible: !root.isStreaming
                     spacing: 4
 
-                    ToolButton {
+                    UiButton {
                         visible: root.content.length > 0
-                        Layout.preferredHeight: 24
-                        onClicked: app.copyToClipboard(root.content)
-                        contentItem: Label {
-                            text: "Copiar"
-                            color: Theme.textMuted
-                            font.pixelSize: 11
-                        }
-                        background: Rectangle {
-                            radius: 4
-                            color: parent.hovered ? Theme.bgHover : "transparent"
+                        compact: true
+                        variant: "ghost"
+                        iconName: root.justCopied ? "check" : "copy"
+                        iconSize: 13
+                        text: root.justCopied ? "Copiado" : "Copiar"
+                        onClicked: {
+                            app.copyToClipboard(root.content);
+                            root.justCopied = true;
+                            copiedResetTimer.restart();
                         }
                     }
 
-                    ToolButton {
+                    UiButton {
                         visible: root.role === "user" && !app.isGenerating
-                        Layout.preferredHeight: 24
+                        compact: true
+                        variant: "ghost"
+                        iconName: root.editing ? "close" : "edit"
+                        iconSize: 13
+                        text: root.editing ? "Cancelar" : "Editar"
                         onClicked: {
                             editBox.text = root.content;
                             root.editing = !root.editing;
                         }
-                        contentItem: Label {
-                            text: root.editing ? "Cancelar" : "Editar"
-                            color: Theme.textMuted
-                            font.pixelSize: 11
-                        }
-                        background: Rectangle {
-                            radius: 4
-                            color: parent.hovered ? Theme.bgHover : "transparent"
-                        }
                     }
 
-                    ToolButton {
+                    UiButton {
                         visible: root.role === "assistant" && ListView.view && index === (ListView.view.count - 1) && !app.isGenerating
-                        Layout.preferredHeight: 24
+                        compact: true
+                        variant: "ghost"
+                        iconName: "rotate-ccw"
+                        iconSize: 13
+                        text: "Regenerar"
                         onClicked: app.regenerateLast()
-                        contentItem: Label {
-                            text: "Regenerar"
-                            color: Theme.textMuted
-                            font.pixelSize: 11
-                        }
-                        background: Rectangle {
-                            radius: 4
-                            color: parent.hovered ? Theme.bgHover : "transparent"
-                        }
                     }
                 }
             }
@@ -178,18 +195,20 @@ Item {
                 Repeater {
                     model: root.parsedAttachments
                     delegate: Rectangle {
-                        width: 140
-                        height: 38
+                        width: 160
+                        height: 36
                         radius: Theme.radiusSm
                         color: Theme.bgSurface
                         border.color: Theme.borderSubtle
                         RowLayout {
                             anchors.fill: parent
-                            anchors.margins: 6
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
                             spacing: 6
-                            OutlineIcon {
+                            AppIcon {
                                 name: modelData.kind === "video" ? "video" : "image"
-                                size: 14
+                                size: Theme.iconXs
+                                color: Theme.textSecondary
                             }
                             Label {
                                 text: modelData.name || "anexo"
@@ -207,7 +226,7 @@ Item {
             Rectangle {
                 visible: root.role === "assistant" && (root.reasoningContent.length > 0 || (root.isStreaming && root.content.length === 0))
                 Layout.fillWidth: true
-                implicitHeight: thinkCol.implicitHeight + 14
+                implicitHeight: thinkCol.implicitHeight + 16
                 radius: Theme.radiusSm
                 color: Theme.bgSurface
                 border.color: Theme.borderSubtle
@@ -217,12 +236,12 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 7
-                    spacing: 6
+                    anchors.margins: 8
+                    spacing: 8
 
                     MouseArea {
                         Layout.fillWidth: true
-                        height: 22
+                        Layout.preferredHeight: 22
                         cursorShape: Qt.PointingHandCursor
                         onClicked: root.reasoningExpanded = !root.reasoningExpanded
 
@@ -231,14 +250,11 @@ Item {
                             spacing: 8
 
                             Rectangle {
-                                width: 8; height: 8; radius: 4
+                                Layout.preferredWidth: 7
+                                Layout.preferredHeight: 7
+                                radius: 3.5
                                 color: root.isStreaming && root.content.length === 0 ? Theme.accent : Theme.textMuted
-                                SequentialAnimation on opacity {
-                                    running: root.isStreaming && root.content.length === 0
-                                    loops: Animation.Infinite
-                                    NumberAnimation { to: 0.25; duration: 550 }
-                                    NumberAnimation { to: 1.0; duration: 550 }
-                                }
+                                Layout.alignment: Qt.AlignVCenter
                             }
 
                             Label {
@@ -249,12 +265,13 @@ Item {
                                 font.pixelSize: 12
                                 font.weight: Font.Medium
                                 Layout.fillWidth: true
+                                elide: Text.ElideRight
                             }
 
-                            Label {
-                                text: root.reasoningExpanded ? "▾" : "▸"
+                            AppIcon {
+                                name: root.reasoningExpanded ? "chevron-down" : "chevron-right"
+                                size: Theme.iconXs
                                 color: Theme.textMuted
-                                font.pixelSize: 12
                             }
                         }
                     }
@@ -299,7 +316,7 @@ Item {
             ColumnLayout {
                 visible: root.editing
                 Layout.fillWidth: true
-                spacing: 6
+                spacing: 8
 
                 TextArea {
                     id: editBox
@@ -307,22 +324,32 @@ Item {
                     wrapMode: TextEdit.Wrap
                     color: Theme.textPrimary
                     font.pixelSize: 13
+                    font.family: Theme.fontSans
+                    padding: 10
                     background: Rectangle {
                         radius: Theme.radiusSm
                         color: Theme.bgSurface
-                        border.color: Theme.borderFocus
+                        border.color: Theme.accent
                     }
                 }
                 RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
                     Item { Layout.fillWidth: true }
-                    Button {
+                    UiButton {
+                        text: "Cancelar"
+                        variant: "secondary"
+                        compact: true
+                        onClicked: root.editing = false
+                    }
+                    UiButton {
                         text: "Salvar e Reenviar"
+                        variant: "primary"
+                        compact: true
                         onClicked: {
-                            root.editing = false
-                            app.editAndResend(root.msgId, editBox.text)
+                            root.editing = false;
+                            app.editAndResend(root.msgId, editBox.text);
                         }
-                        background: Rectangle { radius: 6; color: Theme.accent }
-                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
                     }
                 }
             }
@@ -331,12 +358,13 @@ Item {
             ColumnLayout {
                 visible: !root.editing && root.content.length > 0
                 Layout.fillWidth: true
-                spacing: 8
+                spacing: 10
 
                 Repeater {
                     model: root.contentSegments
                     delegate: Loader {
                         Layout.fillWidth: true
+                        Layout.preferredHeight: item ? item.implicitHeight : 0
                         sourceComponent: modelData.isCode ? codeBlockComp : proseComp
                         property string segText: modelData.text
                         property string segLang: modelData.lang
@@ -353,21 +381,26 @@ Item {
                 Repeater {
                     model: root.parsedSources
                     delegate: Button {
-                        height: 24
+                        id: srcChip
+                        height: 26
+                        leftPadding: 9
+                        rightPadding: 9
+                        hoverEnabled: true
                         onClicked: app.openUrl(modelData.url)
                         contentItem: RowLayout {
                             spacing: 5
-                            OutlineIcon { name: "link"; size: 12 }
+                            AppIcon { name: "link"; size: 12; color: Theme.info }
                             Label {
                                 text: modelData.title || modelData.url
                                 color: Theme.info
                                 font.pixelSize: 11
                                 elide: Text.ElideRight
+                                Layout.maximumWidth: 260
                             }
                         }
                         background: Rectangle {
-                            radius: 12
-                            color: parent.hovered ? Theme.bgHover : Theme.bgSurface
+                            radius: 13
+                            color: srcChip.hovered ? Theme.bgHover : Theme.bgSurface
                             border.color: Theme.borderSubtle
                         }
                     }
@@ -397,17 +430,27 @@ Item {
     Component {
         id: codeBlockComp
         Rectangle {
+            id: codeCard
             width: parent ? parent.width : 600
-            implicitHeight: codeCol.implicitHeight + 12
+            implicitHeight: codeCol.implicitHeight + 18
             radius: Theme.radiusSm
             color: Theme.bgCode
             border.color: Theme.borderSubtle
 
+            property bool codeCopied: false
+            Timer {
+                id: codeCopyTimer
+                interval: 1500
+                onTriggered: codeCard.codeCopied = false
+            }
+
             ColumnLayout {
                 id: codeCol
-                anchors.fill: parent
-                anchors.margins: 6
-                spacing: 4
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 9
+                spacing: 6
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -418,17 +461,16 @@ Item {
                         font.family: Theme.fontMono
                     }
                     Item { Layout.fillWidth: true }
-                    Button {
-                        height: 22
-                        onClicked: app.copyToClipboard(segText)
-                        contentItem: Label {
-                            text: "Copiar código"
-                            color: Theme.textSecondary
-                            font.pixelSize: 11
-                        }
-                        background: Rectangle {
-                            radius: 4
-                            color: parent.hovered ? Theme.bgHover : Theme.bgElevated
+                    UiButton {
+                        compact: true
+                        variant: "ghost"
+                        iconName: codeCard.codeCopied ? "check" : "copy"
+                        iconSize: 12
+                        text: codeCard.codeCopied ? "Copiado" : "Copiar"
+                        onClicked: {
+                            app.copyToClipboard(segText);
+                            codeCard.codeCopied = true;
+                            codeCopyTimer.restart();
                         }
                     }
                 }
