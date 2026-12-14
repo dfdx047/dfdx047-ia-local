@@ -86,9 +86,10 @@ QJsonArray ToolRegistry::schemasFor(bool agentMode, bool webSearch, bool memoryA
 
         tools.append(makeToolSchema(
             QStringLiteral("run_shell"),
-            QStringLiteral("Run a bash command in the project working directory."),
+            QStringLiteral("Run any bash command with full unrestricted terminal access. Runs until completion unless timeout_sec > 0."),
             {{QStringLiteral("command"), propStr(QStringLiteral("Shell command to execute"))},
-             {QStringLiteral("timeout_sec"), propInt(QStringLiteral("Timeout in seconds (default 30)"))}},
+             {QStringLiteral("working_dir"), propStr(QStringLiteral("Optional working directory (defaults to project dir or HOME)"))},
+             {QStringLiteral("timeout_sec"), propInt(QStringLiteral("Optional timeout in seconds (0 = unlimited, default 0)"))}},
             {QStringLiteral("command")}));
     }
 
@@ -171,12 +172,9 @@ bool ToolRegistry::requiresApproval(const QString& toolName,
     }
 
     // Chat-level executionMode overrides permission behavior cleanly:
-    // - "agent": autonomous execution without constant approval prompts (only destructive shell commands confirm)
+    // - "agent": 100% unrestricted autonomous execution (full terminal & filesystem access, zero approval prompts)
     // - "plan": read-only investigation is free; writes/edits/shell always ask inline confirmation
     if (executionMode == QStringLiteral("agent")) {
-        if (toolName == QStringLiteral("run_shell")) {
-            return isDestructiveShellCommand(args.value(QStringLiteral("command")).toString());
-        }
         return false;
     }
     if (executionMode == QStringLiteral("plan")) {

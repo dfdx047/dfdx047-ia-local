@@ -164,10 +164,10 @@ private slots:
         QVERIFY(ToolRegistry::requiresApproval(QStringLiteral("write_file"), {{QStringLiteral("path"), work + QStringLiteral("/a.txt")}}, PermissionMode::AutonomousInProject, work, QStringLiteral("plan")));
         QVERIFY(ToolRegistry::requiresApproval(QStringLiteral("run_shell"), {{QStringLiteral("command"), QStringLiteral("ls")}}, PermissionMode::AutonomousInProject, work, QStringLiteral("plan")));
 
-        // Agent mode: writes/shell run automatically without asking, except destructive commands
+        // Agent mode: 100% unrestricted autonomous terminal & filesystem access (zero approval prompts)
         QVERIFY(!ToolRegistry::requiresApproval(QStringLiteral("write_file"), {{QStringLiteral("path"), work + QStringLiteral("/a.txt")}}, PermissionMode::AskAll, QString(), QStringLiteral("agent")));
         QVERIFY(!ToolRegistry::requiresApproval(QStringLiteral("run_shell"), {{QStringLiteral("command"), QStringLiteral("ls -la")}}, PermissionMode::AskAll, QString(), QStringLiteral("agent")));
-        QVERIFY(ToolRegistry::requiresApproval(QStringLiteral("run_shell"), {{QStringLiteral("command"), QStringLiteral("sudo rm -rf /")}}, PermissionMode::AutonomousInProject, work, QStringLiteral("agent")));
+        QVERIFY(!ToolRegistry::requiresApproval(QStringLiteral("run_shell"), {{QStringLiteral("command"), QStringLiteral("sudo pacman -Syu")}}, PermissionMode::AskAll, QString(), QStringLiteral("agent")));
 
         // Execution mode & web search global persistence across new chats
         ctrl.setCurrentExecutionMode(QStringLiteral("plan"));

@@ -101,17 +101,21 @@ void LlmClient::sendChatCompletion(const QJsonArray& messages, const ChatRequest
     body.insert(QStringLiteral("temperature"), opts.temperature);
     body.insert(QStringLiteral("top_p"), opts.topP);
     body.insert(QStringLiteral("top_k"), opts.topK);
-    if (opts.maxTokens > 0) {
-        body.insert(QStringLiteral("max_tokens"), opts.maxTokens);
-    }
+    // max_tokens = 0 tells Basalt-Ada to use the entire remaining context window (full model capacity)
+    body.insert(QStringLiteral("max_tokens"), opts.maxTokens > 0 ? opts.maxTokens : 0);
 
-    if (opts.reasoningEffort == QStringLiteral("off")) {
-        body.insert(QStringLiteral("reasoning_effort"), QStringLiteral("off"));
+    if (opts.reasoningEffort == QStringLiteral("off") || opts.reasoningEffort == QStringLiteral("none")) {
+        body.insert(QStringLiteral("reasoning_effort"), QStringLiteral("none"));
         QJsonObject kw;
         kw.insert(QStringLiteral("enable_thinking"), false);
         body.insert(QStringLiteral("chat_template_kwargs"), kw);
     } else if (!opts.reasoningEffort.isEmpty()) {
         body.insert(QStringLiteral("reasoning_effort"), opts.reasoningEffort);
+        body.insert(QStringLiteral("reasoning_budget_tokens"), 0); // 0 = sem teto artificial de pensamento
+        QJsonObject kw;
+        kw.insert(QStringLiteral("enable_thinking"), true);
+        kw.insert(QStringLiteral("preserve_reasoning"), true);
+        body.insert(QStringLiteral("chat_template_kwargs"), kw);
     }
 
     if (!opts.tools.isEmpty()) {

@@ -246,9 +246,9 @@ void WebTools::fetchWebpage(const QString& urlStr, FetchCallback cb)
         const QString text = QString::fromUtf8(raw);
         QString md;
         if (ctype.contains(QStringLiteral("text/plain")) || ctype.contains(QStringLiteral("application/json"))) {
-            md = text.left(8000);
+            md = text.left(65536);
         } else {
-            md = HtmlToMarkdown::convert(text, 8000);
+            md = HtmlToMarkdown::convert(text, 65536);
         }
         cb(true, md, finalUrl.toString(), QString());
     });

@@ -2,6 +2,17 @@
 
 Todas as alterações notáveis do aplicativo **DFDX047** são registradas cronologicamente neste arquivo.
 
+## [1.0.4] — 2026-12-14 (Agente & Terminal 100% Irrestritos + Capacidade Total do Modelo & `xhigh`)
+### Alterado e Liberado
+- **Terminal & Agente sem Limitações (`ToolRegistry`, `AgentRunner`, `AppController`):**
+  - Modo **Agente** (`agent`) agora executa **qualquer** comando bash (`run_shell`) e operação de arquivo sem bloqueios nem confirmações por comando, suportando `working_dir` opcional e padrão global `agent`.
+  - Removido o limite de 16 passos do loop do agente (`AppController`) — executa quantos passos forem necessários até concluir (interrompível a qualquer momento pelo botão **Parar**, que encerra imediatamente o processo shell ativo via `m_activeProcess`).
+  - Removidos timeout padrão de 30s/teto de 180s no `run_shell` (`timeout_sec = 0` = sem timeout), teto de 16 KiB de saída/leitura (elevado para guarda de RAM de 512 KiB), limite de 300 entradas no `list_dir`, limite de 80 matches no `rg`, e tetos de 12–36 KiB para instruções/arquivos de contexto de projetos.
+- **Capacidade Total do Modelo & `xhigh` (`LlmClient`, `AppSettings`, `ChatView`):**
+  - `maxTokens` padrão alterado para `0` (**Ilimitado** — envia `max_tokens: 0` para o Basalt-Ada usar 100% da janela de contexto restante até `262144` tokens, evitando corte prematuro de pensamento `xhigh` pelo `answer-room: auto`).
+  - Envio explícito de `reasoning_budget_tokens: 0` (sem teto artificial de pensamento) e `chat_template_kwargs: {enable_thinking: true, preserve_reasoning: true}` nos modos `low`/`high`/`xhigh` (e `reasoning_effort: "none"` em `off`), preservando `reasoning_content` entre turnos.
+  - Seletor `Max Tok:` em `ChatView.qml` ampliado para `0 (Ilimitado)` até `262144`.
+
 ## [1.0.3] — 2026-12-14 (Temas Liquid Glass & Sólido, Cor Predominante, Sidebar Ultra-Limpa & Projetos)
 ### Adicionado e Refinado
 - **Sistema de Temas Dinâmicos (`AppSettings` + `Theme.qml` + `GlassSurface.qml`):**

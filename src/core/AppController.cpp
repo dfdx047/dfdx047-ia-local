@@ -70,7 +70,7 @@ AppController::AppController(AppSettings* settings,
     connect(m_llm, &LlmClient::streamFinished, this, [this](const SseResult& res, double tps, qint64 elapsedMs) {
         if (m_streamingRow < 0) return;
 
-        if (!res.toolCalls.isEmpty() && res.finishReason != QStringLiteral("aborted") && m_agentStepCount < 16) {
+        if (!res.toolCalls.isEmpty() && res.finishReason != QStringLiteral("aborted")) {
             ++m_agentStepCount;
 
             // Append assistant tool_calls message to ephemeral turn conversation
@@ -734,7 +734,7 @@ QJsonArray AppController::buildApiMessages() const
             " [MODO PLANO]: Primeiro investigue com ferramentas de leitura (read_file/list_dir/search_text), apresente um plano claro e objetivo ao usuário e peça confirmação antes de editar arquivos ou executar comandos no shell.");
     } else if (m_currentExecutionMode == QStringLiteral("agent")) {
         sysPrompt += QStringLiteral(
-            " [MODO AGENTE AUTÔNOMO]: Use as ferramentas disponíveis para investigar, editar arquivos e executar comandos diretamente até concluir a tarefa, sem inventar saídas.");
+            " [MODO AGENTE AUTÔNOMO SEM LIMITAÇÕES]: Você tem acesso completo e irrestrito ao terminal bash (run_shell) e ao sistema de arquivos do PC, sem limite de passos nem de tempo. Use as ferramentas diretamente quantas vezes precisar para investigar, editar, compilar, instalar e executar comandos até concluir a tarefa por completo, sem inventar saídas.");
     }
 
     if (m_currentProjectId.has_value()) {
@@ -747,26 +747,23 @@ QJsonArray AppController::buildApiMessages() const
             if (!pOpt->rulesFile.isEmpty() && QFile::exists(pOpt->rulesFile)) {
                 QFile rf(pOpt->rulesFile);
                 if (rf.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                    sysPrompt += QStringLiteral("\n\nRegras do projeto:\n") + QString::fromUtf8(rf.read(16384));
+                    sysPrompt += QStringLiteral("\n\nRegras do projeto:\n") + QString::fromUtf8(rf.readAll());
                 }
             }
             if (!pOpt->instructions.trimmed().isEmpty()) {
-                sysPrompt += QStringLiteral("\n\nInstruções do projeto:\n") + pOpt->instructions.left(24576);
+                sysPrompt += QStringLiteral("\n\nInstruções do projeto:\n") + pOpt->instructions;
             }
             const QJsonArray ctxFiles = QJsonDocument::fromJson(pOpt->contextFilesJson.toUtf8()).array();
-            int totalCtxChars = 0;
             for (const auto& item : ctxFiles) {
-                if (totalCtxChars >= 36864) break;
                 const QJsonObject obj = item.toObject();
                 const QString fpath = obj.value(QStringLiteral("path")).toString();
                 const QString fname = obj.value(QStringLiteral("name")).toString();
                 if (fpath.isEmpty() || !QFile::exists(fpath)) continue;
                 QFile cf(fpath);
                 if (cf.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                    const QString chunk = QString::fromUtf8(cf.read(12288));
+                    const QString chunk = QString::fromUtf8(cf.readAll());
                     if (!chunk.isEmpty()) {
                         sysPrompt += QStringLiteral("\n\nArquivo de contexto do projeto (%1):\n%2").arg(fname, chunk);
-                        totalCtxChars += chunk.size();
                     }
                 }
             }
@@ -780,11 +777,14 @@ QJsonArray AppController::buildApiMessages() const
                            {QStringLiteral("content"), sysPrompt}});
 
     // Enforce effective context window budget (m_currentContextLimit) keeping system + newest turns
-    const int reserveOut = qMin(m_settings->maxTokens(), m_currentContextLimit / 3);
+    const int reserveOut = (m_settings->maxTokens() > 0)
+        ? qMin(m_settings->maxTokens(), m_currentContextLimit / 3)
+        : 4096;
     const int inputBudgetTokens = qMax(1024, m_currentContextLimit - reserveOut);
     int usedTokens = static_cast<int>(sysPrompt.size() / 4) + 32;
 
     const bool localSrv = m_settings->isLocalHostConnection();
+    const bool preserveReasoning = (m_currentEffort != QStringLiteral("off") && m_currentEffort != QStringLiteral("none"));
     const int count = m_messageModel->rowCount();
     QVector<QJsonObject> historyReversed;
     for (int i = count - 1; i >= 0; --i) {
@@ -792,7 +792,7 @@ QJsonArray AppController::buildApiMessages() const
         const auto m = m_messageModel->recordAt(i);
         if (m.role != QStringLiteral("user") && m.role != QStringLiteral("assistant")) continue;
 
-        const int estMsgTokens = static_cast<int>(m.content.size() / 4) + 16;
+        const int estMsgTokens = static_cast<int>((m.content.size() + (preserveReasoning ? m.reasoningContent.size() : 0)) / 4) + 16;
         if (!historyReversed.isEmpty() && (usedTokens + estMsgTokens > inputBudgetTokens)) {
             break;
         }
@@ -805,6 +805,9 @@ QJsonArray AppController::buildApiMessages() const
             msgObj.insert(QStringLiteral("content"), LlmClient::buildMultimodalContent(m.content, att, localSrv));
         } else {
             msgObj.insert(QStringLiteral("content"), m.content);
+        }
+        if (m.role == QStringLiteral("assistant") && preserveReasoning && !m.reasoningContent.isEmpty()) {
+            msgObj.insert(QStringLiteral("reasoning_content"), m.reasoningContent);
         }
         historyReversed.append(msgObj);
     }

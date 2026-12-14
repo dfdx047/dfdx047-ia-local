@@ -226,7 +226,29 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: 8
                                 Label { text: "Max Tok:"; color: Theme.textSecondary; font.pixelSize: 11; Layout.preferredWidth: 58 }
-                                DarkSpinBox { Layout.fillWidth: true; from: 256; to: 65536; stepSize: 512; editable: true; value: settings.maxTokens; onValueModified: settings.maxTokens = value }
+                                DarkSpinBox {
+                                    Layout.fillWidth: true
+                                    from: 0
+                                    to: 262144
+                                    stepSize: 1024
+                                    editable: true
+                                    value: settings.maxTokens
+                                    textFromValue: function(value, locale) { return value <= 0 ? "Ilimitado" : String(value); }
+                                    valueFromText: function(text, locale) {
+                                        var t = text.trim().toLowerCase();
+                                        if (t === "ilimitado" || t === "0" || t === "") return 0;
+                                        var n = parseInt(t, 10);
+                                        return isNaN(n) ? 0 : n;
+                                    }
+                                    onValueModified: settings.maxTokens = value
+                                }
+                            }
+                            Label {
+                                text: "0 = Ilimitado (usa 100% da janela restante para pensamento xhigh + resposta)."
+                                color: Theme.textMuted
+                                font.pixelSize: 10
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
                             }
                             UiButton {
                                 Layout.fillWidth: true

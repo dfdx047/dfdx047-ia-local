@@ -7,6 +7,8 @@
 
 #include <QJsonArray>
 #include <QObject>
+#include <QPointer>
+#include <QProcess>
 #include <QVector>
 #include <functional>
 
@@ -58,6 +60,7 @@ private:
     QVector<QPair<QString, QString>> m_sources;
     int m_currentIdx = -1;
     bool m_aborted = false;
+    QPointer<QProcess> m_activeProcess;
 
     std::function<void(const QVector<ToolCallState>&, const QVector<QPair<QString, QString>>&)> m_onUpdate;
     std::function<void(const QJsonArray&)> m_onComplete;

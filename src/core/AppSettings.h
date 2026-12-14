@@ -241,10 +241,10 @@ private:
     double m_temperature = 1.0;
     double m_topP = 0.95;
     int m_topK = 20;
-    int m_maxTokens = 8192;
+    int m_maxTokens = 0; // 0 = ilimitado (usa toda a janela de contexto restante do modelo)
     QString m_defaultEffort = QStringLiteral("high");
     int m_defaultContextLimit = 262144;
-    QString m_defaultExecutionMode = QStringLiteral("chat");
+    QString m_defaultExecutionMode = QStringLiteral("agent");
     bool m_defaultWebSearch = false;
 
     QString m_sttModel = QStringLiteral("small-q5_1");

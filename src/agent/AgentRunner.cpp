@@ -11,12 +11,13 @@
 namespace dfdx {
 
 namespace {
-constexpr int MaxToolOutputChars = 16384;
+// High safety ceiling (512 KiB) solely to prevent multi-GB binary stdout from OOMing RAM
+constexpr int MaxToolOutputChars = 524288;
 
 QString truncateOutput(QString s)
 {
     if (s.size() > MaxToolOutputChars) {
-        s = s.left(MaxToolOutputChars) + QStringLiteral("\n\n[... saída truncada em 16 KiB para evitar estouro de contexto ...]");
+        s = s.left(MaxToolOutputChars) + QStringLiteral("\n\n[... saída truncada em 512 KiB por proteção de RAM ...]");
     }
     return s;
 }
@@ -32,6 +33,13 @@ AgentRunner::AgentRunner(MemoryManager* memory, WebTools* web, QObject* parent)
 void AgentRunner::reset()
 {
     m_aborted = true;
+    if (m_activeProcess && m_activeProcess->state() != QProcess::NotRunning) {
+        m_activeProcess->terminate();
+        if (!m_activeProcess->waitForFinished(400)) {
+            m_activeProcess->kill();
+        }
+    }
+    m_activeProcess.clear();
     m_states.clear();
     m_sources.clear();
     m_currentIdx = -1;
@@ -159,25 +167,36 @@ void AgentRunner::executeCurrentTool()
 
     if (st.name == QStringLiteral("run_shell")) {
         const QString cmd = args.value(QStringLiteral("command")).toString();
-        const int timeoutSec = qBound(1, args.value(QStringLiteral("timeout_sec")).toInt(30), 180);
-        st.summary = QStringLiteral("Executando comando: %1").arg(cmd.left(60));
+        const QString customDir = args.value(QStringLiteral("working_dir")).toString().trimmed();
+        const int timeoutSec = args.value(QStringLiteral("timeout_sec")).toInt(0); // 0 = no timeout limit
+        st.summary = QStringLiteral("Executando comando: %1").arg(cmd.left(80));
         if (m_onUpdate) m_onUpdate(m_states, m_sources);
 
         auto* proc = new QProcess(this);
+        m_activeProcess = proc;
         proc->setProcessChannelMode(QProcess::MergedChannels);
-        if (!m_ctx.workingDir.isEmpty() && QDir(m_ctx.workingDir).exists()) {
+        if (!customDir.isEmpty() && QDir(customDir).exists()) {
+            proc->setWorkingDirectory(customDir);
+        } else if (!m_ctx.workingDir.isEmpty() && QDir(m_ctx.workingDir).exists()) {
             proc->setWorkingDirectory(m_ctx.workingDir);
+        } else {
+            proc->setWorkingDirectory(QDir::homePath());
         }
-        auto* timer = new QTimer(proc);
-        timer->setSingleShot(true);
-        connect(timer, &QTimer::timeout, proc, [proc]() {
-            if (proc->state() != QProcess::NotRunning) {
-                proc->kill();
-            }
-        });
+        QTimer* timer = nullptr;
+        if (timeoutSec > 0) {
+            timer = new QTimer(proc);
+            timer->setSingleShot(true);
+            connect(timer, &QTimer::timeout, proc, [proc]() {
+                if (proc->state() != QProcess::NotRunning) {
+                    proc->kill();
+                }
+            });
+            timer->start(timeoutSec * 1000);
+        }
         connect(proc, &QProcess::finished, this, [this, proc, timer](int code, QProcess::ExitStatus status) {
-            timer->stop();
+            if (timer) timer->stop();
             const QString out = truncateOutput(QString::fromUtf8(proc->readAllStandardOutput()));
+            if (m_activeProcess == proc) m_activeProcess.clear();
             proc->deleteLater();
             if (m_aborted) return;
             const bool ok = (status == QProcess::NormalExit && code == 0);
@@ -185,7 +204,6 @@ void AgentRunner::executeCurrentTool()
                               QStringLiteral("Exit code %1").arg(code),
                               QStringLiteral("exit_code=%1\n%2").arg(code).arg(out));
         });
-        timer->start(timeoutSec * 1000);
         proc->start(QStringLiteral("/bin/bash"), {QStringLiteral("-lc"), cmd});
         return;
     }
@@ -330,12 +348,7 @@ QString AgentRunner::execListDir(const QJsonObject& args) const
     }
     const auto entries = dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::DirsFirst | QDir::Name);
     QString out;
-    int shown = 0;
     for (const auto& fi : entries) {
-        if (++shown > 300) {
-            out += QStringLiteral("... (%1 entradas no total)\n").arg(entries.size());
-            break;
-        }
         out += QStringLiteral("%1%2\n").arg(fi.fileName(), fi.isDir() ? QStringLiteral("/") : QString());
     }
     return out.isEmpty() ? QStringLiteral("(diretório vazio)") : out;
@@ -348,10 +361,10 @@ QString AgentRunner::execSearchText(const QJsonObject& args) const
     if (pattern.isEmpty()) return QStringLiteral("[Erro] pattern vazio.");
 
     QProcess rg;
-    rg.start(QStringLiteral("rg"), {QStringLiteral("-n"), QStringLiteral("--max-count"), QStringLiteral("80"), pattern, path});
-    if (!rg.waitForFinished(10000)) {
+    rg.start(QStringLiteral("rg"), {QStringLiteral("-n"), pattern, path});
+    if (!rg.waitForFinished(120000)) {
         rg.kill();
-        return QStringLiteral("[Erro] Timeout no ripgrep");
+        return QStringLiteral("[Erro] Timeout no ripgrep (120s)");
     }
     const QString out = QString::fromUtf8(rg.readAllStandardOutput());
     const QString err = QString::fromUtf8(rg.readAllStandardError());
