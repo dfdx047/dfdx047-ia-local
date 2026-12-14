@@ -26,6 +26,10 @@ set(DFDX_CORE_SOURCES
     src/core/AppSettings.cpp
     src/core/Database.h
     src/core/Database.cpp
+    src/core/MarkdownExporter.h
+    src/core/MarkdownExporter.cpp
+    src/core/MemoryManager.h
+    src/core/MemoryManager.cpp
     src/core/MessageModel.h
     src/core/MessageModel.cpp
     src/core/AppController.h
@@ -40,6 +44,18 @@ set(DFDX_CORE_SOURCES
     src/network/SseParser.cpp
     src/network/LlmClient.h
     src/network/LlmClient.cpp
+    src/network/HtmlToMarkdown.h
+    src/network/HtmlToMarkdown.cpp
+    src/network/WebTools.h
+    src/network/WebTools.cpp
+    src/stt/AudioRecorder.h
+    src/stt/AudioRecorder.cpp
+    src/stt/WhisperWorker.h
+    src/stt/WhisperWorker.cpp
+    src/agent/ToolRegistry.h
+    src/agent/ToolRegistry.cpp
+    src/agent/AgentRunner.h
+    src/agent/AgentRunner.cpp
     src/server/ServerManager.h
     src/server/ServerManager.cpp
 )
@@ -85,7 +101,9 @@ qt_add_qml_module(dfdx047-ai
         src/qml/Sidebar.qml
         src/qml/ChatView.qml
         src/qml/MessageBubble.qml
+        src/qml/ToolCallCard.qml
         src/qml/ComposerBar.qml
+        src/qml/ProjectsMemoriesView.qml
         src/qml/ServerView.qml
         src/qml/SettingsView.qml
 )

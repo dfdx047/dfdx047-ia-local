@@ -108,6 +108,149 @@ ScrollView {
             }
         }
 
+        // Voice STT (whisper.cpp CPU)
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: sttCol.implicitHeight + 24
+            radius: Theme.radiusMd
+            color: Theme.bgSurface
+            border.color: Theme.borderSubtle
+
+            ColumnLayout {
+                id: sttCol
+                anchors.fill: parent; anchors.margins: 12; spacing: 8
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { text: "Digitação por Voz (whisper.cpp CPU · 0 MiB VRAM)"; color: Theme.textPrimary; font.bold: true; font.pixelSize: 14; Layout.fillWidth: true }
+                    Button {
+                        text: whisperWorker.binaryAvailable && whisperWorker.modelAvailable ? "Reinstalar / Atualizar" : "Instalar whisper.cpp (CPU)"
+                        enabled: whisperWorker.state !== "installing"
+                        onClicked: whisperWorker.installWhisperCpu()
+                        background: Rectangle { radius: 6; color: Theme.accent }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 11.5; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                    }
+                }
+
+                Label {
+                    text: "Binário: " + (whisperWorker.binaryAvailable ? "OK" : "Não instalado")
+                          + "  |  Modelo: " + (whisperWorker.modelAvailable ? "OK (" + settings.sttModel + ")" : "Ausente")
+                    color: (whisperWorker.binaryAvailable && whisperWorker.modelAvailable) ? Theme.success : Theme.warning
+                    font.pixelSize: 11.5
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true; columns: 2; columnSpacing: 12; rowSpacing: 8
+
+                    Label { text: "Microfone:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                    ComboBox {
+                        Layout.fillWidth: true
+                        textRole: "description"
+                        model: whisperWorker.inputDevices
+                        onActivated: function(idx) {
+                            if (model[idx]) settings.sttDeviceId = model[idx].id;
+                        }
+                    }
+
+                    Label { text: "Modelo CPU:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                    ComboBox {
+                        Layout.fillWidth: true
+                        model: ["small-q5_1", "base-q5_1", "medium-q5_0"]
+                        currentIndex: Math.max(0, model.indexOf(settings.sttModel))
+                        onActivated: settings.sttModel = currentText
+                    }
+
+                    Label { text: "Idioma:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                    ComboBox {
+                        Layout.fillWidth: true
+                        model: ["pt", "auto", "en"]
+                        currentIndex: Math.max(0, model.indexOf(settings.sttLanguage))
+                        onActivated: settings.sttLanguage = currentText
+                    }
+
+                    Label { text: "Atalho de Voz:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                    TextField {
+                        Layout.fillWidth: true; text: settings.sttShortcut
+                        onEditingFinished: settings.sttShortcut = text
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                    }
+                }
+
+                CheckBox {
+                    text: "Enviar mensagem automaticamente ao terminar de ditar"
+                    checked: settings.sttAutoSend
+                    onToggled: settings.sttAutoSend = checked
+                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: parent.indicator.width + 6; verticalAlignment: Text.AlignVCenter }
+                }
+                CheckBox {
+                    text: "Modo Segurar para Falar (Push-to-Talk no botão de microfone)"
+                    checked: settings.sttPushToTalk
+                    onToggled: settings.sttPushToTalk = checked
+                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: parent.indicator.width + 6; verticalAlignment: Text.AlignVCenter }
+                }
+                Label {
+                    visible: whisperWorker.statusMessage.length > 0
+                    text: whisperWorker.statusMessage
+                    color: Theme.textMuted; font.pixelSize: 11
+                }
+            }
+        }
+
+        // Web Search Provider (No Browser)
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: webCol.implicitHeight + 24
+            radius: Theme.radiusMd
+            color: Theme.bgSurface
+            border.color: Theme.borderSubtle
+
+            ColumnLayout {
+                id: webCol
+                anchors.fill: parent; anchors.margins: 12; spacing: 8
+                Label { text: "Pesquisa Web Nativa (Zero Chromium)"; color: Theme.textPrimary; font.bold: true; font.pixelSize: 14 }
+
+                GridLayout {
+                    Layout.fillWidth: true; columns: 2; columnSpacing: 12; rowSpacing: 8
+
+                    Label { text: "Provedor:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                    ComboBox {
+                        Layout.fillWidth: true
+                        model: ["ddg", "searxng", "brave", "tavily"]
+                        currentIndex: Math.max(0, model.indexOf(settings.webProvider))
+                        onActivated: settings.webProvider = currentText
+                    }
+
+                    Label { text: "SearXNG URL:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                    TextField {
+                        Layout.fillWidth: true; text: settings.searxngUrl
+                        onEditingFinished: settings.searxngUrl = text
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                    }
+
+                    Label { text: "Brave API Key:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                    TextField {
+                        Layout.fillWidth: true; text: settings.braveApiKey; echoMode: TextInput.PasswordEchoOnEdit
+                        placeholderText: "Opcional"
+                        placeholderTextColor: Theme.textMuted
+                        onEditingFinished: settings.braveApiKey = text
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                    }
+
+                    Label { text: "Tavily API Key:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                    TextField {
+                        Layout.fillWidth: true; text: settings.tavilyApiKey; echoMode: TextInput.PasswordEchoOnEdit
+                        placeholderText: "Opcional"
+                        placeholderTextColor: Theme.textMuted
+                        onEditingFinished: settings.tavilyApiKey = text
+                        color: Theme.textPrimary
+                        background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                    }
+                }
+            }
+        }
+
         // Paths
         Rectangle {
             Layout.fillWidth: true

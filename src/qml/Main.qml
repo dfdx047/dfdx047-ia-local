@@ -39,15 +39,7 @@ ApplicationWindow {
 
             ChatView {}
 
-            // Tab 1: Projects & Memory (Phase 2)
-            Rectangle {
-                color: Theme.bgBase
-                Label {
-                    anchors.centerIn: parent
-                    text: "Projetos & Memória (Fase 2)"
-                    color: Theme.textMuted
-                }
-            }
+            ProjectsMemoriesView {}
 
             ServerView {}
 

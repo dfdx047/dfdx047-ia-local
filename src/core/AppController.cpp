@@ -1,8 +1,13 @@
 #include "core/AppController.h"
+#include "agent/ToolRegistry.h"
 
 #include <QClipboard>
+#include <QDateTime>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QUrl>
@@ -10,11 +15,22 @@
 
 namespace dfdx {
 
+namespace {
+QString humanSizeStr(qint64 bytes)
+{
+    if (bytes >= 1024 * 1024) return QStringLiteral("%1 MB").arg(static_cast<double>(bytes) / (1024.0 * 1024.0), 0, 'f', 1);
+    if (bytes >= 1024) return QStringLiteral("%1 KB").arg(bytes / 1024);
+    return QStringLiteral("%1 B").arg(bytes);
+}
+} // namespace
+
 AppController::AppController(AppSettings* settings,
                              Database* db,
                              PlatformBridge* platform,
                              LlmClient* llm,
                              MessageModel* messageModel,
+                             MemoryManager* memory,
+                             AgentRunner* agent,
                              QObject* parent)
     : QObject(parent)
     , m_settings(settings)
@@ -22,6 +38,8 @@ AppController::AppController(AppSettings* settings,
     , m_platform(platform)
     , m_llm(llm)
     , m_messageModel(messageModel)
+    , m_memory(memory)
+    , m_agent(agent)
 {
     m_currentEffort = m_settings->defaultEffort();
     m_currentContextLimit = m_settings->defaultContextLimit();
@@ -47,17 +65,86 @@ AppController::AppController(AppSettings* settings,
     });
 
     connect(m_llm, &LlmClient::streamFinished, this, [this](const SseResult& res, double tps, qint64 elapsedMs) {
-        if (m_streamingRow >= 0) {
-            MessageRecord rec = m_messageModel->recordAt(m_streamingRow);
-            rec.content = res.content;
-            rec.reasoningContent = res.reasoning;
-            rec.promptTokens = res.promptTokens;
-            rec.completionTokens = res.completionTokens;
-            rec.tokPerSec = tps;
-            rec.elapsedMs = elapsedMs;
-            m_db->updateMessage(rec);
-            m_messageModel->finishStreaming(m_streamingRow, res.promptTokens, res.completionTokens, tps, elapsedMs);
+        if (m_streamingRow < 0) return;
+
+        if (!res.toolCalls.isEmpty() && res.finishReason != QStringLiteral("aborted") && m_agentStepCount < 16) {
+            ++m_agentStepCount;
+
+            // Append assistant tool_calls message to ephemeral turn conversation
+            QJsonArray tcJson;
+            for (const auto& tc : res.toolCalls) {
+                QJsonObject fn{{QStringLiteral("name"), tc.name},
+                               {QStringLiteral("arguments"), tc.arguments}};
+                tcJson.append(QJsonObject{{QStringLiteral("id"), tc.id.isEmpty() ? QStringLiteral("call_%1").arg(tc.index) : tc.id},
+                                          {QStringLiteral("type"), QStringLiteral("function")},
+                                          {QStringLiteral("function"), fn}});
+            }
+            QJsonObject asstMsg;
+            asstMsg.insert(QStringLiteral("role"), QStringLiteral("assistant"));
+            asstMsg.insert(QStringLiteral("content"), res.content);
+            if (!res.reasoning.isEmpty()) asstMsg.insert(QStringLiteral("reasoning_content"), res.reasoning);
+            asstMsg.insert(QStringLiteral("tool_calls"), tcJson);
+            m_activeTurnConversation.append(asstMsg);
+
+            AgentRunner::Context ctx;
+            ctx.projectId = m_currentProjectId;
+            ctx.memoryMode = memoryModeFromString(m_currentMemoryMode);
+            if (m_currentProjectId.has_value()) {
+                const auto pOpt = m_db->getProject(*m_currentProjectId);
+                if (pOpt.has_value()) {
+                    ctx.workingDir = pOpt->workingDir;
+                    ctx.permissionMode = pOpt->permissionMode;
+                }
+            }
+
+            const int baseOffset = m_accumulatedToolStates.size();
+            m_agent->startBatch(
+                res.toolCalls,
+                ctx,
+                [this, baseOffset](const QVector<ToolCallState>& batchStates, const QVector<QPair<QString, QString>>& batchSources) {
+                    if (m_streamingRow < 0) return;
+                    QVector<ToolCallState> combined = m_accumulatedToolStates.mid(0, baseOffset);
+                    combined.append(batchStates);
+                    m_accumulatedToolStates = combined;
+
+                    QJsonArray srcArr;
+                    for (const auto& sp : m_accumulatedSources) {
+                        srcArr.append(QJsonObject{{QStringLiteral("title"), sp.first}, {QStringLiteral("url"), sp.second}});
+                    }
+                    for (const auto& sp : batchSources) {
+                        srcArr.append(QJsonObject{{QStringLiteral("title"), sp.first}, {QStringLiteral("url"), sp.second}});
+                    }
+
+                    m_messageModel->setToolCallsJson(m_streamingRow, QString::fromUtf8(QJsonDocument(ToolRegistry::toJsonArray(m_accumulatedToolStates)).toJson(QJsonDocument::Compact)));
+                    m_messageModel->setSourcesJson(m_streamingRow, QString::fromUtf8(QJsonDocument(srcArr).toJson(QJsonDocument::Compact)));
+                    emit scrollToBottomRequested();
+                },
+                [this](const QJsonArray& toolResultMessages) {
+                    if (m_streamingRow < 0) return;
+                    for (const auto& tm : toolResultMessages) {
+                        m_activeTurnConversation.append(tm);
+                    }
+                    // Capture sources permanently into m_accumulatedSources
+                    const auto curSrcArr = QJsonDocument::fromJson(m_messageModel->recordAt(m_streamingRow).sourcesJson.toUtf8()).array();
+                    m_accumulatedSources.clear();
+                    for (const auto& item : curSrcArr) {
+                        const auto o = item.toObject();
+                        m_accumulatedSources.append({o.value(QStringLiteral("title")).toString(), o.value(QStringLiteral("url")).toString()});
+                    }
+                    sendAgentFollowUp();
+                });
+            return;
         }
+
+        // Finalize assistant message in DB & model
+        MessageRecord rec = m_messageModel->recordAt(m_streamingRow);
+        rec.promptTokens = res.promptTokens;
+        rec.completionTokens = res.completionTokens;
+        rec.tokPerSec = tps;
+        rec.elapsedMs = elapsedMs;
+        m_db->updateMessage(rec);
+        m_messageModel->finishStreaming(m_streamingRow, res.promptTokens, res.completionTokens, tps, elapsedMs);
+
         m_streamingRow = -1;
         m_isGenerating = false;
         m_liveTokPerSec = tps;
@@ -118,24 +205,22 @@ void AppController::reloadAll()
 void AppController::loadChatsForContext()
 {
     m_standaloneChats.clear();
-    const auto stand = m_db->listChats(std::nullopt, true);
-    for (const auto& c : stand) {
-        QVariantMap map;
-        map.insert(QStringLiteral("id"), static_cast<qint64>(c.id));
-        map.insert(QStringLiteral("title"), c.title);
-        map.insert(QStringLiteral("updatedAt"), c.updatedAt);
-        m_standaloneChats.append(map);
+    for (const auto& c : m_db->listChats(std::nullopt, true)) {
+        m_standaloneChats.append(QVariantMap{
+            {QStringLiteral("id"), static_cast<qint64>(c.id)},
+            {QStringLiteral("title"), c.title},
+            {QStringLiteral("updatedAt"), c.updatedAt}
+        });
     }
 
     m_projectChats.clear();
     if (m_currentProjectId.has_value()) {
-        const auto pChats = m_db->listChats(m_currentProjectId, false);
-        for (const auto& c : pChats) {
-            QVariantMap map;
-            map.insert(QStringLiteral("id"), static_cast<qint64>(c.id));
-            map.insert(QStringLiteral("title"), c.title);
-            map.insert(QStringLiteral("updatedAt"), c.updatedAt);
-            m_projectChats.append(map);
+        for (const auto& c : m_db->listChats(m_currentProjectId, false)) {
+            m_projectChats.append(QVariantMap{
+                {QStringLiteral("id"), static_cast<qint64>(c.id)},
+                {QStringLiteral("title"), c.title},
+                {QStringLiteral("updatedAt"), c.updatedAt}
+            });
         }
     }
     emit chatsChanged();
@@ -314,6 +399,58 @@ void AppController::deleteProject(qint64 projectId)
     reloadAll();
 }
 
+QVariantMap AppController::prepareAttachmentFromPath(const QString& filePathOrUrl)
+{
+    QString path = filePathOrUrl.trimmed();
+    const QUrl url(path);
+    if (url.isLocalFile()) {
+        path = url.toLocalFile();
+    }
+    const QFileInfo fi(path);
+    if (!fi.exists() || !fi.isFile()) return {};
+
+    const QString ext = fi.suffix().toLower();
+    QString kind;
+    if (ext == QStringLiteral("png") || ext == QStringLiteral("jpg")
+        || ext == QStringLiteral("jpeg") || ext == QStringLiteral("webp")) {
+        kind = QStringLiteral("image");
+    } else if (ext == QStringLiteral("mp4") || ext == QStringLiteral("mkv") || ext == QStringLiteral("webm")) {
+        kind = QStringLiteral("video");
+    } else {
+        return {};
+    }
+
+    return QVariantMap{
+        {QStringLiteral("kind"), kind},
+        {QStringLiteral("path"), fi.absoluteFilePath()},
+        {QStringLiteral("name"), fi.fileName()},
+        {QStringLiteral("sizeBytes"), fi.size()},
+        {QStringLiteral("sizeText"), humanSizeStr(fi.size())}
+    };
+}
+
+QVariantMap AppController::captureClipboardImage()
+{
+    const auto* cb = QGuiApplication::clipboard();
+    if (!cb) return {};
+    const QImage img = cb->image();
+    if (img.isNull()) return {};
+
+    QDir().mkpath(m_settings->attachmentsCacheDir());
+    const QString outPath = m_settings->attachmentsCacheDir()
+                            + QStringLiteral("/clip_%1.png").arg(QDateTime::currentMSecsSinceEpoch());
+    if (!img.save(outPath, "PNG")) return {};
+
+    const QFileInfo fi(outPath);
+    return QVariantMap{
+        {QStringLiteral("kind"), QStringLiteral("image")},
+        {QStringLiteral("path"), fi.absoluteFilePath()},
+        {QStringLiteral("name"), fi.fileName()},
+        {QStringLiteral("sizeBytes"), fi.size()},
+        {QStringLiteral("sizeText"), humanSizeStr(fi.size())}
+    };
+}
+
 void AppController::loadMessagesForCurrentChat()
 {
     if (m_currentChatId <= 0) {
@@ -321,8 +458,7 @@ void AppController::loadMessagesForCurrentChat()
         recomputeContextEstimate();
         return;
     }
-    const auto msgs = m_db->listMessages(m_currentChatId);
-    m_messageModel->setMessages(msgs);
+    m_messageModel->setMessages(m_db->listMessages(m_currentChatId));
     recomputeContextEstimate();
     emit scrollToBottomRequested();
 }
@@ -401,11 +537,10 @@ void AppController::sendUserMessage(const QString& text, const QVariantList& att
     userMsg.id = m_db->insertMessage(userMsg);
     m_messageModel->appendMessage(userMsg, false);
 
-    // Auto-title chat on first message
     if (m_messageModel->rowCount() == 1 && (m_currentChatTitle == QStringLiteral("Novo Chat") || m_currentChatTitle.startsWith(QStringLiteral("Chat em ")))) {
-        QString autoTitle = trimmed.left(42).simplified();
+        QString autoTitle = trimmed.isEmpty() ? QStringLiteral("Mídia anexada") : trimmed.left(42).simplified();
         if (trimmed.length() > 42) autoTitle += QStringLiteral("...");
-        if (!autoTitle.isEmpty()) renameChat(m_currentChatId, autoTitle);
+        renameChat(m_currentChatId, autoTitle);
     }
 
     startLlmTurn();
@@ -420,6 +555,11 @@ void AppController::startLlmTurn()
     assistantMsg.id = m_db->insertMessage(assistantMsg);
     m_streamingRow = m_messageModel->appendMessage(assistantMsg, true);
 
+    m_agentStepCount = 0;
+    m_activeTurnConversation = QJsonArray();
+    m_accumulatedToolStates.clear();
+    m_accumulatedSources.clear();
+
     m_isGenerating = true;
     m_liveTokPerSec = 0.0;
     m_liveElapsedMs = 0;
@@ -427,6 +567,17 @@ void AppController::startLlmTurn()
     emit liveMetricsChanged();
     emit scrollToBottomRequested();
 
+    sendAgentFollowUp();
+}
+
+void AppController::sendAgentFollowUp()
+{
+    QJsonArray messages = buildApiMessages();
+    for (const auto& extra : m_activeTurnConversation) {
+        messages.append(extra);
+    }
+
+    const MemoryMode memMode = memoryModeFromString(m_currentMemoryMode);
     ChatRequestOptions opts;
     opts.reasoningEffort = m_currentEffort;
     opts.temperature = m_settings->temperature();
@@ -434,24 +585,31 @@ void AppController::startLlmTurn()
     opts.topK = m_settings->topK();
     opts.maxTokens = m_settings->maxTokens();
     opts.contextLimit = m_currentContextLimit;
+    opts.tools = ToolRegistry::schemasFor(m_currentAgentMode, m_currentWebSearch, memMode != MemoryMode::Off);
 
-    m_llm->sendChatCompletion(buildApiMessages(), opts);
+    m_llm->sendChatCompletion(messages, opts);
 }
 
 QJsonArray AppController::buildApiMessages() const
 {
     QJsonArray arr;
 
+    // Lean system prompt tuned for Qwen4-35B-A3B
     QString sysPrompt = QStringLiteral(
-        "Você é o assistente DFDX047 rodando localmente no computador do usuário (CachyOS Linux / Basalt-Ada Qwen4-35B-A3B). "
-        "Responda em português claro por padrão (ou no idioma pedido), seja direto, preciso e honesto.");
+        "Você é o assistente DFDX047 rodando localmente (CachyOS Linux / Basalt-Ada Qwen4-35B-A3B). "
+        "Seja direto, preciso e honesto; responda no idioma do usuário (português por padrão).");
+
+    if (m_currentAgentMode) {
+        sysPrompt += QStringLiteral(
+            " Use as ferramentas disponíveis apenas quando necessário e nunca invente saídas de arquivos ou comandos.");
+    }
 
     if (m_currentProjectId.has_value()) {
         const auto pOpt = m_db->getProject(*m_currentProjectId);
         if (pOpt.has_value()) {
-            sysPrompt += QStringLiteral("\n\nProjeto ativo: %1").arg(pOpt->name);
+            sysPrompt += QStringLiteral("\n\nProjeto: %1").arg(pOpt->name);
             if (!pOpt->workingDir.isEmpty()) {
-                sysPrompt += QStringLiteral("\nDiretório de trabalho: %1").arg(pOpt->workingDir);
+                sysPrompt += QStringLiteral(" | Pasta raiz: %1").arg(pOpt->workingDir);
             }
             if (!pOpt->rulesFile.isEmpty() && QFile::exists(pOpt->rulesFile)) {
                 QFile rf(pOpt->rulesFile);
@@ -462,10 +620,11 @@ QJsonArray AppController::buildApiMessages() const
         }
     }
 
-    QJsonObject sysObj;
-    sysObj.insert(QStringLiteral("role"), QStringLiteral("system"));
-    sysObj.insert(QStringLiteral("content"), sysPrompt);
-    arr.append(sysObj);
+    const MemoryMode memMode = memoryModeFromString(m_currentMemoryMode);
+    sysPrompt += m_memory->formatPromptBlock(memMode, m_currentProjectId);
+
+    arr.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("system")},
+                           {QStringLiteral("content"), sysPrompt}});
 
     const bool localSrv = m_settings->isLocalHostConnection();
     const int count = m_messageModel->rowCount();
@@ -489,6 +648,7 @@ QJsonArray AppController::buildApiMessages() const
 
 void AppController::stopGeneration()
 {
+    m_agent->reset();
     m_llm->abort();
 }
 

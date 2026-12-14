@@ -49,6 +49,9 @@ Item {
     readonly property var parsedAttachments: {
         try { return JSON.parse(root.attachmentsJson || "[]"); } catch (e) { return []; }
     }
+    readonly property var parsedToolCalls: {
+        try { return JSON.parse(root.toolCallsJson || "[]"); } catch (e) { return []; }
+    }
     readonly property var parsedSources: {
         try { return JSON.parse(root.sourcesJson || "[]"); } catch (e) { return []; }
     }
@@ -267,6 +270,26 @@ Item {
                         selectByMouse: true
                         selectedTextColor: Theme.textPrimary
                         selectionColor: Theme.accentMuted
+                    }
+                }
+            }
+
+            // Tool Calls Timeline
+            ColumnLayout {
+                visible: root.role === "assistant" && root.parsedToolCalls.length > 0
+                Layout.fillWidth: true
+                spacing: 6
+
+                Repeater {
+                    model: root.parsedToolCalls
+                    delegate: ToolCallCard {
+                        Layout.fillWidth: true
+                        toolId: modelData.id || ""
+                        toolName: modelData.name || ""
+                        argumentsJson: modelData.arguments || "{}"
+                        status: modelData.status || "running"
+                        summary: modelData.summary || ""
+                        output: modelData.output || ""
                     }
                 }
             }

@@ -1,10 +1,14 @@
+#include "agent/AgentRunner.h"
 #include "core/AppController.h"
 #include "core/AppSettings.h"
 #include "core/Database.h"
+#include "core/MemoryManager.h"
 #include "core/MessageModel.h"
 #include "network/LlmClient.h"
+#include "network/WebTools.h"
 #include "platform/PlatformBridge.h"
 #include "server/ServerManager.h"
+#include "stt/WhisperWorker.h"
 
 #include <QGuiApplication>
 #include <QIcon>
@@ -17,7 +21,7 @@
 #include <cstring>
 
 #ifndef DFDX047_VERSION
-#define DFDX047_VERSION "0.1.0"
+#define DFDX047_VERSION "0.2.0"
 #endif
 
 int main(int argc, char* argv[])
@@ -65,12 +69,19 @@ int main(int argc, char* argv[])
 
     dfdx::LlmClient llm(&settings);
     dfdx::MessageModel messageModel;
+    dfdx::MemoryManager memoryManager(&settings, &db);
+    dfdx::WebTools webTools(&settings);
+    dfdx::AgentRunner agentRunner(&memoryManager, &webTools);
+    dfdx::WhisperWorker whisperWorker(&settings);
     dfdx::ServerManager serverManager(&settings, &db, platform.get(), &llm);
-    dfdx::AppController controller(&settings, &db, platform.get(), &llm, &messageModel);
+    dfdx::AppController controller(&settings, &db, platform.get(), &llm, &messageModel, &memoryManager, &agentRunner);
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("settings"), &settings);
     engine.rootContext()->setContextProperty(QStringLiteral("messageModel"), &messageModel);
+    engine.rootContext()->setContextProperty(QStringLiteral("memoryManager"), &memoryManager);
+    engine.rootContext()->setContextProperty(QStringLiteral("agentRunner"), &agentRunner);
+    engine.rootContext()->setContextProperty(QStringLiteral("whisperWorker"), &whisperWorker);
     engine.rootContext()->setContextProperty(QStringLiteral("serverManager"), &serverManager);
     engine.rootContext()->setContextProperty(QStringLiteral("app"), &controller);
 

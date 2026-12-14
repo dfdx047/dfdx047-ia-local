@@ -38,26 +38,30 @@ Item {
                     Layout.fillWidth: true
                 }
 
-                // Memory scope badge
-                Rectangle {
-                    height: 24
-                    width: memLabel.implicitWidth + 16
-                    radius: 12
-                    color: Theme.bgSurface
-                    border.color: Theme.borderSubtle
-                    Label {
-                        id: memLabel
-                        anchors.centerIn: parent
-                        text: {
-                            switch (app.currentMemoryMode) {
-                                case "project_only": return "Memória: Projeto";
-                                case "global_and_project": return "Memória: Global + Projeto";
-                                case "off": return "Memória: Desligada";
-                                default: return "Memória: Global";
-                            }
-                        }
+                // Memory scope selector (per-chat override)
+                ComboBox {
+                    id: memModeCombo
+                    Layout.preferredHeight: 26
+                    Layout.preferredWidth: 168
+                    readonly property var modeKeys: ["project_only", "global_and_project", "global_only", "off"]
+                    model: ["Memória: Projeto", "Memória: Global+Proj", "Memória: Global", "Memória: Desligada"]
+                    currentIndex: Math.max(0, modeKeys.indexOf(app.currentMemoryMode))
+                    onActivated: function(idx) {
+                        app.currentMemoryMode = modeKeys[idx];
+                    }
+                    background: Rectangle {
+                        radius: 12
+                        color: Theme.bgSurface
+                        border.color: Theme.borderSubtle
+                    }
+                    contentItem: Label {
+                        text: memModeCombo.displayText
                         color: Theme.textSecondary
                         font.pixelSize: 11
+                        verticalAlignment: Text.AlignVCenter
+                        leftPadding: 10
+                        rightPadding: 18
+                        elide: Text.ElideRight
                     }
                 }
 
@@ -80,6 +84,31 @@ Item {
                             color: (app.estimatedContextTokens / Math.max(1, app.currentContextLimit)) > 0.85 ? Theme.warning : Theme.accent
                         }
                     }
+                }
+            }
+        }
+
+        // Memory Saved Banner
+        Rectangle {
+            visible: memoryManager.lastSavedNotice.length > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: 30
+            color: Theme.accentMuted
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 16
+                anchors.rightMargin: 16
+                Label {
+                    text: "🧠 " + memoryManager.lastSavedNotice
+                    color: Theme.accentHover
+                    font.pixelSize: 11.5
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+                ToolButton {
+                    onClicked: memoryManager.clearNotice()
+                    contentItem: Label { text: "✕"; color: Theme.accentHover }
+                    background: Item {}
                 }
             }
         }
@@ -184,8 +213,8 @@ Item {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 14
-                onSendRequested: function(text) {
-                    app.sendUserMessage(text, []);
+                onSendRequested: function(text, attachments) {
+                    app.sendUserMessage(text, attachments);
                 }
             }
         }

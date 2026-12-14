@@ -2,6 +2,14 @@
 
 Todas as alterações notáveis do aplicativo **DFDX047** são registradas cronologicamente neste arquivo.
 
+## [0.3.0] — 2026-12-14 (Fase 2)
+### Adicionado
+- **Projetos e Memória em 2 Camadas (`MemoryManager` + `MarkdownExporter`):** suporte completo a projetos (com `working_dir`, arquivo de regras e modo de permissão) e 4 modos de isolamento (`project_only`, `global_and_project`, `global_only`, `off`) com espelho automático em Markdown.
+- **Multimodal (`ComposerBar`):** Drag & Drop de imagens (`PNG`, `JPG`, `WEBP`) e vídeos (`MP4`, `MKV`, `WEBM`), botão anexar e `Ctrl+V` de prints do clipboard com miniaturas e remoção individual.
+- **Digitação por Voz Local (`AudioRecorder` + `WhisperWorker` + `scripts/setup-whisper-cpu.sh`):** gravação nativa 16 kHz mono com barra de nível de voz em tempo real, transcrição via `whisper.cpp` estritamente em CPU (`0 MiB` VRAM) e encerramento imediato do worker após concluir (retorno imediato ao orçamento base de RAM).
+- **Pesquisa Web Nativa (`WebTools` + `HtmlToMarkdown`):** busca sem navegador via DuckDuckGo HTML/Lite (zero API key) + suporte a SearXNG, Brave Search e Tavily, extração HTML→Markdown com timeout rígido (10s) e limite de download (2 MiB), e chips de fontes clicáveis na UI.
+- **Agente Local Enxuto (`ToolRegistry` + `AgentRunner` + `ToolCallCard.qml`):** ferramentas `read_file`, `write_file`, `edit_file`, `list_dir`, `search_text` (via `rg`), `run_shell` (com truncamento de saída em 16 KiB), `save_memory`, `web_search` e `fetch_webpage`, timeline animada e aprovação inline configurável por projeto.
+
 ## [0.2.0] — 2026-12-14 (Fase 1)
 ### Adicionado
 - Build system CMake + Ninja em C++20 com Qt 6 (`Quick`, `QuickControls2`, `Network`, `Multimedia`, `Svg`, `SQLite3`) preparado para Linux e macOS `.app`.

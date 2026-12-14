@@ -1,7 +1,9 @@
 #pragma once
 
+#include "agent/AgentRunner.h"
 #include "core/AppSettings.h"
 #include "core/Database.h"
+#include "core/MemoryManager.h"
 #include "core/MessageModel.h"
 #include "network/LlmClient.h"
 #include "platform/PlatformBridge.h"
@@ -43,6 +45,8 @@ public:
                            PlatformBridge* platform,
                            LlmClient* llm,
                            MessageModel* messageModel,
+                           MemoryManager* memory,
+                           AgentRunner* agent,
                            QObject* parent = nullptr);
 
     QVariantList projects() const { return m_projects; }
@@ -78,7 +82,7 @@ public:
     QString platformName() const { return m_platform->platformName(); }
 
     Q_INVOKABLE void reloadAll();
-    Q_INVOKABLE void selectProject(qint64 projectId); // 0 = standalone
+    Q_INVOKABLE void selectProject(qint64 projectId);
     Q_INVOKABLE void selectChat(qint64 chatId);
     Q_INVOKABLE void newChat(qint64 projectId = 0);
     Q_INVOKABLE void deleteChat(qint64 chatId);
@@ -98,6 +102,9 @@ public:
                                    const QString& memoryMode,
                                    const QString& permissionMode);
     Q_INVOKABLE void deleteProject(qint64 projectId);
+
+    Q_INVOKABLE QVariantMap prepareAttachmentFromPath(const QString& filePathOrUrl);
+    Q_INVOKABLE QVariantMap captureClipboardImage();
 
     Q_INVOKABLE void sendUserMessage(const QString& text, const QVariantList& attachments = {});
     Q_INVOKABLE void stopGeneration();
@@ -122,6 +129,7 @@ private:
     void loadChatsForContext();
     void loadMessagesForCurrentChat();
     void startLlmTurn();
+    void sendAgentFollowUp();
     QJsonArray buildApiMessages() const;
     void recomputeContextEstimate();
     void persistActiveChatSettings();
@@ -131,6 +139,8 @@ private:
     PlatformBridge* m_platform = nullptr;
     LlmClient* m_llm = nullptr;
     MessageModel* m_messageModel = nullptr;
+    MemoryManager* m_memory = nullptr;
+    AgentRunner* m_agent = nullptr;
 
     QVariantList m_projects;
     QVariantList m_standaloneChats;
@@ -150,6 +160,11 @@ private:
 
     bool m_isGenerating = false;
     int m_streamingRow = -1;
+    int m_agentStepCount = 0;
+    QJsonArray m_activeTurnConversation; // tracks assistant tool_calls + tool results within one user turn
+    QVector<ToolCallState> m_accumulatedToolStates;
+    QVector<QPair<QString, QString>> m_accumulatedSources;
+
     double m_liveTokPerSec = 0.0;
     qint64 m_liveElapsedMs = 0;
     QString m_lastError;
