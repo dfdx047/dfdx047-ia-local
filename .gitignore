@@ -1,0 +1,26 @@
+# Build directories
+build/
+build-*/
+build-pkg/
+cmake-build-*/
+
+# Local runtime data and backups
+data/
+backups/
+*.db
+*.db-wal
+*.db-shm
+
+# Arch packaging artifacts
+packaging/arch/pkg/
+packaging/arch/src/
+packaging/arch/*.pkg.tar.zst
+packaging/arch/*.tar.gz
+packaging/arch/*.tar.zst
+
+# Editor / temporary files
+*.swp
+*.swo
+*~
+.DS_Store
+compile_commands.json
