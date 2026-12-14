@@ -28,6 +28,7 @@ ApplicationWindow {
             Layout.fillHeight: true
             implicitWidth: collapsed ? 58 : 264
             activeTab: win.currentTab
+            updateBadge: updateManager.hasUpdates
             onTabSelected: function(idx) { win.currentTab = idx }
             onToggleCollapse: collapsed = !collapsed
         }
@@ -43,35 +44,11 @@ ApplicationWindow {
 
             ServerView {}
 
-            // Tab 3: Benchmarks (Phase 3)
-            Rectangle {
-                color: Theme.bgBase
-                Label {
-                    anchors.centerIn: parent
-                    text: "Benchmarks basalt-bench (Fase 3)"
-                    color: Theme.textMuted
-                }
-            }
+            BenchmarksView {}
 
-            // Tab 4: Updates (Phase 3)
-            Rectangle {
-                color: Theme.bgBase
-                Label {
-                    anchors.centerIn: parent
-                    text: "Atualizações Basalt-Ada & DFDX047 (Fase 3)"
-                    color: Theme.textMuted
-                }
-            }
+            UpdatesView {}
 
-            // Tab 5: Backup & Ideas (Phase 3)
-            Rectangle {
-                color: Theme.bgBase
-                Label {
-                    anchors.centerIn: parent
-                    text: "Backup & Ideias (Fase 3)"
-                    color: Theme.textMuted
-                }
-            }
+            BackupIdeasView {}
 
             SettingsView {}
         }

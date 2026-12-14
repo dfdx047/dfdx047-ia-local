@@ -56,8 +56,18 @@ set(DFDX_CORE_SOURCES
     src/agent/ToolRegistry.cpp
     src/agent/AgentRunner.h
     src/agent/AgentRunner.cpp
+    src/server/ModelScanner.h
+    src/server/ModelScanner.cpp
     src/server/ServerManager.h
     src/server/ServerManager.cpp
+    src/server/UpdateManager.h
+    src/server/UpdateManager.cpp
+    src/server/BenchParser.h
+    src/server/BenchParser.cpp
+    src/server/BenchRunner.h
+    src/server/BenchRunner.cpp
+    src/server/BackupManager.h
+    src/server/BackupManager.cpp
 )
 
 add_library(dfdx047_core STATIC ${DFDX_CORE_SOURCES})
@@ -105,6 +115,10 @@ qt_add_qml_module(dfdx047-ai
         src/qml/ComposerBar.qml
         src/qml/ProjectsMemoriesView.qml
         src/qml/ServerView.qml
+        src/qml/BenchChart.qml
+        src/qml/BenchmarksView.qml
+        src/qml/UpdatesView.qml
+        src/qml/BackupIdeasView.qml
         src/qml/SettingsView.qml
 )
 

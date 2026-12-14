@@ -2,6 +2,14 @@
 
 Todas as alterações notáveis do aplicativo **DFDX047** são registradas cronologicamente neste arquivo.
 
+## [0.4.0] — 2026-12-14 (Fase 3)
+### Adicionado
+- **Scanner de Modelos e Perfis (`ModelScanner` + `ServerView.qml`):** detecção automática de `.basalt` e `.prof`, presets salvos com troca em 1 clique, editor visual de flags (`--max-context`, `--kv`, `--ram-reserve-mib`, `--vram-reserve-mib`, `--ple-io`, `--resident-experts`, `--drafter`, `--spec`, `--vision`, esforço) e alerta visual de proximidade ao teto de 30 GiB RAM / 16 GiB VRAM.
+- **Atualizações (`UpdateManager` + `UpdatesView.qml`):** integração com `update_state.json`, `basalt_watch_updates.py --once --json`, timer opcional de 6h com badge discreto, `ia-update --restart` com log ao vivo e seção própria para recompilar/reinstalar o `DFDX047` via `./scripts/install-local.sh`.
+- **Benchmarks (`BenchParser` + `BenchRunner` + `BenchChart.qml` + `BenchmarksView.qml`):** leitura dos logs em `benchmarks/`, tabela comparativa, gráfico leve Antes × Depois em Qt Quick Canvas e executor integrado do `basalt-bench` com pausa segura (`ia-stop`) e oferta de religamento ao final.
+- **Backup, Restauração & Notas (`BackupManager` + `scripts/backup-dfdx047.sh` + `scripts/restore-dfdx047.sh` + `BackupIdeasView.qml`):** pacotes `.tar.zst` + `.sha256` contendo snapshot SQLite, memórias em Markdown, `settings.json` e `docs/`, espelho automático opcional e editor integrado de `docs/ROADMAP_IDEAS.md`.
+- Atualização completa de `docs/ARCHITECTURE.md`.
+
 ## [0.3.0] — 2026-12-14 (Fase 2)
 ### Adicionado
 - **Projetos e Memória em 2 Camadas (`MemoryManager` + `MarkdownExporter`):** suporte completo a projetos (com `working_dir`, arquivo de regras e modo de permissão) e 4 modos de isolamento (`project_only`, `global_and_project`, `global_only`, `off`) com espelho automático em Markdown.

@@ -7,7 +7,11 @@
 #include "network/LlmClient.h"
 #include "network/WebTools.h"
 #include "platform/PlatformBridge.h"
+#include "server/BackupManager.h"
+#include "server/BenchRunner.h"
+#include "server/ModelScanner.h"
 #include "server/ServerManager.h"
+#include "server/UpdateManager.h"
 #include "stt/WhisperWorker.h"
 
 #include <QGuiApplication>
@@ -21,7 +25,7 @@
 #include <cstring>
 
 #ifndef DFDX047_VERSION
-#define DFDX047_VERSION "0.2.0"
+#define DFDX047_VERSION "0.4.0"
 #endif
 
 int main(int argc, char* argv[])
@@ -73,8 +77,18 @@ int main(int argc, char* argv[])
     dfdx::WebTools webTools(&settings);
     dfdx::AgentRunner agentRunner(&memoryManager, &webTools);
     dfdx::WhisperWorker whisperWorker(&settings);
+    dfdx::ModelScanner modelScanner(&settings, &db);
     dfdx::ServerManager serverManager(&settings, &db, platform.get(), &llm);
+    dfdx::UpdateManager updateManager(&settings);
+    dfdx::BenchRunner benchRunner(&settings, &db, platform.get());
+    dfdx::BackupManager backupManager(&settings, &db, &memoryManager);
     dfdx::AppController controller(&settings, &db, platform.get(), &llm, &messageModel, &memoryManager, &agentRunner);
+
+    QObject::connect(&backupManager, &dfdx::BackupManager::dataRestored, &controller, [&]() {
+        controller.reloadAll();
+        memoryManager.refresh();
+        modelScanner.reloadProfiles();
+    });
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("settings"), &settings);
@@ -82,7 +96,11 @@ int main(int argc, char* argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("memoryManager"), &memoryManager);
     engine.rootContext()->setContextProperty(QStringLiteral("agentRunner"), &agentRunner);
     engine.rootContext()->setContextProperty(QStringLiteral("whisperWorker"), &whisperWorker);
+    engine.rootContext()->setContextProperty(QStringLiteral("modelScanner"), &modelScanner);
     engine.rootContext()->setContextProperty(QStringLiteral("serverManager"), &serverManager);
+    engine.rootContext()->setContextProperty(QStringLiteral("updateManager"), &updateManager);
+    engine.rootContext()->setContextProperty(QStringLiteral("benchRunner"), &benchRunner);
+    engine.rootContext()->setContextProperty(QStringLiteral("backupManager"), &backupManager);
     engine.rootContext()->setContextProperty(QStringLiteral("app"), &controller);
 
     const QUrl url(QStringLiteral("qrc:/qt/qml/DFDX047/src/qml/Main.qml"));
