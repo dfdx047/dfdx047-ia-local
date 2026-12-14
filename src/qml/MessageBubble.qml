@@ -153,7 +153,7 @@ Item {
                     }
 
                     ToolButton {
-                        visible: root.role === "assistant" && index === (messageModel.rowCount() - 1) && !app.isGenerating
+                        visible: root.role === "assistant" && ListView.view && index === (ListView.view.count - 1) && !app.isGenerating
                         Layout.preferredHeight: 24
                         onClicked: app.regenerateLast()
                         contentItem: Label {
@@ -321,6 +321,8 @@ Item {
                             root.editing = false
                             app.editAndResend(root.msgId, editBox.text)
                         }
+                        background: Rectangle { radius: 6; color: Theme.accent }
+                        contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
                     }
                 }
             }

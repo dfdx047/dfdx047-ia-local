@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(dfdx047-ai VERSION 1.0.0 LANGUAGES CXX)
+project(dfdx047-ai VERSION 1.0.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -107,6 +107,8 @@ qt_add_qml_module(dfdx047-ai
     VERSION 1.0
     QML_FILES
         src/qml/Theme.qml
+        src/qml/DarkComboBox.qml
+        src/qml/DarkSpinBox.qml
         src/qml/Main.qml
         src/qml/Sidebar.qml
         src/qml/ChatView.qml
@@ -149,6 +151,7 @@ macro(dfdx_add_test target_name source_file)
     target_compile_definitions(${target_name} PRIVATE
         TEST_WORK_DIR="${CMAKE_BINARY_DIR}/test-tmp"
         REPO_ROOT_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+        CMAKE_BINARY_DIR_PATH="${CMAKE_BINARY_DIR}"
     )
     add_test(NAME ${target_name} COMMAND ${target_name})
 endmacro()
@@ -159,3 +162,7 @@ dfdx_add_test(test_web_tools tests/test_web_tools.cpp)
 dfdx_add_test(test_stt_lifecycle tests/test_stt_lifecycle.cpp)
 dfdx_add_test(test_bench_parser tests/test_bench_parser.cpp)
 dfdx_add_test(test_backup_restore tests/test_backup_restore.cpp)
+dfdx_add_test(test_ui_e2e tests/test_ui_e2e.cpp)
+
+add_executable(dfdx047_live_eval EXCLUDE_FROM_ALL tests/live_eval_tool.cpp)
+target_link_libraries(dfdx047_live_eval PRIVATE dfdx047_core)

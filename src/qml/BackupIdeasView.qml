@@ -49,7 +49,11 @@ RowLayout {
                     color: Theme.textPrimary
                     background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
                 }
-                Button { text: "Escolher..."; onClicked: mirrorDialog.open() }
+                Button {
+                    text: "Escolher..."; onClicked: mirrorDialog.open()
+                    background: Rectangle { radius: 6; color: Theme.bgElevated; border.color: Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                }
             }
 
             Label {

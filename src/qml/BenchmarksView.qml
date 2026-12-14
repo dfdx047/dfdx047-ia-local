@@ -69,14 +69,14 @@ ColumnLayout {
             RowLayout {
                 Layout.fillWidth: true; spacing: 10
                 Label { text: "Antes:"; color: Theme.info; font.bold: true; font.pixelSize: 12 }
-                ComboBox {
+                DarkComboBox {
                     Layout.fillWidth: true; textRole: "label"
                     model: benchRunner.runs
                     currentIndex: root.beforeIdx
                     onActivated: function(idx) { root.beforeIdx = idx }
                 }
                 Label { text: "Depois:"; color: Theme.accent; font.bold: true; font.pixelSize: 12 }
-                ComboBox {
+                DarkComboBox {
                     Layout.fillWidth: true; textRole: "label"
                     model: benchRunner.runs
                     currentIndex: root.afterIdx
@@ -164,9 +164,15 @@ ColumnLayout {
             TextField { id: benchPpInput; Layout.fillWidth: true; text: "16384"; placeholderText: "Prefill depth (ex.: 16384)"; color: Theme.textPrimary; background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle } }
             RowLayout {
                 Layout.fillWidth: true; Item { Layout.fillWidth: true }
-                Button { text: "Cancelar"; onClicked: confirmBenchPopup.close() }
+                Button {
+                    text: "Cancelar"; onClicked: confirmBenchPopup.close()
+                    background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                }
                 Button {
                     text: "Iniciar Benchmark"
+                    background: Rectangle { radius: 6; color: Theme.accent }
+                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 12; rightPadding: 12; verticalAlignment: Text.AlignVCenter }
                     onClicked: {
                         confirmBenchPopup.close();
                         benchRunner.startBenchmark(benchLblInput.text, benchPpInput.text);

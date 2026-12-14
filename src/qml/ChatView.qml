@@ -40,29 +40,15 @@ Item {
                 }
 
                 // Memory scope selector (per-chat override)
-                ComboBox {
+                DarkComboBox {
                     id: memModeCombo
                     Layout.preferredHeight: 26
-                    Layout.preferredWidth: 168
+                    Layout.preferredWidth: 176
                     readonly property var modeKeys: ["project_only", "global_and_project", "global_only", "off"]
                     model: ["Memória: Projeto", "Memória: Global+Proj", "Memória: Global", "Memória: Desligada"]
                     currentIndex: Math.max(0, modeKeys.indexOf(app.currentMemoryMode))
                     onActivated: function(idx) {
                         app.currentMemoryMode = modeKeys[idx];
-                    }
-                    background: Rectangle {
-                        radius: 12
-                        color: Theme.bgSurface
-                        border.color: Theme.borderSubtle
-                    }
-                    contentItem: Label {
-                        text: memModeCombo.displayText
-                        color: Theme.textSecondary
-                        font.pixelSize: 11
-                        verticalAlignment: Text.AlignVCenter
-                        leftPadding: 10
-                        rightPadding: 18
-                        elide: Text.ElideRight
                     }
                 }
 

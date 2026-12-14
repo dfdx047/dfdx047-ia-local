@@ -303,19 +303,14 @@ Rectangle {
             }
 
             // Reasoning Effort Selector
-            ComboBox {
+            DarkComboBox {
                 id: effortBox
                 Layout.preferredHeight: 28
-                Layout.preferredWidth: 112
+                Layout.preferredWidth: 118
+                prefixText: "Pensar: "
                 model: ["off", "low", "high", "xhigh"]
                 currentIndex: Math.max(0, model.indexOf(app.currentEffort))
-                onActivated: app.currentEffort = currentText
-                background: Rectangle { radius: Theme.radiusSm; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-                contentItem: Label {
-                    text: "Pensar: " + effortBox.displayText
-                    color: Theme.textSecondary; font.pixelSize: 12
-                    verticalAlignment: Text.AlignVCenter; leftPadding: 8; rightPadding: 18
-                }
+                onActivated: function(idx) { app.currentEffort = model[idx] }
             }
 
             // Web Search Toggle
@@ -400,12 +395,12 @@ Rectangle {
                         RowLayout {
                             Layout.fillWidth: true
                             Label { text: "Top-K:"; color: Theme.textSecondary; font.pixelSize: 11; Layout.preferredWidth: 64 }
-                            SpinBox { from: 0; to: 200; value: settings.topK; onValueModified: settings.topK = value }
+                            DarkSpinBox { from: 0; to: 200; editable: true; value: settings.topK; onValueModified: settings.topK = value }
                         }
                         RowLayout {
                             Layout.fillWidth: true
                             Label { text: "Max Tok:"; color: Theme.textSecondary; font.pixelSize: 11; Layout.preferredWidth: 64 }
-                            SpinBox { from: 256; to: 65536; stepSize: 512; value: settings.maxTokens; onValueModified: settings.maxTokens = value }
+                            DarkSpinBox { from: 256; to: 65536; stepSize: 512; editable: true; value: settings.maxTokens; onValueModified: settings.maxTokens = value }
                         }
                     }
                 }

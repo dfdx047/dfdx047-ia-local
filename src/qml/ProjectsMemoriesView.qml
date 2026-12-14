@@ -359,24 +359,32 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 TextField { id: projWorkDir; Layout.fillWidth: true; placeholderText: "Pasta raiz no PC (working_dir)"; color: Theme.textPrimary; background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle } }
-                Button { text: "Pasta..."; onClicked: workDirDialog.open() }
+                Button {
+                    text: "Pasta..."; onClicked: workDirDialog.open()
+                    background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 8; rightPadding: 8; verticalAlignment: Text.AlignVCenter }
+                }
             }
 
             RowLayout {
                 Layout.fillWidth: true
                 TextField { id: projRulesFile; Layout.fillWidth: true; placeholderText: "Arquivo de regras .md (opcional)"; color: Theme.textPrimary; background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle } }
-                Button { text: "Arquivo..."; onClicked: rulesFileDialog.open() }
+                Button {
+                    text: "Arquivo..."; onClicked: rulesFileDialog.open()
+                    background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 8; rightPadding: 8; verticalAlignment: Text.AlignVCenter }
+                }
             }
 
             Label { text: "Isolamento de Memória:"; color: Theme.textSecondary; font.pixelSize: 12 }
-            ComboBox {
+            DarkComboBox {
                 id: projMemMode
                 Layout.fillWidth: true
                 model: ["project_only (Isolado do Projeto)", "global_and_project (Global + Projeto)", "global_only (Somente Global)", "off (Sem Memória)"]
             }
 
             Label { text: "Permissões do Agente Local:"; color: Theme.textSecondary; font.pixelSize: 12 }
-            ComboBox {
+            DarkComboBox {
                 id: projPermMode
                 Layout.fillWidth: true
                 model: ["ask_all (Perguntar tudo)", "read_free (Leitura livre / Confirmar escrita e shell)", "autonomous (Autônomo no working_dir)"]
@@ -385,9 +393,15 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                Button { text: "Cancelar"; onClicked: projEditorPopup.close() }
+                Button {
+                    text: "Cancelar"; onClicked: projEditorPopup.close()
+                    background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                }
                 Button {
                     text: "Salvar"
+                    background: Rectangle { radius: 6; color: Theme.accent }
+                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 12; rightPadding: 12; verticalAlignment: Text.AlignVCenter }
                     onClicked: {
                         var memKeys = ["project_only", "global_and_project", "global_only", "off"];
                         var permKeys = ["ask_all", "read_free", "autonomous"];
@@ -420,7 +434,7 @@ Item {
 
             Label { text: memIdField.text === "0" ? "Nova Memória" : "Editar Memória"; color: Theme.textPrimary; font.bold: true; font.pixelSize: 15 }
 
-            ComboBox {
+            DarkComboBox {
                 id: memScopeBox
                 visible: memIdField.text === "0"
                 Layout.fillWidth: true
@@ -434,9 +448,15 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                Button { text: "Cancelar"; onClicked: memEditorPopup.close() }
+                Button {
+                    text: "Cancelar"; onClicked: memEditorPopup.close()
+                    background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                }
                 Button {
                     text: "Salvar"
+                    background: Rectangle { radius: 6; color: Theme.accent }
+                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 12; rightPadding: 12; verticalAlignment: Text.AlignVCenter }
                     onClicked: {
                         var mid = Number(memIdField.text);
                         if (mid === 0) {

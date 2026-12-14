@@ -626,12 +626,24 @@ QJsonArray AppController::buildApiMessages() const
     arr.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("system")},
                            {QStringLiteral("content"), sysPrompt}});
 
+    // Enforce effective context window budget (m_currentContextLimit) keeping system + newest turns
+    const int reserveOut = qMin(m_settings->maxTokens(), m_currentContextLimit / 3);
+    const int inputBudgetTokens = qMax(1024, m_currentContextLimit - reserveOut);
+    int usedTokens = static_cast<int>(sysPrompt.size() / 4) + 32;
+
     const bool localSrv = m_settings->isLocalHostConnection();
     const int count = m_messageModel->rowCount();
-    for (int i = 0; i < count; ++i) {
+    QVector<QJsonObject> historyReversed;
+    for (int i = count - 1; i >= 0; --i) {
         if (i == m_streamingRow) continue;
         const auto m = m_messageModel->recordAt(i);
         if (m.role != QStringLiteral("user") && m.role != QStringLiteral("assistant")) continue;
+
+        const int estMsgTokens = static_cast<int>(m.content.size() / 4) + 16;
+        if (!historyReversed.isEmpty() && (usedTokens + estMsgTokens > inputBudgetTokens)) {
+            break;
+        }
+        usedTokens += estMsgTokens;
 
         QJsonObject msgObj;
         msgObj.insert(QStringLiteral("role"), m.role);
@@ -641,7 +653,11 @@ QJsonArray AppController::buildApiMessages() const
         } else {
             msgObj.insert(QStringLiteral("content"), m.content);
         }
-        arr.append(msgObj);
+        historyReversed.append(msgObj);
+    }
+
+    for (int i = historyReversed.size() - 1; i >= 0; --i) {
+        arr.append(historyReversed.at(i));
     }
     return arr;
 }

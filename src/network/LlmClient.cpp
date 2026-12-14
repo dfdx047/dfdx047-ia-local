@@ -172,7 +172,7 @@ void LlmClient::sendChatCompletion(const QJsonArray& messages, const ChatRequest
         if (!reply) return;
 
         const qint64 elapsed = m_timer.elapsed();
-        const QByteArray tail = reply->readAll();
+        const QByteArray tail = (!m_aborted && reply->isOpen()) ? reply->readAll() : QByteArray();
         if (!tail.isEmpty()) {
             const auto events = m_sse.feed(tail);
             for (const auto& ev : events) {

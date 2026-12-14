@@ -379,7 +379,7 @@ ScrollView {
                 TextField { id: edHost; Layout.fillWidth: true; color: Theme.textPrimary; background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle } }
 
                 Label { text: "Porta:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                SpinBox { id: edPort; from: 1; to: 65535; editable: true }
+                DarkSpinBox { id: edPort; from: 1; to: 65535; editable: true }
 
                 Label { text: "Modelo .basalt:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
                 TextField { id: edModelPath; Layout.fillWidth: true; visible: !edRemote.checked; color: Theme.textPrimary; background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle } }
@@ -388,32 +388,32 @@ ScrollView {
                 TextField { id: edProfPath; Layout.fillWidth: true; visible: !edRemote.checked; color: Theme.textPrimary; background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle } }
 
                 Label { text: "Contexto:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
-                ComboBox { id: edCtx; visible: !edRemote.checked; model: ["32k (32768)", "64k (65536)", "128k (131072)", "256k (262144)"] }
+                DarkComboBox { id: edCtx; Layout.fillWidth: true; visible: !edRemote.checked; model: ["32k (32768)", "64k (65536)", "128k (131072)", "256k (262144)"] }
 
                 Label { text: "KV Cache:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
-                ComboBox { id: edKv; visible: !edRemote.checked; model: ["int8", "k8v4", "k8v5", "fp16"] }
+                DarkComboBox { id: edKv; Layout.fillWidth: true; visible: !edRemote.checked; model: ["int8", "k8v4", "k8v5", "fp16"] }
 
                 Label { text: "--ram-reserve-mib:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
-                ComboBox { id: edRamRes; visible: !edRemote.checked; model: ["3072", "4096", "5120", "6144"] }
+                DarkComboBox { id: edRamRes; Layout.fillWidth: true; visible: !edRemote.checked; model: ["3072", "4096", "5120", "6144"] }
 
                 Label { text: "--vram-reserve-mib:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
-                SpinBox { id: edVramRes; visible: !edRemote.checked; from: 0; to: 4096; stepSize: 256 }
+                DarkSpinBox { id: edVramRes; visible: !edRemote.checked; from: 0; to: 4096; stepSize: 256; editable: true }
 
                 Label { text: "--ple-io:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
-                ComboBox { id: edPle; visible: !edRemote.checked; model: ["direct", "ram"] }
+                DarkComboBox { id: edPle; Layout.fillWidth: true; visible: !edRemote.checked; model: ["direct", "ram"] }
 
                 Label { text: "Drafter / Spec:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
                 RowLayout {
                     visible: !edRemote.checked
-                    ComboBox { id: edDrafter; model: ["dflash2", "mtp", "auto", "none"] }
-                    SpinBox { id: edSpec; from: 1; to: 16 }
+                    DarkComboBox { id: edDrafter; model: ["dflash2", "mtp", "auto", "none"] }
+                    DarkSpinBox { id: edSpec; from: 1; to: 16; editable: true }
                 }
 
                 Label { text: "Visão / Esforço:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
                 RowLayout {
                     visible: !edRemote.checked
-                    ComboBox { id: edVision; model: ["dynamic", "off"] }
-                    ComboBox { id: edEffort; model: ["off", "low", "high", "xhigh"] }
+                    DarkComboBox { id: edVision; model: ["dynamic", "off"] }
+                    DarkComboBox { id: edEffort; model: ["off", "low", "high", "xhigh"] }
                 }
             }
 
@@ -422,9 +422,16 @@ ScrollView {
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                Button { text: "Cancelar"; onClicked: profEditor.close() }
+                Button {
+                    text: "Cancelar"
+                    onClicked: profEditor.close()
+                    background: Rectangle { radius: 6; color: Theme.bgSurface; border.color: Theme.borderSubtle }
+                    contentItem: Label { text: parent.text; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 10; rightPadding: 10; verticalAlignment: Text.AlignVCenter }
+                }
                 Button {
                     text: "Salvar Perfil"
+                    background: Rectangle { radius: 6; color: Theme.accent }
+                    contentItem: Label { text: parent.text; color: Theme.textPrimary; font.bold: true; font.pixelSize: 12; leftPadding: 12; rightPadding: 12; verticalAlignment: Text.AlignVCenter }
                     onClicked: {
                         var ctxVals = [32768, 65536, 131072, 262144];
                         var ramVals = [3072, 4096, 5120, 6144];

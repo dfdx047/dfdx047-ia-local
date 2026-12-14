@@ -56,7 +56,7 @@ ScrollView {
                     }
 
                     Label { text: "Porta:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    SpinBox {
+                    DarkSpinBox {
                         from: 1; to: 65535; editable: true
                         value: settings.serverPort
                         onValueModified: settings.serverPort = value
@@ -143,7 +143,7 @@ ScrollView {
                     Layout.fillWidth: true; columns: 2; columnSpacing: 12; rowSpacing: 8
 
                     Label { text: "Microfone:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    ComboBox {
+                    DarkComboBox {
                         Layout.fillWidth: true
                         textRole: "description"
                         model: whisperWorker.inputDevices
@@ -153,19 +153,19 @@ ScrollView {
                     }
 
                     Label { text: "Modelo CPU:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    ComboBox {
+                    DarkComboBox {
                         Layout.fillWidth: true
                         model: ["small-q5_1", "base-q5_1", "medium-q5_0"]
                         currentIndex: Math.max(0, model.indexOf(settings.sttModel))
-                        onActivated: settings.sttModel = currentText
+                        onActivated: function(idx) { settings.sttModel = model[idx] }
                     }
 
                     Label { text: "Idioma:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    ComboBox {
+                    DarkComboBox {
                         Layout.fillWidth: true
                         model: ["pt", "auto", "en"]
                         currentIndex: Math.max(0, model.indexOf(settings.sttLanguage))
-                        onActivated: settings.sttLanguage = currentText
+                        onActivated: function(idx) { settings.sttLanguage = model[idx] }
                     }
 
                     Label { text: "Atalho de Voz:"; color: Theme.textSecondary; font.pixelSize: 12 }
@@ -214,11 +214,11 @@ ScrollView {
                     Layout.fillWidth: true; columns: 2; columnSpacing: 12; rowSpacing: 8
 
                     Label { text: "Provedor:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                    ComboBox {
+                    DarkComboBox {
                         Layout.fillWidth: true
                         model: ["ddg", "searxng", "brave", "tavily"]
                         currentIndex: Math.max(0, model.indexOf(settings.webProvider))
-                        onActivated: settings.webProvider = currentText
+                        onActivated: function(idx) { settings.webProvider = model[idx] }
                     }
 
                     Label { text: "SearXNG URL:"; color: Theme.textSecondary; font.pixelSize: 12 }

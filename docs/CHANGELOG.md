@@ -2,6 +2,14 @@
 
 Todas as alterações notáveis do aplicativo **DFDX047** são registradas cronologicamente neste arquivo.
 
+## [1.0.1] — 2026-12-14 (Auditoria, Benchmarks & Avaliação Complexa)
+### Corrigido e Validado
+- **Controles QML no estilo `Basic` (`DarkComboBox.qml`, `DarkSpinBox.qml`):** contraste escuro legível em todos os seletores, SpinBoxes e popups; corrigido `visible` reativo do botão **Regenerar** em `MessageBubble.qml`.
+- **Enforcing de Janela de Contexto (`AppController::buildApiMessages`):** descarte automático de turnos mais antigos quando ultrapassar `m_currentContextLimit`, mantendo `system` + histórico recente dentro do orçamento.
+- **`LlmClient`:** evitada leitura em reply já abortada (`!m_aborted && reply->isOpen()`).
+- **Novo teste automatizado `test_ui_e2e`:** valida todas as 7 abas no binário real (`--ui-smoke-test`, 0 warnings QML) + controllers/settings/permissões (`7/7` no `ctest`).
+- **Benchmarks e Avaliação Complexa:** registrados em `docs/VALIDATION_REPORT.md` (benchmarks `basalt-bench` para `perfil1_256k_int8` e `perfil2_64k_k8v4`, validação ao vivo de todas as ferramentas/agentes/multimodal/web e matriz de 6 configurações de raciocínio e amostragem).
+
 ## [1.0.0] — 2026-12-14 (Fase 4)
 ### Adicionado
 - **Empacotamento Nativo Arch Linux:** `packaging/arch/PKGBUILD`, `packaging/arch/dfdx047-ai.desktop` e `scripts/install-local.sh` com backup automático do `.pkg.tar.zst` anterior em `backups/pkg_prev/`, gerando `dfdx047-ai-1.0.0-1-x86_64.pkg.tar.zst`.

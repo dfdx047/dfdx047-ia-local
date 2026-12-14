@@ -21,20 +21,25 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+#include <QTimer>
 #include <cstdio>
 #include <cstring>
 
 #ifndef DFDX047_VERSION
-#define DFDX047_VERSION "1.0.0"
+#define DFDX047_VERSION "1.0.1"
 #endif
 
 int main(int argc, char* argv[])
 {
     bool cliSoftwareRender = false;
+    bool cliUiSmokeTest = false;
     QString cliDataDir;
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--software-render") == 0) {
+            cliSoftwareRender = true;
+        } else if (std::strcmp(argv[i], "--ui-smoke-test") == 0) {
+            cliUiSmokeTest = true;
             cliSoftwareRender = true;
         } else if (std::strcmp(argv[i], "--version") == 0) {
             std::printf("dfdx047-ai %s\n", DFDX047_VERSION);
@@ -114,6 +119,25 @@ int main(int argc, char* argv[])
                      &app, []() { QCoreApplication::exit(-1); },
                      Qt::QueuedConnection);
     engine.load(url);
+
+    if (cliUiSmokeTest) {
+        if (engine.rootObjects().isEmpty()) {
+            return 2;
+        }
+        QObject* rootObj = engine.rootObjects().first();
+        int step = 0;
+        auto* timer = new QTimer(&app);
+        QObject::connect(timer, &QTimer::timeout, &app, [rootObj, &step, timer]() {
+            if (step <= 6) {
+                rootObj->setProperty("currentTab", step);
+                ++step;
+            } else {
+                timer->stop();
+                QCoreApplication::quit();
+            }
+        });
+        timer->start(80);
+    }
 
     return app.exec();
 }

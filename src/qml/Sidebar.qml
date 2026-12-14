@@ -174,7 +174,7 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 6
 
-            ComboBox {
+            DarkComboBox {
                 id: projectFilter
                 Layout.fillWidth: true
                 Layout.preferredHeight: 30
@@ -197,20 +197,6 @@ Rectangle {
                 onActivated: function(index) {
                     var item = model[index];
                     if (item) app.selectProject(item.id);
-                }
-                background: Rectangle {
-                    radius: Theme.radiusSm
-                    color: Theme.bgSurface
-                    border.color: Theme.borderSubtle
-                }
-                contentItem: Label {
-                    text: projectFilter.displayText
-                    color: Theme.textPrimary
-                    font.pixelSize: 12
-                    verticalAlignment: Text.AlignVCenter
-                    leftPadding: 8
-                    rightPadding: 20
-                    elide: Text.ElideRight
                 }
             }
         }
