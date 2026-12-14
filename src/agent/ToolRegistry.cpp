@@ -162,11 +162,25 @@ QString ToolRegistry::resolvePath(const QString& path, const QString& workingDir
 bool ToolRegistry::requiresApproval(const QString& toolName,
                                     const QJsonObject& args,
                                     PermissionMode permMode,
-                                    const QString& workingDir)
+                                    const QString& workingDir,
+                                    const QString& executionMode)
 {
     if (toolName == QStringLiteral("web_search") || toolName == QStringLiteral("fetch_webpage")
         || toolName == QStringLiteral("save_memory")) {
         return false;
+    }
+
+    // Chat-level executionMode overrides permission behavior cleanly:
+    // - "agent": autonomous execution without constant approval prompts (only destructive shell commands confirm)
+    // - "plan": read-only investigation is free; writes/edits/shell always ask inline confirmation
+    if (executionMode == QStringLiteral("agent")) {
+        if (toolName == QStringLiteral("run_shell")) {
+            return isDestructiveShellCommand(args.value(QStringLiteral("command")).toString());
+        }
+        return false;
+    }
+    if (executionMode == QStringLiteral("plan")) {
+        return !isReadOnlyTool(toolName);
     }
 
     if (permMode == PermissionMode::AskAll) {

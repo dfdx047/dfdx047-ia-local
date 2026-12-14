@@ -118,7 +118,9 @@ ColumnLayout {
 
             ListView {
                 Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 4
+                maximumFlickVelocity: 5000; flickDeceleration: 2500
                 model: benchRunner.runs
+                FastScroll { flickable: parent; stepPx: 145 }
                 delegate: Rectangle {
                     width: ListView.view.width; height: 30; radius: 4
                     color: (index === root.beforeIdx || index === root.afterIdx) ? Theme.bgElevated : "transparent"
@@ -142,7 +144,9 @@ ColumnLayout {
                 visible: benchRunner.running || benchRunner.liveOutput.length > 0
                 Layout.fillWidth: true; Layout.preferredHeight: 120; radius: 6; color: Theme.bgCode; border.color: Theme.borderSubtle
                 ScrollView {
+                    id: benchOutScroll
                     anchors.fill: parent; anchors.margins: 6; clip: true
+                    FastScroll { flickable: benchOutScroll.contentItem; stepPx: 145 }
                     TextEdit { width: parent.width; text: benchRunner.liveOutput; color: "#CBD5E1"; font.family: Theme.fontMono; font.pixelSize: 11; readOnly: true; wrapMode: TextEdit.WrapAnywhere }
                 }
             }

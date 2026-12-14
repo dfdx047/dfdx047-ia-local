@@ -80,7 +80,10 @@ Item {
                     Layout.fillHeight: true
                     clip: true
                     spacing: 6
+                    maximumFlickVelocity: 5000
+                    flickDeceleration: 2500
                     model: app.projects
+                    FastScroll { flickable: parent; stepPx: 140 }
 
                     delegate: Rectangle {
                         width: ListView.view.width
@@ -133,9 +136,10 @@ Item {
                                 }
                                 Button {
                                     Layout.preferredHeight: 22
+                                    Layout.preferredWidth: 24
                                     onClicked: app.deleteProject(modelData.id)
                                     background: Rectangle { radius: 4; color: Theme.bgHover }
-                                    contentItem: Label { text: "✕"; color: Theme.danger; font.pixelSize: 10; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
+                                    contentItem: Item { OutlineIcon { anchors.centerIn: parent; name: "close"; size: 11 } }
                                 }
                             }
 
@@ -254,7 +258,10 @@ Item {
                     Layout.fillHeight: true
                     clip: true
                     spacing: 8
+                    maximumFlickVelocity: 5000
+                    flickDeceleration: 2500
                     model: memoryManager.memories
+                    FastScroll { flickable: parent; stepPx: 145 }
 
                     delegate: Rectangle {
                         width: ListView.view.width
@@ -301,7 +308,11 @@ Item {
                                     Layout.preferredHeight: 22
                                     onClicked: memoryManager.togglePin(modelData.id)
                                     background: Rectangle { radius: 4; color: Theme.bgElevated }
-                                    contentItem: Label { text: modelData.pinned ? "★ Fixada" : "☆ Fixar"; color: modelData.pinned ? Theme.warning : Theme.textMuted; font.pixelSize: 10; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
+                                    contentItem: RowLayout {
+                                        spacing: 4
+                                        OutlineIcon { name: "pin"; size: 11; opacity: modelData.pinned ? 1.0 : 0.45 }
+                                        Label { text: modelData.pinned ? "Fixada" : "Fixar"; color: modelData.pinned ? Theme.warning : Theme.textMuted; font.pixelSize: 10; rightPadding: 4 }
+                                    }
                                 }
                                 Button {
                                     Layout.preferredHeight: 22
@@ -317,9 +328,10 @@ Item {
                                 }
                                 Button {
                                     Layout.preferredHeight: 22
+                                    Layout.preferredWidth: 24
                                     onClicked: memoryManager.removeMemory(modelData.id)
                                     background: Rectangle { radius: 4; color: Theme.bgElevated }
-                                    contentItem: Label { text: "✕"; color: Theme.danger; font.pixelSize: 10; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
+                                    contentItem: Item { OutlineIcon { anchors.centerIn: parent; name: "close"; size: 11 } }
                                 }
                             }
 

@@ -29,6 +29,7 @@ class AppController : public QObject {
     Q_PROPERTY(QString currentEffort READ currentEffort WRITE setCurrentEffort NOTIFY chatSettingsChanged)
     Q_PROPERTY(bool currentWebSearch READ currentWebSearch WRITE setCurrentWebSearch NOTIFY chatSettingsChanged)
     Q_PROPERTY(bool currentAgentMode READ currentAgentMode WRITE setCurrentAgentMode NOTIFY chatSettingsChanged)
+    Q_PROPERTY(QString currentExecutionMode READ currentExecutionMode WRITE setCurrentExecutionMode NOTIFY chatSettingsChanged)
     Q_PROPERTY(int currentContextLimit READ currentContextLimit WRITE setCurrentContextLimit NOTIFY chatSettingsChanged)
     Q_PROPERTY(QString currentMemoryMode READ currentMemoryMode WRITE setCurrentMemoryMode NOTIFY chatSettingsChanged)
     Q_PROPERTY(int estimatedContextTokens READ estimatedContextTokens NOTIFY contextUsageChanged)
@@ -66,6 +67,9 @@ public:
 
     bool currentAgentMode() const { return m_currentAgentMode; }
     void setCurrentAgentMode(bool enabled);
+
+    QString currentExecutionMode() const { return m_currentExecutionMode; }
+    void setCurrentExecutionMode(const QString& mode);
 
     int currentContextLimit() const { return m_currentContextLimit; }
     void setCurrentContextLimit(int limit);
@@ -154,6 +158,7 @@ private:
     QString m_currentEffort = QStringLiteral("high");
     bool m_currentWebSearch = false;
     bool m_currentAgentMode = false;
+    QString m_currentExecutionMode = QStringLiteral("chat");
     int m_currentContextLimit = 262144;
     QString m_currentMemoryMode = QStringLiteral("global_only");
     int m_estimatedContextTokens = 0;

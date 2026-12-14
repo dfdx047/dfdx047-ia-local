@@ -2,6 +2,19 @@
 
 Todas as alterações notáveis do aplicativo **DFDX047** são registradas cronologicamente neste arquivo.
 
+## [1.0.2] — 2026-12-14 (Modo Plano × Agente Autônomo, Ícones Outline & FastScroll)
+### Adicionado e Refinado
+- **Modos `Chat` | `Plano` | `Agente` (com persistência global):**
+  - **Modo Plano (`plan`):** investiga com ferramentas de leitura e exige confirmação inline para edições/escritas e shell.
+  - **Modo Agente (`agent`):** executa automaticamente ferramentas de leitura, escrita, edição e shell sem exigir aprovação manual a cada etapa (mantendo confirmação apenas para comandos destrutivos como `rm -rf`, `sudo`, `mkfs`).
+  - Preferência de modo de execução e Pesquisa Web salva automaticamente como padrão global em `settings.json` (`defaultExecutionMode`, `defaultWebSearch`) para todos os chats novos, além de migração automática da coluna `execution_mode` no SQLite.
+- **Visual Limpo sem Emojis:** substituídos todos os emojis por 26 ícones vetoriais SVG outline minimalistas (`resources/icons/ui/*.svg` + `OutlineIcon.qml`).
+- **Rolagem Rápida (`FastScroll.qml`):** `WheelHandler` com passo ampliado (`~145 px`/detent + suporte a touchpad) e animação curta de 85ms + `maximumFlickVelocity: 5000` em todas as listas e páginas roláveis.
+- **Redesign do Composer & Barra Superior (`ComposerBar.qml`, `ChatView.qml`):**
+  - Botão **`+`** unificando Anexos (Arquivo/Clipboard), Modos (`Chat`/`Plano`/`Agente`), toggle **Pesquisa Web** e **Trim VRAM** organizados por categoria, com seletor rápido de modo ao lado.
+  - Botão de **Microfone** movido para o canto direito, imediatamente ao lado do botão **Enviar / Parar**.
+  - Seletor/popover de **Contexto & Amostragem** movido para a barra superior do chat, ao lado do seletor de **Memória**.
+
 ## [1.0.1] — 2026-12-14 (Auditoria, Benchmarks & Avaliação Complexa)
 ### Corrigido e Validado
 - **Controles QML no estilo `Basic` (`DarkComboBox.qml`, `DarkSpinBox.qml`):** contraste escuro legível em todos os seletores, SpinBoxes e popups; corrigido `visible` reativo do botão **Regenerar** em `MessageBubble.qml`.

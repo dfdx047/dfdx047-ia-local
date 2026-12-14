@@ -43,6 +43,8 @@ class AppSettings : public QObject {
     Q_PROPERTY(int maxTokens READ maxTokens WRITE setMaxTokens NOTIFY settingsChanged)
     Q_PROPERTY(QString defaultEffort READ defaultEffort WRITE setDefaultEffort NOTIFY settingsChanged)
     Q_PROPERTY(int defaultContextLimit READ defaultContextLimit WRITE setDefaultContextLimit NOTIFY settingsChanged)
+    Q_PROPERTY(QString defaultExecutionMode READ defaultExecutionMode WRITE setDefaultExecutionMode NOTIFY settingsChanged)
+    Q_PROPERTY(bool defaultWebSearch READ defaultWebSearch WRITE setDefaultWebSearch NOTIFY settingsChanged)
 
     // STT (whisper.cpp CPU on-demand)
     Q_PROPERTY(QString sttModel READ sttModel WRITE setSttModel NOTIFY settingsChanged)
@@ -143,6 +145,12 @@ public:
     int defaultContextLimit() const { return m_defaultContextLimit; }
     void setDefaultContextLimit(int v);
 
+    QString defaultExecutionMode() const { return m_defaultExecutionMode; }
+    void setDefaultExecutionMode(const QString& v);
+
+    bool defaultWebSearch() const { return m_defaultWebSearch; }
+    void setDefaultWebSearch(bool v);
+
     QString sttModel() const { return m_sttModel; }
     void setSttModel(const QString& v);
 
@@ -202,6 +210,8 @@ private:
     int m_maxTokens = 8192;
     QString m_defaultEffort = QStringLiteral("high");
     int m_defaultContextLimit = 262144;
+    QString m_defaultExecutionMode = QStringLiteral("chat");
+    bool m_defaultWebSearch = false;
 
     QString m_sttModel = QStringLiteral("small-q5_1");
     QString m_sttLanguage = QStringLiteral("pt");

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(dfdx047-ai VERSION 1.0.1 LANGUAGES CXX)
+project(dfdx047-ai VERSION 1.0.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -107,6 +107,8 @@ qt_add_qml_module(dfdx047-ai
     VERSION 1.0
     QML_FILES
         src/qml/Theme.qml
+        src/qml/OutlineIcon.qml
+        src/qml/FastScroll.qml
         src/qml/DarkComboBox.qml
         src/qml/DarkSpinBox.qml
         src/qml/Main.qml

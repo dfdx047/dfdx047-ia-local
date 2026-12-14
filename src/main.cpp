@@ -26,7 +26,7 @@
 #include <cstring>
 
 #ifndef DFDX047_VERSION
-#define DFDX047_VERSION "1.0.1"
+#define DFDX047_VERSION "1.0.2"
 #endif
 
 int main(int argc, char* argv[])

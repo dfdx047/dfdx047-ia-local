@@ -74,6 +74,7 @@ struct ChatRecord {
     QString reasoningEffort = QStringLiteral("high");
     bool webSearchEnabled = false;
     bool agentModeEnabled = false;
+    QString executionMode; // "chat" | "plan" | "agent" (empty = infer from agentModeEnabled)
     int contextLimit = 262144;
     QString createdAt;
     QString updatedAt;

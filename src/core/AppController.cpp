@@ -43,6 +43,9 @@ AppController::AppController(AppSettings* settings,
 {
     m_currentEffort = m_settings->defaultEffort();
     m_currentContextLimit = m_settings->defaultContextLimit();
+    m_currentExecutionMode = m_settings->defaultExecutionMode();
+    m_currentWebSearch = m_settings->defaultWebSearch();
+    m_currentAgentMode = (m_currentExecutionMode == QStringLiteral("agent") || m_currentExecutionMode == QStringLiteral("plan"));
 
     connect(m_llm, &LlmClient::reasoningDelta, this, [this](const QString& text) {
         if (m_streamingRow >= 0) {
@@ -89,6 +92,7 @@ AppController::AppController(AppSettings* settings,
             AgentRunner::Context ctx;
             ctx.projectId = m_currentProjectId;
             ctx.memoryMode = memoryModeFromString(m_currentMemoryMode);
+            ctx.executionMode = m_currentExecutionMode;
             if (m_currentProjectId.has_value()) {
                 const auto pOpt = m_db->getProject(*m_currentProjectId);
                 if (pOpt.has_value()) {
@@ -265,7 +269,12 @@ void AppController::selectChat(qint64 chatId)
     m_currentChatTitle = chatOpt->title;
     m_currentEffort = chatOpt->reasoningEffort;
     m_currentWebSearch = chatOpt->webSearchEnabled;
-    m_currentAgentMode = chatOpt->agentModeEnabled;
+    if (!chatOpt->executionMode.isEmpty()) {
+        m_currentExecutionMode = chatOpt->executionMode;
+    } else {
+        m_currentExecutionMode = chatOpt->agentModeEnabled ? QStringLiteral("agent") : QStringLiteral("chat");
+    }
+    m_currentAgentMode = (m_currentExecutionMode == QStringLiteral("agent") || m_currentExecutionMode == QStringLiteral("plan"));
     m_currentContextLimit = chatOpt->contextLimit;
 
     if (chatOpt->projectId.has_value()) {
@@ -302,6 +311,9 @@ void AppController::newChat(qint64 projectId)
         c.title = QStringLiteral("Novo Chat");
     }
     c.reasoningEffort = m_settings->defaultEffort();
+    c.webSearchEnabled = m_settings->defaultWebSearch();
+    c.executionMode = m_settings->defaultExecutionMode();
+    c.agentModeEnabled = (c.executionMode == QStringLiteral("agent") || c.executionMode == QStringLiteral("plan"));
     c.contextLimit = m_settings->defaultContextLimit();
     const int64_t newId = m_db->createChat(c);
     if (newId > 0) {
@@ -472,6 +484,7 @@ void AppController::persistActiveChatSettings()
     c.reasoningEffort = m_currentEffort;
     c.webSearchEnabled = m_currentWebSearch;
     c.agentModeEnabled = m_currentAgentMode;
+    c.executionMode = m_currentExecutionMode;
     c.contextLimit = m_currentContextLimit;
     c.memoryModeOverride = m_currentMemoryMode;
     m_db->updateChat(c);
@@ -489,14 +502,27 @@ void AppController::setCurrentWebSearch(bool enabled)
 {
     if (m_currentWebSearch == enabled) return;
     m_currentWebSearch = enabled;
+    m_settings->setDefaultWebSearch(enabled);
     persistActiveChatSettings();
     emit chatSettingsChanged();
 }
 
 void AppController::setCurrentAgentMode(bool enabled)
 {
-    if (m_currentAgentMode == enabled) return;
-    m_currentAgentMode = enabled;
+    setCurrentExecutionMode(enabled ? QStringLiteral("agent") : QStringLiteral("chat"));
+}
+
+void AppController::setCurrentExecutionMode(const QString& mode)
+{
+    QString norm = mode.trimmed().toLower();
+    if (norm != QStringLiteral("plan") && norm != QStringLiteral("agent")) {
+        norm = QStringLiteral("chat");
+    }
+    const bool agentOn = (norm == QStringLiteral("agent") || norm == QStringLiteral("plan"));
+    if (m_currentExecutionMode == norm && m_currentAgentMode == agentOn) return;
+    m_currentExecutionMode = norm;
+    m_currentAgentMode = agentOn;
+    m_settings->setDefaultExecutionMode(norm);
     persistActiveChatSettings();
     emit chatSettingsChanged();
 }
@@ -599,9 +625,12 @@ QJsonArray AppController::buildApiMessages() const
         "Você é o assistente DFDX047 rodando localmente (CachyOS Linux / Basalt-Ada Qwen4-35B-A3B). "
         "Seja direto, preciso e honesto; responda no idioma do usuário (português por padrão).");
 
-    if (m_currentAgentMode) {
+    if (m_currentExecutionMode == QStringLiteral("plan")) {
         sysPrompt += QStringLiteral(
-            " Use as ferramentas disponíveis apenas quando necessário e nunca invente saídas de arquivos ou comandos.");
+            " [MODO PLANO]: Primeiro investigue com ferramentas de leitura (read_file/list_dir/search_text), apresente um plano claro e objetivo ao usuário e peça confirmação antes de editar arquivos ou executar comandos no shell.");
+    } else if (m_currentExecutionMode == QStringLiteral("agent")) {
+        sysPrompt += QStringLiteral(
+            " [MODO AGENTE AUTÔNOMO]: Use as ferramentas disponíveis para investigar, editar arquivos e executar comandos diretamente até concluir a tarefa, sem inventar saídas.");
     }
 
     if (m_currentProjectId.has_value()) {

@@ -113,11 +113,35 @@ private slots:
         const QVariantMap attMeta = ctrl.prepareAttachmentFromPath(QStringLiteral("file://") + imgPath);
         QCOMPARE(attMeta.value(QStringLiteral("kind")).toString(), QStringLiteral("image"));
 
-        // ToolRegistry permission matrix
+        // ToolRegistry permission matrix (legacy PermissionMode + new executionMode: plan vs agent)
         QVERIFY(!ToolRegistry::requiresApproval(QStringLiteral("read_file"), {}, PermissionMode::ReadFreeAskWriteShell, work));
         QVERIFY(ToolRegistry::requiresApproval(QStringLiteral("write_file"), {{QStringLiteral("path"), work + QStringLiteral("/a.txt")}}, PermissionMode::ReadFreeAskWriteShell, work));
         QVERIFY(!ToolRegistry::requiresApproval(QStringLiteral("write_file"), {{QStringLiteral("path"), work + QStringLiteral("/a.txt")}}, PermissionMode::AutonomousInProject, work));
         QVERIFY(ToolRegistry::requiresApproval(QStringLiteral("run_shell"), {{QStringLiteral("command"), QStringLiteral("rm -rf /tmp/x")}}, PermissionMode::AutonomousInProject, work));
+
+        // Plan mode: reads free, writes/shell always ask
+        QVERIFY(!ToolRegistry::requiresApproval(QStringLiteral("read_file"), {}, PermissionMode::AutonomousInProject, work, QStringLiteral("plan")));
+        QVERIFY(ToolRegistry::requiresApproval(QStringLiteral("write_file"), {{QStringLiteral("path"), work + QStringLiteral("/a.txt")}}, PermissionMode::AutonomousInProject, work, QStringLiteral("plan")));
+        QVERIFY(ToolRegistry::requiresApproval(QStringLiteral("run_shell"), {{QStringLiteral("command"), QStringLiteral("ls")}}, PermissionMode::AutonomousInProject, work, QStringLiteral("plan")));
+
+        // Agent mode: writes/shell run automatically without asking, except destructive commands
+        QVERIFY(!ToolRegistry::requiresApproval(QStringLiteral("write_file"), {{QStringLiteral("path"), work + QStringLiteral("/a.txt")}}, PermissionMode::AskAll, QString(), QStringLiteral("agent")));
+        QVERIFY(!ToolRegistry::requiresApproval(QStringLiteral("run_shell"), {{QStringLiteral("command"), QStringLiteral("ls -la")}}, PermissionMode::AskAll, QString(), QStringLiteral("agent")));
+        QVERIFY(ToolRegistry::requiresApproval(QStringLiteral("run_shell"), {{QStringLiteral("command"), QStringLiteral("sudo rm -rf /")}}, PermissionMode::AutonomousInProject, work, QStringLiteral("agent")));
+
+        // Execution mode & web search global persistence across new chats
+        ctrl.setCurrentExecutionMode(QStringLiteral("plan"));
+        ctrl.setCurrentWebSearch(true);
+        ctrl.newChat(0);
+        QCOMPARE(ctrl.currentExecutionMode(), QStringLiteral("plan"));
+        QVERIFY(ctrl.currentWebSearch());
+        QVERIFY(ctrl.currentAgentMode());
+
+        ctrl.setCurrentExecutionMode(QStringLiteral("agent"));
+        ctrl.newChat(0);
+        QCOMPARE(ctrl.currentExecutionMode(), QStringLiteral("agent"));
+        QVERIFY(ctrl.currentWebSearch());
+        QVERIFY(ctrl.currentAgentMode());
 
         // BenchRunner & UpdateManager
         bench.reloadRuns();

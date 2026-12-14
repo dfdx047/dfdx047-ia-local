@@ -6,6 +6,7 @@ import QtQuick.Layouts
 ScrollView {
     id: root
     clip: true
+    FastScroll { flickable: root.contentItem; stepPx: 155 }
 
     ColumnLayout {
         width: Math.max(700, root.width - 40)
@@ -208,24 +209,30 @@ ScrollView {
                     Repeater {
                         model: modelScanner.basaltModels
                         delegate: Rectangle {
-                            height: 24; width: modLbl.implicitWidth + 14; radius: 12
+                            height: 24; width: modRow.implicitWidth + 14; radius: 12
                             color: Theme.bgElevated; border.color: Theme.borderSubtle
-                            Label {
-                                id: modLbl; anchors.centerIn: parent
-                                text: "📦 " + modelData.name + " (" + modelData.sizeGiB.toFixed(1) + " GiB)"
-                                color: Theme.textSecondary; font.pixelSize: 10; font.family: Theme.fontMono
+                            RowLayout {
+                                id: modRow; anchors.centerIn: parent; spacing: 5
+                                OutlineIcon { name: "box"; size: 12; opacity: 0.75 }
+                                Label {
+                                    text: modelData.name + " (" + modelData.sizeGiB.toFixed(1) + " GiB)"
+                                    color: Theme.textSecondary; font.pixelSize: 10; font.family: Theme.fontMono
+                                }
                             }
                         }
                     }
                     Repeater {
                         model: modelScanner.expertProfiles
                         delegate: Rectangle {
-                            height: 24; width: profLbl.implicitWidth + 14; radius: 12
+                            height: 24; width: profRow.implicitWidth + 14; radius: 12
                             color: Theme.bgElevated; border.color: Theme.borderSubtle
-                            Label {
-                                id: profLbl; anchors.centerIn: parent
-                                text: "🧭 " + modelData.name
-                                color: Theme.textMuted; font.pixelSize: 10; font.family: Theme.fontMono
+                            RowLayout {
+                                id: profRow; anchors.centerIn: parent; spacing: 5
+                                OutlineIcon { name: "compass"; size: 12; opacity: 0.7 }
+                                Label {
+                                    text: modelData.name
+                                    color: Theme.textMuted; font.pixelSize: 10; font.family: Theme.fontMono
+                                }
                             }
                         }
                     }
@@ -269,9 +276,10 @@ ScrollView {
                                 Button {
                                     visible: !modelData.isActive
                                     Layout.preferredHeight: 24
+                                    Layout.preferredWidth: 26
                                     onClicked: modelScanner.deleteProfile(modelData.id)
                                     background: Rectangle { radius: 5; color: Theme.bgSurface; border.color: Theme.borderSubtle }
-                                    contentItem: Label { text: "✕"; color: Theme.danger; font.pixelSize: 11; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
+                                    contentItem: Item { OutlineIcon { anchors.centerIn: parent; name: "close"; size: 11 } }
                                 }
                             }
 
@@ -285,10 +293,14 @@ ScrollView {
                                 color: Theme.textSecondary; font.pixelSize: 11; font.family: Theme.fontMono; elide: Text.ElideRight; Layout.fillWidth: true
                             }
 
-                            Label {
+                            RowLayout {
                                 visible: modelData.warning.length > 0
-                                text: "⚠ " + modelData.warning
-                                color: Theme.warning; font.pixelSize: 11; wrapMode: Text.Wrap; Layout.fillWidth: true
+                                Layout.fillWidth: true; spacing: 6
+                                OutlineIcon { name: "alert"; size: 13 }
+                                Label {
+                                    text: modelData.warning
+                                    color: Theme.warning; font.pixelSize: 11; wrapMode: Text.Wrap; Layout.fillWidth: true
+                                }
                             }
                         }
                     }
@@ -317,7 +329,9 @@ ScrollView {
                     }
                 }
                 ScrollView {
+                    id: logScroll
                     Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                    FastScroll { flickable: logScroll.contentItem; stepPx: 145 }
                     TextEdit {
                         width: parent.width
                         text: serverManager.logText

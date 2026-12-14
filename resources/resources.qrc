@@ -1,5 +1,31 @@
 <RCC>
     <qresource prefix="/dfdx047">
         <file>icons/dfdx047.svg</file>
+        <file>icons/ui/alert.svg</file>
+        <file>icons/ui/archive.svg</file>
+        <file>icons/ui/box.svg</file>
+        <file>icons/ui/chart.svg</file>
+        <file>icons/ui/chat.svg</file>
+        <file>icons/ui/close.svg</file>
+        <file>icons/ui/compass.svg</file>
+        <file>icons/ui/folder.svg</file>
+        <file>icons/ui/globe.svg</file>
+        <file>icons/ui/image.svg</file>
+        <file>icons/ui/link.svg</file>
+        <file>icons/ui/mic.svg</file>
+        <file>icons/ui/panel-left.svg</file>
+        <file>icons/ui/paperclip.svg</file>
+        <file>icons/ui/pin.svg</file>
+        <file>icons/ui/plan.svg</file>
+        <file>icons/ui/plus.svg</file>
+        <file>icons/ui/refresh.svg</file>
+        <file>icons/ui/send.svg</file>
+        <file>icons/ui/server.svg</file>
+        <file>icons/ui/settings.svg</file>
+        <file>icons/ui/sliders.svg</file>
+        <file>icons/ui/sparkles.svg</file>
+        <file>icons/ui/stop.svg</file>
+        <file>icons/ui/terminal.svg</file>
+        <file>icons/ui/video.svg</file>
     </qresource>
 </RCC>

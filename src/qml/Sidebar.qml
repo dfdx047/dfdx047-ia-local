@@ -65,14 +65,16 @@ Rectangle {
             }
 
             ToolButton {
-                text: root.collapsed ? "»" : "«"
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
                 onClicked: root.toggleCollapse()
-                contentItem: Label {
-                    text: parent.text
-                    color: Theme.textSecondary
-                    font.pixelSize: 15
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
+                contentItem: Item {
+                    OutlineIcon {
+                        anchors.centerIn: parent
+                        name: "panel-left"
+                        size: 16
+                        opacity: 0.78
+                    }
                 }
                 background: Rectangle {
                     radius: Theme.radiusSm
@@ -89,14 +91,23 @@ Rectangle {
                 app.newChat(app.currentProjectId)
                 root.tabSelected(0)
             }
-            contentItem: Label {
-                text: root.collapsed ? "+" : "+  Novo Chat"
-                color: Theme.textPrimary
-                font.pixelSize: 13
-                font.weight: Font.Medium
-                horizontalAlignment: root.collapsed ? Text.AlignHCenter : Text.AlignLeft
-                verticalAlignment: Text.AlignVCenter
-                leftPadding: root.collapsed ? 0 : 8
+            contentItem: RowLayout {
+                spacing: 6
+                Item { Layout.fillWidth: root.collapsed }
+                OutlineIcon {
+                    name: "plus"
+                    size: 15
+                    Layout.leftMargin: root.collapsed ? 0 : 4
+                }
+                Label {
+                    visible: !root.collapsed
+                    text: "Novo Chat"
+                    color: Theme.textPrimary
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                    Layout.fillWidth: true
+                }
+                Item { Layout.fillWidth: root.collapsed }
             }
             background: Rectangle {
                 radius: Theme.radiusSm
@@ -104,20 +115,20 @@ Rectangle {
             }
         }
 
-        // Navigation Tabs
+        // Navigation Tabs (Clean Outline Icons)
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 2
 
             Repeater {
                 model: [
-                    { idx: 0, icon: "💬", label: "Chat" },
-                    { idx: 1, icon: "📁", label: "Projetos & Memória" },
-                    { idx: 2, icon: "⚡", label: "Servidor & Modelos" },
-                    { idx: 3, icon: "📊", label: "Benchmarks" },
-                    { idx: 4, icon: "↻",  label: "Atualizações" },
-                    { idx: 5, icon: "💾", label: "Backup & Ideias" },
-                    { idx: 6, icon: "⚙",  label: "Configurações" }
+                    { idx: 0, icon: "chat",     label: "Chat" },
+                    { idx: 1, icon: "folder",   label: "Projetos & Memória" },
+                    { idx: 2, icon: "server",   label: "Servidor & Modelos" },
+                    { idx: 3, icon: "chart",    label: "Benchmarks" },
+                    { idx: 4, icon: "refresh",  label: "Atualizações" },
+                    { idx: 5, icon: "archive",  label: "Backup & Ideias" },
+                    { idx: 6, icon: "settings", label: "Configurações" }
                 ]
 
                 delegate: Button {
@@ -126,14 +137,13 @@ Rectangle {
                     onClicked: root.tabSelected(modelData.idx)
 
                     contentItem: RowLayout {
-                        spacing: 8
-                        Label {
-                            text: modelData.icon
-                            font.pixelSize: 13
-                            color: root.activeTab === modelData.idx ? Theme.accent : Theme.textSecondary
+                        spacing: 9
+                        Item { Layout.fillWidth: root.collapsed }
+                        OutlineIcon {
+                            name: modelData.icon
+                            size: 15
+                            opacity: root.activeTab === modelData.idx ? 1.0 : 0.65
                             Layout.leftMargin: root.collapsed ? 0 : 4
-                            horizontalAlignment: Text.AlignHCenter
-                            Layout.fillWidth: root.collapsed
                         }
                         Label {
                             visible: !root.collapsed
@@ -146,9 +156,10 @@ Rectangle {
                         }
                         Rectangle {
                             visible: modelData.idx === 4 && root.updateBadge
-                            width: 8; height: 8; radius: 4
+                            width: 7; height: 7; radius: 4
                             color: Theme.accent
                         }
+                        Item { Layout.fillWidth: root.collapsed }
                     }
 
                     background: Rectangle {
@@ -183,7 +194,7 @@ Rectangle {
                 model: {
                     var arr = [{ id: 0, label: "Chats Avulsos (Geral)" }];
                     for (var i = 0; i < app.projects.length; ++i) {
-                        arr.push({ id: app.projects[i].id, label: "📁 " + app.projects[i].name });
+                        arr.push({ id: app.projects[i].id, label: app.projects[i].name });
                     }
                     return arr;
                 }
@@ -201,14 +212,18 @@ Rectangle {
             }
         }
 
-        // Chat History List
+        // Chat History List with FastScroll
         ListView {
             visible: !root.collapsed
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             spacing: 2
+            maximumFlickVelocity: 5000
+            flickDeceleration: 2500
             model: app.currentProjectId > 0 ? app.projectChats : app.standaloneChats
+
+            FastScroll { flickable: parent; stepPx: 110 }
 
             delegate: Rectangle {
                 id: chatRow
@@ -248,12 +263,8 @@ Rectangle {
                         Layout.preferredWidth: 22
                         Layout.preferredHeight: 22
                         onClicked: app.deleteChat(modelData.id)
-                        contentItem: Label {
-                            text: "✕"
-                            color: Theme.textMuted
-                            font.pixelSize: 11
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
+                        contentItem: Item {
+                            OutlineIcon { anchors.centerIn: parent; name: "close"; size: 12; opacity: 0.7 }
                         }
                         background: Rectangle {
                             radius: 4

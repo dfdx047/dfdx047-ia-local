@@ -118,6 +118,7 @@ bool Database::initSchema()
             reasoning_effort TEXT NOT NULL DEFAULT 'high',
             web_search_enabled INTEGER NOT NULL DEFAULT 0,
             agent_mode_enabled INTEGER NOT NULL DEFAULT 0,
+            execution_mode TEXT NOT NULL DEFAULT '',
             context_limit INTEGER NOT NULL DEFAULT 262144,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
@@ -182,7 +183,12 @@ bool Database::initSchema()
         );
     )SQL";
 
-    return execSimple(ddl);
+    if (!execSimple(ddl)) {
+        return false;
+    }
+    // Non-destructive migration for existing DBs created before v1.0.2
+    sqlite3_exec(m_db, "ALTER TABLE chats ADD COLUMN execution_mode TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
+    return true;
 }
 
 int64_t Database::createProject(const ProjectRecord& p)
@@ -280,8 +286,8 @@ int64_t Database::createChat(const ChatRecord& c)
 {
     const QString now = utcNowIso();
     StmtGuard g;
-    const char* sql = "INSERT INTO chats(project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, context_limit, created_at, updated_at) "
-                      "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?);";
+    const char* sql = "INSERT INTO chats(project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, created_at, updated_at) "
+                      "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return 0;
     bindOptInt64(g.stmt, 1, c.projectId);
     bindText(g.stmt, 2, c.title.isEmpty() ? QStringLiteral("Novo Chat") : c.title);
@@ -289,9 +295,10 @@ int64_t Database::createChat(const ChatRecord& c)
     bindText(g.stmt, 4, c.reasoningEffort.isEmpty() ? QStringLiteral("high") : c.reasoningEffort);
     sqlite3_bind_int(g.stmt, 5, c.webSearchEnabled ? 1 : 0);
     sqlite3_bind_int(g.stmt, 6, c.agentModeEnabled ? 1 : 0);
-    sqlite3_bind_int(g.stmt, 7, c.contextLimit > 0 ? c.contextLimit : 262144);
-    bindText(g.stmt, 8, now);
+    bindText(g.stmt, 7, c.executionMode);
+    sqlite3_bind_int(g.stmt, 8, c.contextLimit > 0 ? c.contextLimit : 262144);
     bindText(g.stmt, 9, now);
+    bindText(g.stmt, 10, now);
     if (sqlite3_step(g.stmt) != SQLITE_DONE) return 0;
     return sqlite3_last_insert_rowid(m_db);
 }
@@ -299,7 +306,7 @@ int64_t Database::createChat(const ChatRecord& c)
 bool Database::updateChat(const ChatRecord& c)
 {
     StmtGuard g;
-    const char* sql = "UPDATE chats SET project_id=?, title=?, memory_mode_override=?, reasoning_effort=?, web_search_enabled=?, agent_mode_enabled=?, context_limit=?, updated_at=? WHERE id=?;";
+    const char* sql = "UPDATE chats SET project_id=?, title=?, memory_mode_override=?, reasoning_effort=?, web_search_enabled=?, agent_mode_enabled=?, execution_mode=?, context_limit=?, updated_at=? WHERE id=?;";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
     bindOptInt64(g.stmt, 1, c.projectId);
     bindText(g.stmt, 2, c.title);
@@ -307,9 +314,10 @@ bool Database::updateChat(const ChatRecord& c)
     bindText(g.stmt, 4, c.reasoningEffort);
     sqlite3_bind_int(g.stmt, 5, c.webSearchEnabled ? 1 : 0);
     sqlite3_bind_int(g.stmt, 6, c.agentModeEnabled ? 1 : 0);
-    sqlite3_bind_int(g.stmt, 7, c.contextLimit);
-    bindText(g.stmt, 8, utcNowIso());
-    sqlite3_bind_int64(g.stmt, 9, c.id);
+    bindText(g.stmt, 7, c.executionMode);
+    sqlite3_bind_int(g.stmt, 8, c.contextLimit);
+    bindText(g.stmt, 9, utcNowIso());
+    sqlite3_bind_int64(g.stmt, 10, c.id);
     return sqlite3_step(g.stmt) == SQLITE_DONE;
 }
 
@@ -328,13 +336,13 @@ QVector<ChatRecord> Database::listChats(std::optional<int64_t> projectId, bool o
     StmtGuard g;
     const char* sql = nullptr;
     if (onlyStandalone) {
-        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, context_limit, created_at, updated_at "
+        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, created_at, updated_at "
               "FROM chats WHERE project_id IS NULL ORDER BY updated_at DESC, id DESC;";
     } else if (projectId.has_value()) {
-        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, context_limit, created_at, updated_at "
+        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, created_at, updated_at "
               "FROM chats WHERE project_id=? ORDER BY updated_at DESC, id DESC;";
     } else {
-        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, context_limit, created_at, updated_at "
+        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, created_at, updated_at "
               "FROM chats ORDER BY updated_at DESC, id DESC;";
     }
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return out;
@@ -350,9 +358,10 @@ QVector<ChatRecord> Database::listChats(std::optional<int64_t> projectId, bool o
         c.reasoningEffort = colText(g.stmt, 4);
         c.webSearchEnabled = sqlite3_column_int(g.stmt, 5) != 0;
         c.agentModeEnabled = sqlite3_column_int(g.stmt, 6) != 0;
-        c.contextLimit = sqlite3_column_int(g.stmt, 7);
-        c.createdAt = colText(g.stmt, 8);
-        c.updatedAt = colText(g.stmt, 9);
+        c.executionMode = colText(g.stmt, 7);
+        c.contextLimit = sqlite3_column_int(g.stmt, 8);
+        c.createdAt = colText(g.stmt, 9);
+        c.updatedAt = colText(g.stmt, 10);
         out.append(c);
     }
     return out;
@@ -361,7 +370,7 @@ QVector<ChatRecord> Database::listChats(std::optional<int64_t> projectId, bool o
 std::optional<ChatRecord> Database::getChat(int64_t chatId)
 {
     StmtGuard g;
-    const char* sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, context_limit, created_at, updated_at "
+    const char* sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, created_at, updated_at "
                       "FROM chats WHERE id=?;";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return std::nullopt;
     sqlite3_bind_int64(g.stmt, 1, chatId);
@@ -374,9 +383,10 @@ std::optional<ChatRecord> Database::getChat(int64_t chatId)
     c.reasoningEffort = colText(g.stmt, 4);
     c.webSearchEnabled = sqlite3_column_int(g.stmt, 5) != 0;
     c.agentModeEnabled = sqlite3_column_int(g.stmt, 6) != 0;
-    c.contextLimit = sqlite3_column_int(g.stmt, 7);
-    c.createdAt = colText(g.stmt, 8);
-    c.updatedAt = colText(g.stmt, 9);
+    c.executionMode = colText(g.stmt, 7);
+    c.contextLimit = sqlite3_column_int(g.stmt, 8);
+    c.createdAt = colText(g.stmt, 9);
+    c.updatedAt = colText(g.stmt, 10);
     return c;
 }
 

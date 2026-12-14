@@ -26,7 +26,8 @@ public:
     static bool requiresApproval(const QString& toolName,
                                  const QJsonObject& args,
                                  PermissionMode permMode,
-                                 const QString& workingDir);
+                                 const QString& workingDir,
+                                 const QString& executionMode = QString());
 
     static QString resolvePath(const QString& path, const QString& workingDir);
     static QJsonArray toJsonArray(const QVector<ToolCallState>& states);

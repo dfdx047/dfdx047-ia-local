@@ -77,7 +77,7 @@ void AgentRunner::processNext()
     ToolCallState& st = m_states[m_currentIdx];
     const QJsonObject args = QJsonDocument::fromJson(st.argumentsJson.toUtf8()).object();
 
-    if (ToolRegistry::requiresApproval(st.name, args, m_ctx.permissionMode, m_ctx.workingDir)) {
+    if (ToolRegistry::requiresApproval(st.name, args, m_ctx.permissionMode, m_ctx.workingDir, m_ctx.executionMode)) {
         st.status = QStringLiteral("awaiting_approval");
         st.summary = QStringLiteral("Aguardando aprovação do usuário");
         if (m_onUpdate) m_onUpdate(m_states, m_sources);

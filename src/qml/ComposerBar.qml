@@ -35,6 +35,17 @@ Rectangle {
         }
     }
 
+    function pasteFromClipboard() {
+        var clipMeta = app.captureClipboardImage();
+        if (clipMeta && clipMeta.path) {
+            var next = root.pendingAttachments.slice();
+            next.push(clipMeta);
+            root.pendingAttachments = next;
+            return true;
+        }
+        return false;
+    }
+
     function removeAttachmentAt(idx) {
         var next = root.pendingAttachments.slice();
         next.splice(idx, 1);
@@ -101,7 +112,7 @@ Rectangle {
             Repeater {
                 model: root.pendingAttachments
                 delegate: Rectangle {
-                    width: 170
+                    width: 176
                     height: 46
                     radius: Theme.radiusSm
                     color: Theme.bgElevated
@@ -121,12 +132,11 @@ Rectangle {
                             Layout.preferredWidth: 36
                             Layout.preferredHeight: 36
                         }
-                        Label {
+                        Item {
                             visible: modelData.kind === "video"
-                            text: "🎬"
-                            font.pixelSize: 20
                             Layout.preferredWidth: 32
-                            horizontalAlignment: Text.AlignHCenter
+                            Layout.preferredHeight: 32
+                            OutlineIcon { anchors.centerIn: parent; name: "video"; size: 18 }
                         }
 
                         ColumnLayout {
@@ -150,7 +160,7 @@ Rectangle {
                             Layout.preferredWidth: 20
                             Layout.preferredHeight: 20
                             onClicked: root.removeAttachmentAt(index)
-                            contentItem: Label { text: "✕"; color: Theme.textMuted; font.pixelSize: 10; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            contentItem: Item { OutlineIcon { anchors.centerIn: parent; name: "close"; size: 11; opacity: 0.7 } }
                             background: Item {}
                         }
                     }
@@ -173,16 +183,20 @@ Rectangle {
                 anchors.rightMargin: 10
                 spacing: 8
 
+                OutlineIcon {
+                    name: whisperWorker.state === "recording" ? "mic" : "refresh"
+                    size: 14
+                }
+
                 Label {
                     text: whisperWorker.state === "recording"
-                          ? "🎙 Ouvindo (clique parar para transcrever)..."
-                          : (whisperWorker.state === "transcribing" ? "⏳ Transcrevendo em CPU (0 VRAM)..." : whisperWorker.statusMessage)
+                          ? "Ouvindo (clique parar para transcrever)..."
+                          : (whisperWorker.state === "transcribing" ? "Transcrevendo em CPU (0 VRAM)..." : whisperWorker.statusMessage)
                     color: Theme.textPrimary
                     font.pixelSize: 12
                     Layout.fillWidth: true
                 }
 
-                // Lightweight 8-bar equalizer
                 Row {
                     visible: whisperWorker.state === "recording"
                     spacing: 3
@@ -202,7 +216,7 @@ Rectangle {
                     Layout.preferredHeight: 22
                     onClicked: whisperWorker.cancel()
                     background: Rectangle { radius: 4; color: Theme.bgSurface }
-                    contentItem: Label { text: "Cancelar"; color: Theme.textSecondary; font.pixelSize: 10; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
+                    contentItem: Label { text: "Cancelar"; color: Theme.textSecondary; font.pixelSize: 11; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
                 }
             }
         }
@@ -227,11 +241,7 @@ Rectangle {
 
                 Keys.onPressed: function(event) {
                     if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_V) {
-                        var clipMeta = app.captureClipboardImage();
-                        if (clipMeta && clipMeta.path) {
-                            var next = root.pendingAttachments.slice();
-                            next.push(clipMeta);
-                            root.pendingAttachments = next;
+                        if (root.pasteFromClipboard()) {
                             event.accepted = true;
                         }
                     }
@@ -248,35 +258,191 @@ Rectangle {
             }
         }
 
-        // Bottom Controls Bar
+        // Clean Bottom Controls Bar: [+ Menu] [Mode Pill] [Pensar] [Web badge] <--- spacer ---> [Mic] [Send/Stop]
         RowLayout {
             Layout.fillWidth: true
             spacing: 6
 
-            // Attach Media Button
+            // Unified '+' Menu Button (Attachments, Modes, Web Search, Trim VRAM)
             Button {
-                Layout.preferredHeight: 28
+                id: plusBtn
+                Layout.preferredHeight: 30
+                Layout.preferredWidth: 32
                 ToolTip.visible: hovered
-                ToolTip.text: "Anexar imagem ou vídeo (PNG/JPG/WEBP/MP4/MKV/WEBM)"
-                onClicked: attachDialog.open()
-                contentItem: Label { text: "📎"; font.pixelSize: 13; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignHCenter; leftPadding: 4; rightPadding: 4 }
-                background: Rectangle { radius: Theme.radiusSm; color: parent.hovered ? Theme.bgHover : Theme.bgElevated; border.color: Theme.borderSubtle }
+                ToolTip.text: "Anexos, modos e ferramentas"
+                onClicked: plusPopup.open()
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: plusPopup.opened ? Theme.accentMuted : (parent.hovered ? Theme.bgHover : Theme.bgElevated)
+                    border.color: plusPopup.opened ? Theme.accent : Theme.borderSubtle
+                }
+                contentItem: Item {
+                    OutlineIcon { anchors.centerIn: parent; name: "plus"; size: 15 }
+                }
+
+                Popup {
+                    id: plusPopup
+                    y: -height - 8
+                    width: 288
+                    padding: 10
+                    background: Rectangle {
+                        radius: Theme.radiusMd
+                        color: Theme.bgElevated
+                        border.color: Theme.borderFocus
+                    }
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 6
+
+                        // Category 1: Attachments
+                        Label { text: "ANEXAR"; color: Theme.textMuted; font.pixelSize: 10; font.bold: true; leftPadding: 4 }
+                        Button {
+                            Layout.fillWidth: true; Layout.preferredHeight: 30
+                            onClicked: { plusPopup.close(); attachDialog.open(); }
+                            background: Rectangle { radius: 6; color: parent.hovered ? Theme.bgHover : "transparent" }
+                            contentItem: RowLayout {
+                                spacing: 8
+                                OutlineIcon { name: "paperclip"; size: 14 }
+                                Label { text: "Imagem ou Vídeo do PC..."; color: Theme.textPrimary; font.pixelSize: 12; Layout.fillWidth: true }
+                            }
+                        }
+                        Button {
+                            Layout.fillWidth: true; Layout.preferredHeight: 30
+                            onClicked: { root.pasteFromClipboard(); plusPopup.close(); }
+                            background: Rectangle { radius: 6; color: parent.hovered ? Theme.bgHover : "transparent" }
+                            contentItem: RowLayout {
+                                spacing: 8
+                                OutlineIcon { name: "image"; size: 14 }
+                                Label { text: "Colar imagem do Clipboard"; color: Theme.textPrimary; font.pixelSize: 12; Layout.fillWidth: true }
+                            }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
+
+                        // Category 2: Execution Mode (saved globally across new chats)
+                        Label { text: "MODO DE EXECUÇÃO (PADRÃO GLOBAL)"; color: Theme.textMuted; font.pixelSize: 10; font.bold: true; leftPadding: 4 }
+                        Repeater {
+                            model: [
+                                { key: "chat",  icon: "chat",     title: "Chat Puro",   desc: "Apenas conversa, sem ferramentas" },
+                                { key: "plan",  icon: "plan",     title: "Modo Plano",  desc: "Analisa e pede confirmação antes de editar" },
+                                { key: "agent", icon: "terminal", title: "Modo Agente", desc: "Executa automaticamente sem aprovar toda hora" }
+                            ]
+                            delegate: Button {
+                                Layout.fillWidth: true; Layout.preferredHeight: 38
+                                onClicked: app.currentExecutionMode = modelData.key
+                                background: Rectangle {
+                                    radius: 6
+                                    color: app.currentExecutionMode === modelData.key
+                                           ? Theme.accentMuted
+                                           : (parent.hovered ? Theme.bgHover : "transparent")
+                                    border.color: app.currentExecutionMode === modelData.key ? Theme.accent : "transparent"
+                                }
+                                contentItem: RowLayout {
+                                    spacing: 8
+                                    OutlineIcon { name: modelData.icon; size: 14 }
+                                    ColumnLayout {
+                                        spacing: 0; Layout.fillWidth: true
+                                        Label { text: modelData.title; color: Theme.textPrimary; font.pixelSize: 12; font.weight: Font.Medium }
+                                        Label { text: modelData.desc; color: Theme.textMuted; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
+
+                        // Category 3: Tools (saved globally)
+                        Label { text: "FERRAMENTAS (PADRÃO GLOBAL)"; color: Theme.textMuted; font.pixelSize: 10; font.bold: true; leftPadding: 4 }
+                        Button {
+                            Layout.fillWidth: true; Layout.preferredHeight: 32
+                            onClicked: app.currentWebSearch = !app.currentWebSearch
+                            background: Rectangle {
+                                radius: 6
+                                color: app.currentWebSearch ? Theme.accentMuted : (parent.hovered ? Theme.bgHover : "transparent")
+                            }
+                            contentItem: RowLayout {
+                                spacing: 8
+                                OutlineIcon { name: "globe"; size: 14 }
+                                Label { text: "Pesquisa Web Nativa"; color: Theme.textPrimary; font.pixelSize: 12; Layout.fillWidth: true }
+                                Label {
+                                    text: app.currentWebSearch ? "LIGADA" : "OFF"
+                                    color: app.currentWebSearch ? Theme.accentHover : Theme.textMuted
+                                    font.pixelSize: 11; font.bold: true
+                                }
+                            }
+                        }
+
+                        Button {
+                            Layout.fillWidth: true; Layout.preferredHeight: 30
+                            onClicked: { serverManager.trimVram(); plusPopup.close(); }
+                            background: Rectangle { radius: 6; color: parent.hovered ? Theme.bgHover : "transparent" }
+                            contentItem: RowLayout {
+                                spacing: 8
+                                OutlineIcon { name: "sparkles"; size: 14 }
+                                Label { text: "Trim VRAM (/v1/trim)"; color: Theme.textSecondary; font.pixelSize: 12; Layout.fillWidth: true }
+                            }
+                        }
+                    }
+                }
             }
 
-            // Voice Dictation Mic Button (Click-to-toggle or Hold-to-talk)
+            // Quick Mode Selector Pill (Chat / Plano / Agente)
+            DarkComboBox {
+                id: modeBox
+                Layout.preferredHeight: 30
+                Layout.preferredWidth: 118
+                readonly property var modeKeys: ["chat", "plan", "agent"]
+                model: ["Modo: Chat", "Modo: Plano", "Modo: Agente"]
+                currentIndex: Math.max(0, modeKeys.indexOf(app.currentExecutionMode))
+                onActivated: function(idx) { app.currentExecutionMode = modeKeys[idx] }
+            }
+
+            // Reasoning Effort Selector
+            DarkComboBox {
+                id: effortBox
+                Layout.preferredHeight: 30
+                Layout.preferredWidth: 120
+                prefixText: "Pensar: "
+                model: ["off", "low", "high", "xhigh"]
+                currentIndex: Math.max(0, model.indexOf(app.currentEffort))
+                onActivated: function(idx) { app.currentEffort = model[idx] }
+            }
+
+            // Subtle active Web Search badge (only shown when ON; click to toggle off)
+            Button {
+                visible: app.currentWebSearch
+                Layout.preferredHeight: 30
+                onClicked: app.currentWebSearch = false
+                ToolTip.visible: hovered
+                ToolTip.text: "Pesquisa Web ativa em todos os chats (clique para desligar)"
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: Theme.accentMuted
+                    border.color: Theme.accent
+                }
+                contentItem: RowLayout {
+                    spacing: 5
+                    OutlineIcon { name: "globe"; size: 13 }
+                    Label { text: "Web"; color: Theme.textPrimary; font.pixelSize: 12; font.weight: Font.Medium }
+                }
+            }
+
+            Item { Layout.fillWidth: true }
+
+            // Microphone Button positioned in right corner right next to Send
             Rectangle {
-                Layout.preferredHeight: 28
-                Layout.preferredWidth: 34
+                Layout.preferredHeight: 30
+                Layout.preferredWidth: 32
                 radius: Theme.radiusSm
                 color: whisperWorker.state === "recording" ? Theme.accent
                        : (micMouse.containsMouse ? Theme.bgHover : Theme.bgElevated)
                 border.color: whisperWorker.state === "recording" ? Theme.accentHover : Theme.borderSubtle
 
-                Label {
+                OutlineIcon {
                     anchors.centerIn: parent
-                    text: whisperWorker.state === "recording" ? "⏹" : "🎙"
-                    font.pixelSize: 13
-                    color: Theme.textPrimary
+                    name: whisperWorker.state === "recording" ? "stop" : "mic"
+                    size: 15
                 }
 
                 MouseArea {
@@ -302,121 +468,7 @@ Rectangle {
                 }
             }
 
-            // Reasoning Effort Selector
-            DarkComboBox {
-                id: effortBox
-                Layout.preferredHeight: 28
-                Layout.preferredWidth: 118
-                prefixText: "Pensar: "
-                model: ["off", "low", "high", "xhigh"]
-                currentIndex: Math.max(0, model.indexOf(app.currentEffort))
-                onActivated: function(idx) { app.currentEffort = model[idx] }
-            }
-
-            // Web Search Toggle
-            Button {
-                Layout.preferredHeight: 28
-                checkable: true
-                checked: app.currentWebSearch
-                onToggled: app.currentWebSearch = checked
-                contentItem: Label {
-                    text: "🌐 Web"
-                    color: parent.checked ? Theme.textPrimary : Theme.textMuted
-                    font.pixelSize: 12; verticalAlignment: Text.AlignVCenter; leftPadding: 6; rightPadding: 6
-                }
-                background: Rectangle {
-                    radius: Theme.radiusSm
-                    color: parent.checked ? Theme.accentMuted : Theme.bgElevated
-                    border.color: parent.checked ? Theme.accent : Theme.borderSubtle
-                }
-            }
-
-            // Agent Mode Toggle
-            Button {
-                Layout.preferredHeight: 28
-                checkable: true
-                checked: app.currentAgentMode
-                onToggled: app.currentAgentMode = checked
-                contentItem: Label {
-                    text: "🛠 Agente PC"
-                    color: parent.checked ? Theme.textPrimary : Theme.textMuted
-                    font.pixelSize: 12; verticalAlignment: Text.AlignVCenter; leftPadding: 6; rightPadding: 6
-                }
-                background: Rectangle {
-                    radius: Theme.radiusSm
-                    color: parent.checked ? Theme.accentMuted : Theme.bgElevated
-                    border.color: parent.checked ? Theme.accent : Theme.borderSubtle
-                }
-            }
-
-            // Context & Sampling Popover
-            Button {
-                Layout.preferredHeight: 28
-                onClicked: paramsPopup.open()
-                contentItem: Label {
-                    text: "Ctx " + Math.round(app.currentContextLimit / 1024) + "k ▾"
-                    color: Theme.textSecondary; font.pixelSize: 12; font.family: Theme.fontMono
-                    leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter
-                }
-                background: Rectangle { radius: Theme.radiusSm; color: Theme.bgElevated; border.color: Theme.borderSubtle }
-
-                Popup {
-                    id: paramsPopup
-                    y: -height - 6
-                    width: 280
-                    padding: 12
-                    background: Rectangle { radius: Theme.radiusMd; color: Theme.bgElevated; border.color: Theme.borderFocus }
-
-                    ColumnLayout {
-                        anchors.fill: parent
-                        spacing: 8
-                        Label { text: "Contexto & Amostragem"; color: Theme.textPrimary; font.bold: true; font.pixelSize: 13 }
-                        Label {
-                            text: "Janela efetiva: " + Math.round(app.currentContextLimit / 1024) + "k (máx " + Math.round(serverManager.serverMaxContext / 1024) + "k)"
-                            color: Theme.textSecondary; font.pixelSize: 11
-                        }
-                        Slider {
-                            Layout.fillWidth: true; from: 8192; to: Math.max(8192, serverManager.serverMaxContext); stepSize: 8192
-                            value: app.currentContextLimit
-                            onMoved: app.currentContextLimit = Math.round(value)
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Label { text: "Temp:"; color: Theme.textSecondary; font.pixelSize: 11; Layout.preferredWidth: 64 }
-                            Slider { Layout.fillWidth: true; from: 0.0; to: 1.5; stepSize: 0.05; value: settings.temperature; onMoved: settings.temperature = Number(value.toFixed(2)) }
-                            Label { text: settings.temperature.toFixed(2); color: Theme.textPrimary; font.family: Theme.fontMono; font.pixelSize: 11 }
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Label { text: "Top-P:"; color: Theme.textSecondary; font.pixelSize: 11; Layout.preferredWidth: 64 }
-                            Slider { Layout.fillWidth: true; from: 0.1; to: 1.0; stepSize: 0.05; value: settings.topP; onMoved: settings.topP = Number(value.toFixed(2)) }
-                            Label { text: settings.topP.toFixed(2); color: Theme.textPrimary; font.family: Theme.fontMono; font.pixelSize: 11 }
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Label { text: "Top-K:"; color: Theme.textSecondary; font.pixelSize: 11; Layout.preferredWidth: 64 }
-                            DarkSpinBox { from: 0; to: 200; editable: true; value: settings.topK; onValueModified: settings.topK = value }
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Label { text: "Max Tok:"; color: Theme.textSecondary; font.pixelSize: 11; Layout.preferredWidth: 64 }
-                            DarkSpinBox { from: 256; to: 65536; stepSize: 512; editable: true; value: settings.maxTokens; onValueModified: settings.maxTokens = value }
-                        }
-                    }
-                }
-            }
-
-            // Trim VRAM Button
-            Button {
-                Layout.preferredHeight: 28
-                onClicked: serverManager.trimVram()
-                contentItem: Label { text: "Trim VRAM"; color: Theme.textSecondary; font.pixelSize: 12; leftPadding: 6; rightPadding: 6; verticalAlignment: Text.AlignVCenter }
-                background: Rectangle { radius: Theme.radiusSm; color: parent.hovered ? Theme.bgHover : Theme.bgElevated; border.color: Theme.borderSubtle }
-            }
-
-            Item { Layout.fillWidth: true }
-
-            // Send / Stop Button
+            // Send / Stop Button (rightmost corner)
             Button {
                 Layout.preferredHeight: 30
                 Layout.preferredWidth: 78
@@ -424,10 +476,15 @@ Rectangle {
                     if (app.isGenerating) app.stopGeneration();
                     else root.triggerSend();
                 }
-                contentItem: Label {
-                    text: app.isGenerating ? "Parar" : "Enviar"
-                    color: Theme.textPrimary; font.pixelSize: 12; font.bold: true
-                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                contentItem: RowLayout {
+                    spacing: 5
+                    Item { Layout.fillWidth: true }
+                    OutlineIcon { name: app.isGenerating ? "stop" : "send"; size: 13 }
+                    Label {
+                        text: app.isGenerating ? "Parar" : "Enviar"
+                        color: Theme.textPrimary; font.pixelSize: 12; font.bold: true
+                    }
+                    Item { Layout.fillWidth: true }
                 }
                 background: Rectangle {
                     radius: Theme.radiusSm

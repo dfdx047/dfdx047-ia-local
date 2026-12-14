@@ -6,6 +6,7 @@ import QtQuick.Layouts
 ScrollView {
     id: root
     clip: true
+    FastScroll { flickable: root.contentItem; stepPx: 155 }
 
     ColumnLayout {
         width: Math.min(root.width - 40, 820)

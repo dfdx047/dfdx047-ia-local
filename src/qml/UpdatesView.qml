@@ -53,7 +53,9 @@ ColumnLayout {
 
                 ListView {
                     Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 4
+                    maximumFlickVelocity: 5000; flickDeceleration: 2500
                     model: updateManager.availableUpdates
+                    FastScroll { flickable: parent; stepPx: 120 }
                     delegate: Label {
                         width: ListView.view.width
                         text: "• " + modelData.name + ": " + modelData.old_sha + " → " + modelData.new_sha + " (" + modelData.title + ")"
@@ -94,7 +96,9 @@ ColumnLayout {
                     color: Theme.textSecondary; font.pixelSize: 12; font.family: Theme.fontMono; elide: Text.ElideRight; Layout.fillWidth: true
                 }
                 ScrollView {
+                    id: chgScroll
                     Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                    FastScroll { flickable: chgScroll.contentItem; stepPx: 145 }
                     TextEdit {
                         width: parent.width
                         text: updateManager.changelogText
@@ -130,7 +134,9 @@ ColumnLayout {
                 }
             }
             ScrollView {
+                id: updLogScroll
                 Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                FastScroll { flickable: updLogScroll.contentItem; stepPx: 145 }
                 TextEdit { width: parent.width; text: updateManager.liveLog; color: "#CBD5E1"; font.family: Theme.fontMono; font.pixelSize: 12; readOnly: true; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere }
             }
         }

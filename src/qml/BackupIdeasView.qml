@@ -64,7 +64,9 @@ RowLayout {
 
             ListView {
                 Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 6
+                maximumFlickVelocity: 5000; flickDeceleration: 2500
                 model: backupManager.backups
+                FastScroll { flickable: parent; stepPx: 135 }
                 delegate: Rectangle {
                     width: ListView.view.width; height: 48; radius: 6; color: Theme.bgBase; border.color: Theme.borderSubtle
                     RowLayout {
@@ -128,7 +130,9 @@ RowLayout {
             }
 
             ScrollView {
+                id: roadScroll
                 Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                FastScroll { flickable: roadScroll.contentItem; stepPx: 145 }
                 TextArea {
                     id: roadmapEdit
                     width: parent.width

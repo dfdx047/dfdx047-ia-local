@@ -147,6 +147,8 @@ void AppSettings::load()
     m_maxTokens = o.value(QStringLiteral("maxTokens")).toInt(m_maxTokens);
     m_defaultEffort = o.value(QStringLiteral("defaultEffort")).toString(m_defaultEffort);
     m_defaultContextLimit = o.value(QStringLiteral("defaultContextLimit")).toInt(m_defaultContextLimit);
+    m_defaultExecutionMode = o.value(QStringLiteral("defaultExecutionMode")).toString(m_defaultExecutionMode);
+    m_defaultWebSearch = o.value(QStringLiteral("defaultWebSearch")).toBool(m_defaultWebSearch);
 
     m_sttModel = o.value(QStringLiteral("sttModel")).toString(m_sttModel);
     m_sttLanguage = o.value(QStringLiteral("sttLanguage")).toString(m_sttLanguage);
@@ -182,6 +184,8 @@ void AppSettings::save()
     o.insert(QStringLiteral("maxTokens"), m_maxTokens);
     o.insert(QStringLiteral("defaultEffort"), m_defaultEffort);
     o.insert(QStringLiteral("defaultContextLimit"), m_defaultContextLimit);
+    o.insert(QStringLiteral("defaultExecutionMode"), m_defaultExecutionMode);
+    o.insert(QStringLiteral("defaultWebSearch"), m_defaultWebSearch);
     o.insert(QStringLiteral("sttModel"), m_sttModel);
     o.insert(QStringLiteral("sttLanguage"), m_sttLanguage);
     o.insert(QStringLiteral("sttDeviceId"), m_sttDeviceId);
@@ -224,6 +228,8 @@ void AppSettings::setTopK(int v) { SET_AND_SAVE(m_topK, v) }
 void AppSettings::setMaxTokens(int v) { SET_AND_SAVE(m_maxTokens, v) }
 void AppSettings::setDefaultEffort(const QString& v) { SET_AND_SAVE(m_defaultEffort, v) }
 void AppSettings::setDefaultContextLimit(int v) { SET_AND_SAVE(m_defaultContextLimit, v) }
+void AppSettings::setDefaultExecutionMode(const QString& v) { SET_AND_SAVE(m_defaultExecutionMode, v) }
+void AppSettings::setDefaultWebSearch(bool v) { SET_AND_SAVE(m_defaultWebSearch, v) }
 void AppSettings::setSttModel(const QString& v) { SET_AND_SAVE(m_sttModel, v) }
 void AppSettings::setSttLanguage(const QString& v) { SET_AND_SAVE(m_sttLanguage, v) }
 void AppSettings::setSttDeviceId(const QString& v) { SET_AND_SAVE(m_sttDeviceId, v) }

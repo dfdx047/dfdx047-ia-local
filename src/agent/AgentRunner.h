@@ -20,6 +20,7 @@ public:
         QString workingDir;
         MemoryMode memoryMode = MemoryMode::GlobalOnly;
         PermissionMode permissionMode = PermissionMode::ReadFreeAskWriteShell;
+        QString executionMode;
     };
 
     explicit AgentRunner(MemoryManager* memory, WebTools* web, QObject* parent = nullptr);

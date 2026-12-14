@@ -187,9 +187,9 @@ Item {
                             anchors.fill: parent
                             anchors.margins: 6
                             spacing: 6
-                            Label {
-                                text: modelData.kind === "video" ? "🎬" : "🖼"
-                                font.pixelSize: 13
+                            OutlineIcon {
+                                name: modelData.kind === "video" ? "video" : "image"
+                                size: 14
                             }
                             Label {
                                 text: modelData.name || "anexo"
@@ -355,11 +355,15 @@ Item {
                     delegate: Button {
                         height: 24
                         onClicked: app.openUrl(modelData.url)
-                        contentItem: Label {
-                            text: "🔗 " + (modelData.title || modelData.url)
-                            color: Theme.info
-                            font.pixelSize: 11
-                            elide: Text.ElideRight
+                        contentItem: RowLayout {
+                            spacing: 5
+                            OutlineIcon { name: "link"; size: 12 }
+                            Label {
+                                text: modelData.title || modelData.url
+                                color: Theme.info
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
+                            }
                         }
                         background: Rectangle {
                             radius: 12
