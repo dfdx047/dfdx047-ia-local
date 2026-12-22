@@ -89,6 +89,8 @@ struct ChatRecord {
     int compactionCount = 0;
     QString lastCompactedAt;
     bool pinned = false;
+    bool titleManual = false;
+    bool titleGenerated = false;
     QString createdAt;
     QString updatedAt;
 };
@@ -201,6 +203,9 @@ public:
     // Chats
     int64_t createChat(const ChatRecord& c);
     bool updateChat(const ChatRecord& c);
+    bool updateChatTitle(int64_t chatId, const QString& title, bool titleManual, bool titleGenerated);
+    bool moveChatToProject(int64_t chatId, std::optional<int64_t> targetProjectId);
+    bool moveChatToProject(const QString& chatId, const QString& targetProjectId);
     bool updateChatContextUsage(int64_t chatId, int promptTokens, int completionTokens, int contextTokensUsed);
     bool updateChatCompaction(int64_t chatId, int64_t compactedBeforeMessageId, const QString& summary, int compactionCount);
     int64_t commitCompactionAtomic(int64_t chatId,

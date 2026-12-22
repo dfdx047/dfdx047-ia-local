@@ -829,6 +829,13 @@ private slots:
                 *replied = true;
 
                 const QJsonDocument doc = QJsonDocument::fromJson(body.left(clen));
+                if (doc.isObject() && !doc.object().value(QStringLiteral("stream")).toBool(true)) {
+                    const QByteArray resp = "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Título Automático Teste\"}}]}";
+                    sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(resp.size()) + "\r\nConnection: close\r\n\r\n" + resp);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                    return;
+                }
                 if (doc.isObject()) captured.append(doc.object());
 
                 auto makeToolSse = [](const QString& reasoning, const QString& content, const QString& id, const QString& cmd) -> QByteArray {

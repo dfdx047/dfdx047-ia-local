@@ -1018,6 +1018,13 @@ private slots:
                     *handled = true;
 
                     const QJsonObject body = QJsonDocument::fromJson(buf->mid(hdrEnd + 4, contentLen)).object();
+                    if (!body.value(QStringLiteral("stream")).toBool(true)) {
+                        const QByteArray resp = "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Título Turno 1\"}}]}";
+                        sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(resp.size()) + "\r\nConnection: close\r\n\r\n" + resp);
+                        sock->flush();
+                        sock->disconnectFromHost();
+                        return;
+                    }
                     const QJsonArray msgs = body.value(QStringLiteral("messages")).toArray();
                     QString lastUser;
                     for (int i = msgs.size() - 1; i >= 0; --i) {

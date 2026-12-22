@@ -2,6 +2,20 @@
 
 Todas as alterações notáveis do aplicativo **DFDX047** são registradas cronologicamente neste arquivo.
 
+## [1.2.0] — 2026-12-22 (Mover Chats entre Projetos & Títulos Inteligentes Automáticos)
+### Adicionado
+- **Mover Chat para um Projeto (`Database` + `AppController` + `MoveChatPopover.qml` + `Sidebar.qml` + `ChatView.qml`):**
+  - Nova operação transacional `moveChatToProject(chatId, targetProjectId)` no SQLite atualizando `chats.project_id` e todos os `artifacts.project_id` daquele chat atomicamente (`NULL`/vazio para **Chats Avulsos (Geral)**), com validação de existência e no-op seguro quando já está no destino.
+  - Sincronização imediata ao mover o chat aberto: alterna o filtro/projeto ativo na sidebar, recarrega instruções Markdown, `working_dir`, arquivos de contexto, artefatos e escopo de memória do projeto de destino e exibe feedback discreto (*"Chat movido para \<Projeto\>"*).
+  - Novo popover flutuante em `GlassSurface` (`MoveChatPopover.qml`), acessível tanto na **Sidebar** (botão rápido `folder` e menu de contexto/ações de cada conversa) quanto no **cabeçalho do chat aberto** (`ChatView.qml`), com lista rolável (`SmoothWheelHandler`), indicador `check` no destino atual e aviso discreto quando ainda não há projetos.
+- **Títulos Inteligentes Automáticos Estilo Claude / Gemini (`ChatTitleGenerator` + `AppController` + `Database`):**
+  - Helper C++ `ChatTitleGenerator` com fallback heurístico imediato para novos chats (limpa caminhos `/home/.../Projeto`, URLs YouTube/GitHub e preenchimentos iniciais, capitaliza e corta em limite de palavra).
+  - Geração automática em segundo plano via Qwen4 após concluir o 1º turno (`stream: false`, `reasoning_effort: "off"`, `temperature: 0.25`, `max_tokens: 28`, sem `tools`, timeout rígido de `12s`, requisição HTTP totalmente isolada sem interferir em `isGenerating`).
+  - Sanitização rigorosa (`<think>...</think>`, aspas, markdown, prefixos `Título:`/`Assunto:`, pontuação final, limite elegante ~46 caracteres em fronteira de palavra) e migração SQLite não-destrutiva (`title_manual`, `title_generated`) protegendo chats renomeados manualmente contra sobrescrita.
+  - Ação sob demanda **"Gerar título com IA"** no menu de ações de cada conversa na `Sidebar.qml` para organizar títulos antigos com 1 clique.
+- **Testes & Qualidade:**
+  - Nova suíte `test_move_chat_and_smart_titles` (`15/15` suítes `ctest` verdes) cobrindo SQLite/persistência, sincronização de contexto ativo, sanitização/heurísticas, mock HTTP (`QTcpServer`) com `title_manual`/HTTP 500/timeout e UI E2E QML com `0` warnings em `1280×820` e `940×620` (`Liquid Glass` e `Sólido`); `117,4 MiB` RSS e `0 MiB` VRAM em `--software-render`.
+
 ## [1.1.1] — 2026-12-22 (Polimento do Estúdio, Player de Vídeo Embutido, Música XL 4B Instrumental, Imagens Inline no Chat & Auto-Switch)
 ### Adicionado e Aprimorado
 - **Estúdio — Perfis por Capacidade & Auto-Troca (`StudioController` + `StudioView.qml`):**

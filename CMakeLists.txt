@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(dfdx047-ai VERSION 1.1.1 LANGUAGES CXX)
+project(dfdx047-ai VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,6 +26,8 @@ qt_standard_project_setup(REQUIRES 6.5)
 set(DFDX_CORE_SOURCES
     src/core/AppSettings.h
     src/core/AppSettings.cpp
+    src/core/ChatTitleGenerator.h
+    src/core/ChatTitleGenerator.cpp
     src/core/Database.h
     src/core/Database.cpp
     src/core/MarkdownExporter.h
@@ -146,6 +148,7 @@ qt_add_qml_module(dfdx047-ai
         src/qml/Main.qml
         src/qml/Sidebar.qml
         src/qml/EngineSwitcherPopover.qml
+        src/qml/MoveChatPopover.qml
         src/qml/StudioView.qml
         src/qml/ChatView.qml
         src/qml/MarkdownBlocksView.qml
@@ -220,6 +223,7 @@ target_sources(test_ui_e2e PRIVATE resources/resources.qrc)
 dfdx_add_test(test_responsiveness_and_recovery tests/test_responsiveness_and_recovery.cpp)
 dfdx_add_test(test_context_autocompact tests/test_context_autocompact.cpp)
 dfdx_add_test(test_multimodal_hub_studio tests/test_multimodal_hub_studio.cpp)
+dfdx_add_test(test_move_chat_and_smart_titles tests/test_move_chat_and_smart_titles.cpp)
 
 add_executable(dfdx047_live_eval EXCLUDE_FROM_ALL tests/live_eval_tool.cpp)
 target_link_libraries(dfdx047_live_eval PRIVATE dfdx047_core)

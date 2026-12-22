@@ -988,6 +988,7 @@ AppController::AppController(AppSettings* settings,
         m_messageModel->setSegmentsJson(m_streamingRow, finalSegmentsJson);
 
         MessageRecord rec = m_messageModel->recordAt(m_streamingRow);
+        const int64_t finishedChatId = m_currentChatId;
         rec.segmentsJson = finalSegmentsJson;
         rec.promptTokens = res.promptTokens;
         rec.completionTokens = res.completionTokens;
@@ -1059,6 +1060,11 @@ AppController::AppController(AppSettings* settings,
             recomputeContextEstimate(true);
         }
 
+        // Auto-generate smart short chat title once right after 1st completed turn
+        if (!wasAborted && !m_agentPaused && finishedChatId > 0) {
+            maybeScheduleAutoTitleAfterFirstTurn(finishedChatId, rec.content);
+        }
+
         // Auto-drain next queued message if turn finished normally
         if (!wasAborted && !m_agentPaused) {
             scheduleDrainQueuedMessage();
@@ -1100,6 +1106,10 @@ AppController::AppController(AppSettings* settings,
 
     m_qwenSwitchTimer.setInterval(1200);
     connect(&m_qwenSwitchTimer, &QTimer::timeout, this, &AppController::pollQwenSwitchReady);
+
+    m_titleGenerator = new ChatTitleGenerator(m_settings, this);
+    m_statusNoticeTimer.setSingleShot(true);
+    connect(&m_statusNoticeTimer, &QTimer::timeout, this, &AppController::clearStatusNotice);
 
     reloadAll();
 }
@@ -1674,6 +1684,7 @@ void AppController::reloadAll()
         map.insert(QStringLiteral("defaultExecutionMode"), p.defaultExecutionMode);
         map.insert(QStringLiteral("memoryMode"), memoryModeToString(p.memoryMode));
         map.insert(QStringLiteral("permissionMode"), permissionModeToString(p.permissionMode));
+        map.insert(QStringLiteral("chatCount"), m_db->listChats(p.id, false).size());
         m_projects.append(map);
     }
     emit projectsChanged();
@@ -1695,8 +1706,11 @@ void AppController::loadChatsForContext()
     for (const auto& c : m_db->listChats(std::nullopt, true)) {
         m_standaloneChats.append(QVariantMap{
             {QStringLiteral("id"), static_cast<qint64>(c.id)},
+            {QStringLiteral("projectId"), qint64(0)},
             {QStringLiteral("title"), c.title},
             {QStringLiteral("pinned"), c.pinned},
+            {QStringLiteral("titleManual"), c.titleManual},
+            {QStringLiteral("titleGenerated"), c.titleGenerated},
             {QStringLiteral("updatedAt"), c.updatedAt}
         });
     }
@@ -1706,8 +1720,11 @@ void AppController::loadChatsForContext()
         for (const auto& c : m_db->listChats(m_currentProjectId, false)) {
             m_projectChats.append(QVariantMap{
                 {QStringLiteral("id"), static_cast<qint64>(c.id)},
+                {QStringLiteral("projectId"), static_cast<qint64>(c.projectId.value_or(0))},
                 {QStringLiteral("title"), c.title},
                 {QStringLiteral("pinned"), c.pinned},
+                {QStringLiteral("titleManual"), c.titleManual},
+                {QStringLiteral("titleGenerated"), c.titleGenerated},
                 {QStringLiteral("updatedAt"), c.updatedAt}
             });
         }
@@ -1878,12 +1895,11 @@ void AppController::renameChat(qint64 chatId, const QString& title)
 {
     const auto chatOpt = m_db->getChat(chatId);
     if (!chatOpt.has_value()) return;
-    ChatRecord updated = *chatOpt;
-    updated.title = title.trimmed();
-    if (updated.title.isEmpty()) return;
-    m_db->updateChat(updated);
+    const QString trimmed = title.trimmed();
+    if (trimmed.isEmpty()) return;
+    m_db->updateChatTitle(chatId, trimmed, /*titleManual=*/true, chatOpt->titleGenerated);
     if (chatId == m_currentChatId) {
-        m_currentChatTitle = updated.title;
+        m_currentChatTitle = trimmed;
         emit currentContextChanged();
     }
     loadChatsForContext();
@@ -1897,6 +1913,244 @@ void AppController::toggleChatPin(qint64 chatId)
     updated.pinned = !updated.pinned;
     m_db->updateChat(updated);
     loadChatsForContext();
+}
+
+void AppController::setStatusNotice(const QString& text, int autoClearMs)
+{
+    if (m_statusNotice == text) {
+        if (!text.isEmpty() && autoClearMs > 0) m_statusNoticeTimer.start(autoClearMs);
+        return;
+    }
+    m_statusNotice = text;
+    emit statusNoticeChanged();
+    if (!text.isEmpty() && autoClearMs > 0) {
+        m_statusNoticeTimer.start(autoClearMs);
+    } else {
+        m_statusNoticeTimer.stop();
+    }
+}
+
+void AppController::clearStatusNotice()
+{
+    m_statusNoticeTimer.stop();
+    if (m_statusNotice.isEmpty()) return;
+    m_statusNotice.clear();
+    emit statusNoticeChanged();
+}
+
+void AppController::setTitleGenerationTimeoutMs(int ms)
+{
+    if (m_titleGenerator) {
+        m_titleGenerator->setDefaultTimeoutMs(ms);
+    }
+}
+
+bool AppController::moveChatToProject(const QString& chatId, const QString& targetProjectId)
+{
+    bool chatOk = false;
+    const int64_t cid = chatId.trimmed().toLongLong(&chatOk);
+    if (!chatOk || cid <= 0) {
+        return false;
+    }
+
+    const QString targetTrim = targetProjectId.trimmed();
+    std::optional<int64_t> targetOpt;
+    if (!targetTrim.isEmpty() && targetTrim != QStringLiteral("0")) {
+        bool projOk = false;
+        const int64_t pid = targetTrim.toLongLong(&projOk);
+        if (!projOk || pid < 0) {
+            return false;
+        }
+        if (pid > 0) targetOpt = pid;
+    }
+
+    const auto chatOpt = m_db->getChat(cid);
+    if (!chatOpt.has_value()) {
+        return false;
+    }
+
+    std::optional<ProjectRecord> destProj;
+    if (targetOpt.has_value()) {
+        destProj = m_db->getProject(*targetOpt);
+        if (!destProj.has_value()) {
+            return false;
+        }
+    }
+
+    // Safe no-op when chat is already at destination
+    if (chatOpt->projectId == targetOpt) {
+        return true;
+    }
+
+    if (!m_db->moveChatToProject(cid, targetOpt)) {
+        m_lastError = m_db->lastError().isEmpty()
+            ? QStringLiteral("Falha ao mover chat para o projeto.")
+            : m_db->lastError();
+        emit errorChanged();
+        return false;
+    }
+
+    const QString destLabel = destProj.has_value()
+        ? destProj->name
+        : QStringLiteral("Chats Avulsos");
+
+    // Synchronize active chat & sidebar context immediately when moving the open chat
+    if (cid == m_currentChatId) {
+        if (destProj.has_value()) {
+            m_currentProjectId = destProj->id;
+            m_currentProjectName = destProj->name;
+            m_currentWorkingDir = destProj->workingDir;
+            m_currentMemoryMode = !chatOpt->memoryModeOverride.isEmpty()
+                ? chatOpt->memoryModeOverride
+                : memoryModeToString(destProj->memoryMode);
+        } else {
+            m_currentProjectId.reset();
+            m_currentProjectName.clear();
+            m_currentWorkingDir.clear();
+            m_currentMemoryMode = !chatOpt->memoryModeOverride.isEmpty()
+                ? chatOpt->memoryModeOverride
+                : QStringLiteral("global_only");
+        }
+
+        if (m_artifacts) {
+            m_artifacts->setActiveChat(m_currentChatId, m_currentProjectId, m_currentWorkingDir);
+        }
+        if (m_activity) {
+            m_activity->setActiveChat(m_currentChatId, m_currentWorkingDir);
+        }
+
+        reloadAll();
+        recomputeContextEstimate(false);
+        emit currentContextChanged();
+        emit chatSettingsChanged();
+    } else {
+        reloadAll();
+    }
+
+    setStatusNotice(destProj.has_value()
+        ? QStringLiteral("Chat movido para %1").arg(destProj->name)
+        : QStringLiteral("Chat movido para Chats Avulsos"));
+    emit chatMoved(cid, targetOpt.value_or(0), destLabel);
+    return true;
+}
+
+void AppController::applyAutoChatTitle(int64_t chatId, const QString& title, bool markGenerated)
+{
+    const auto chatOpt = m_db->getChat(chatId);
+    if (!chatOpt.has_value() || chatOpt->titleManual) return;
+    const QString trimmed = title.trimmed();
+    if (trimmed.isEmpty()) return;
+    m_db->updateChatTitle(chatId, trimmed, /*titleManual=*/false, markGenerated || chatOpt->titleGenerated);
+    if (chatId == m_currentChatId) {
+        m_currentChatTitle = trimmed;
+        emit currentContextChanged();
+    }
+    loadChatsForContext();
+}
+
+void AppController::maybeScheduleAutoTitleAfterFirstTurn(int64_t chatId, const QString& assistantText)
+{
+    if (!m_titleGenerator || chatId <= 0) return;
+    if (m_autoTitleAttemptedChats.contains(chatId)) return;
+
+    const auto chatOpt = m_db->getChat(chatId);
+    if (!chatOpt.has_value() || chatOpt->titleManual || chatOpt->titleGenerated) return;
+
+    const auto msgs = m_db->listMessages(chatId);
+    int userCount = 0;
+    int assistantCount = 0;
+    QString firstUserText;
+    for (const auto& m : msgs) {
+        if (m.role == QStringLiteral("user")) {
+            ++userCount;
+            if (firstUserText.isEmpty()) firstUserText = m.content;
+        } else if (m.role == QStringLiteral("assistant") && m.status == QStringLiteral("done")) {
+            ++assistantCount;
+        }
+    }
+    if (userCount != 1 || assistantCount != 1) return;
+    if (firstUserText.trimmed().isEmpty() && assistantText.trimmed().isEmpty()) return;
+
+    m_autoTitleAttemptedChats.insert(chatId);
+    requestAiTitleForChat(chatId, firstUserText, assistantText, /*userRequested=*/false);
+}
+
+void AppController::regenerateChatTitleWithAi(qint64 chatId)
+{
+    if (!m_titleGenerator || chatId <= 0) return;
+    const auto chatOpt = m_db->getChat(chatId);
+    if (!chatOpt.has_value()) return;
+
+    const auto msgs = m_db->listMessages(chatId);
+    QString firstUser;
+    QString firstAssistant;
+    for (const auto& m : msgs) {
+        if (m.role == QStringLiteral("user") && firstUser.isEmpty() && !m.content.trimmed().isEmpty()) {
+            firstUser = m.content;
+        } else if (m.role == QStringLiteral("assistant") && firstAssistant.isEmpty() && !m.content.trimmed().isEmpty()) {
+            firstAssistant = m.content;
+        }
+        if (!firstUser.isEmpty() && !firstAssistant.isEmpty()) break;
+    }
+
+    if (firstUser.isEmpty() && firstAssistant.isEmpty()) {
+        setStatusNotice(QStringLiteral("Este chat ainda não tem mensagens para gerar título."));
+        return;
+    }
+
+    requestAiTitleForChat(chatId, firstUser, firstAssistant, /*userRequested=*/true);
+}
+
+void AppController::requestAiTitleForChat(int64_t chatId,
+                                          const QString& userSnippet,
+                                          const QString& assistantSnippet,
+                                          bool userRequested)
+{
+    if (!m_titleGenerator || chatId <= 0) return;
+    if (m_titleGenerator->isInFlight(chatId)) return;
+
+    m_titleGeneratingChatId = chatId;
+    emit titleGeneratingChanged();
+
+    QPointer<AppController> guard(this);
+    m_titleGenerator->generateTitle(
+        chatId,
+        userSnippet,
+        assistantSnippet,
+        [guard, userRequested](int64_t targetChatId, bool ok, const QString& cleanTitle, const QString& error) {
+            if (!guard) return;
+            if (guard->m_titleGeneratingChatId == targetChatId) {
+                guard->m_titleGeneratingChatId = 0;
+                emit guard->titleGeneratingChanged();
+            }
+
+            const auto chatOpt = guard->m_db->getChat(targetChatId);
+            if (!chatOpt.has_value()) return;
+
+            if (!ok || cleanTitle.size() < 3) {
+                if (userRequested) {
+                    const QString reason = error.isEmpty() ? QStringLiteral("Qwen4 offline ou indisponível") : error;
+                    guard->setStatusNotice(QStringLiteral("Não foi possível gerar título com IA (%1)").arg(reason));
+                }
+                return;
+            }
+
+            // Never overwrite a manually renamed title on automatic generation
+            if (!userRequested && chatOpt->titleManual) {
+                return;
+            }
+
+            guard->m_db->updateChatTitle(targetChatId, cleanTitle, /*titleManual=*/false, /*titleGenerated=*/true);
+            if (targetChatId == guard->m_currentChatId) {
+                guard->m_currentChatTitle = cleanTitle;
+                emit guard->currentContextChanged();
+            }
+            guard->loadChatsForContext();
+
+            if (userRequested) {
+                guard->setStatusNotice(QStringLiteral("Título atualizado: %1").arg(cleanTitle));
+            }
+        });
 }
 
 qint64 AppController::createProject(const QString& name,
@@ -2299,14 +2553,9 @@ void AppController::sendUserMessage(const QString& text, const QVariantList& att
     m_hardCapPayloadTokens = 0;
 
     if (m_messageModel->rowCount() == 1 && (m_currentChatTitle == QStringLiteral("Novo Chat") || m_currentChatTitle.startsWith(QStringLiteral("Chat em ")))) {
-        QString autoTitle = trimmed.left(42).simplified();
-        if (autoTitle.isEmpty()) {
-            const QString firstName = !attArr.isEmpty() ? attArr.first().toObject().value(QStringLiteral("name")).toString() : QString();
-            autoTitle = firstName.isEmpty() ? QStringLiteral("Anexo enviado") : firstName.left(42);
-        } else if (trimmed.length() > 42) {
-            autoTitle += QStringLiteral("...");
-        }
-        renameChat(m_currentChatId, autoTitle);
+        const QString firstName = !attArr.isEmpty() ? attArr.first().toObject().value(QStringLiteral("name")).toString() : QString();
+        const QString provisionalTitle = ChatTitleGenerator::buildFallbackTitle(trimmed, firstName);
+        applyAutoChatTitle(m_currentChatId, provisionalTitle, /*markGenerated=*/false);
     }
 
     // Immediately advance context usage bar using ONLY the delta of this new user message

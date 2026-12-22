@@ -170,15 +170,16 @@ Item {
                 anchors.rightMargin: chatMainCol.width < 520 ? 12 : 20
                 spacing: chatMainCol.width < 520 ? 6 : 10
 
-                // Project badge (when inside a project)
+                // Project badge (when inside a project — click to move to another project)
                 Rectangle {
+                    id: projBadge
                     visible: app.currentProjectId > 0
                     Layout.preferredHeight: 24
                     Layout.minimumWidth: 0
                     Layout.maximumWidth: chatMainCol.width < 520 ? 104 : 180
                     Layout.preferredWidth: Math.min(Layout.maximumWidth, projBadgeRow.implicitWidth + 16)
                     radius: Theme.radiusXs
-                    color: Theme.accentMuted
+                    color: projBadgeMa.containsMouse ? Theme.bgHover : Theme.accentMuted
                     border.color: Theme.accentBorder
                     clip: true
 
@@ -198,9 +199,18 @@ Item {
                             Layout.minimumWidth: 0
                         }
                     }
+
+                    MouseArea {
+                        id: projBadgeMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: chatHeaderMoveBtn.openMovePopover()
+                    }
                 }
 
                 Label {
+                    objectName: "chatHeaderTitleLabel"
                     text: app.currentChatTitle
                     color: Theme.textPrimary
                     font.pixelSize: 14
@@ -209,6 +219,54 @@ Item {
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                     Layout.minimumWidth: 36
+                }
+
+                // Discreet Move Chat to Project button in active chat header
+                ToolButton {
+                    id: chatHeaderMoveBtn
+                    objectName: "chatHeaderMoveBtn"
+                    visible: app.currentChatId > 0
+                    Layout.preferredWidth: 30
+                    Layout.preferredHeight: 30
+                    hoverEnabled: true
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Mover conversa para projeto..."
+
+                    function openMovePopover() {
+                        chatHeaderMovePopover.targetChatId = app.currentChatId;
+                        chatHeaderMovePopover.currentProjectId = app.currentProjectId;
+                        chatHeaderMovePopover.targetChatTitle = app.currentChatTitle;
+                        var ov = Overlay.overlay;
+                        if (ov) {
+                            var p = chatHeaderMoveBtn.mapToItem(ov, chatHeaderMoveBtn.width - chatHeaderMovePopover.width, chatHeaderMoveBtn.height + 6);
+                            chatHeaderMovePopover.x = Math.max(12, Math.min(p.x, ov.width - chatHeaderMovePopover.width - 12));
+                            chatHeaderMovePopover.y = Math.max(12, Math.min(p.y, ov.height - 280));
+                        }
+                        chatHeaderMovePopover.open();
+                    }
+
+                    onClicked: openMovePopover()
+
+                    contentItem: Item {
+                        AppIcon {
+                            anchors.centerIn: parent
+                            name: "folder"
+                            size: Theme.iconXs
+                            color: chatHeaderMovePopover.opened || chatHeaderMoveBtn.hovered ? Theme.accentText : Theme.textSecondary
+                        }
+                    }
+                    background: Rectangle {
+                        radius: Theme.radiusSm
+                        color: chatHeaderMovePopover.opened ? Theme.accentMuted : (chatHeaderMoveBtn.hovered ? Theme.bgHover : Theme.bgSurface)
+                        border.color: chatHeaderMovePopover.opened ? Theme.accentBorder : Theme.borderSubtle
+                        border.width: 1
+                    }
+
+                    MoveChatPopover {
+                        id: chatHeaderMovePopover
+                        objectName: "chatHeaderMovePopover"
+                        parent: Overlay.overlay
+                    }
                 }
 
                 // Memory scope selector (per-chat override)
@@ -866,6 +924,46 @@ Item {
                 ToolButton {
                     Layout.preferredWidth: 24; Layout.preferredHeight: 24
                     onClicked: memoryManager.clearNotice()
+                    contentItem: Item { AppIcon { anchors.centerIn: parent; name: "close"; size: 12; color: Theme.accentHover } }
+                    background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                }
+            }
+        }
+
+        // Status Notice Banner (e.g., Chat moved to project / Title regenerated)
+        Rectangle {
+            objectName: "chatStatusNoticeBanner"
+            visible: app.statusNotice.length > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: 34
+            color: Theme.accentMuted
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: Theme.accentBorder
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 20
+                anchors.rightMargin: 16
+                spacing: 8
+
+                AppIcon { name: "check"; size: Theme.iconXs; color: Theme.accentHover }
+                Label {
+                    objectName: "chatStatusNoticeLabel"
+                    text: app.statusNotice
+                    color: Theme.accentHover
+                    font.pixelSize: 12
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+                ToolButton {
+                    Layout.preferredWidth: 24; Layout.preferredHeight: 24
+                    onClicked: app.clearStatusNotice()
                     contentItem: Item { AppIcon { anchors.centerIn: parent; name: "close"; size: 12; color: Theme.accentHover } }
                     background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                 }

@@ -67,6 +67,7 @@ int main(int argc, char* argv[])
     bool cliUiCompactionTest = false;
     bool cliUiSamplingTest = false;
     bool cliUiStudioShots = false;
+    bool cliUiV120Test = false;
     QString cliDataDir;
     QString cliScreenshotDir;
     QString cliThemeOverride;
@@ -104,6 +105,9 @@ int main(int argc, char* argv[])
         } else if (std::strcmp(argv[i], "--ui-studio-shots") == 0) {
             cliUiStudioShots = true;
             cliSoftwareRender = true;
+        } else if (std::strcmp(argv[i], "--ui-v120-test") == 0) {
+            cliUiV120Test = true;
+            cliSoftwareRender = true;
         } else if (std::strcmp(argv[i], "--version") == 0) {
             std::printf("dfdx047-ai %s\n", DFDX047_VERSION);
             return 0;
@@ -126,7 +130,7 @@ int main(int argc, char* argv[])
         if (!cliScreenshotDir.isEmpty()
             && !cliUiScrollTest && !cliUiInspectorTest && !cliUiStressTest
             && !cliUiUsabilityTest && !cliUiMultistepTest && !cliUiCompactionTest
-            && !cliUiSamplingTest && !cliUiStudioShots) {
+            && !cliUiSamplingTest && !cliUiStudioShots && !cliUiV120Test) {
             cliUiSmokeTest = true;
         }
     }
@@ -1820,14 +1824,20 @@ int main(int argc, char* argv[])
                     sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(resp.size()) + "\r\nConnection: close\r\n\r\n" + resp);
                 } else {
                     const QJsonDocument doc = QJsonDocument::fromJson(bodyBytes.left(contentLen));
-                    if (doc.isObject()) {
-                        capturedBodies->append(doc.object());
+                    const bool isStreamingReq = !doc.isObject() || doc.object().value(QStringLiteral("stream")).toBool(true);
+                    if (!isStreamingReq) {
+                        const QByteArray resp = "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Teste de Parâmetros UI\"}}]}";
+                        sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(resp.size()) + "\r\nConnection: close\r\n\r\n" + resp);
+                    } else {
+                        if (doc.isObject()) {
+                            capturedBodies->append(doc.object());
+                        }
+                        const QByteArray sse =
+                            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK recebido\"},\"finish_reason\":null}]}\n\n"
+                            "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":8,\"total_tokens\":128}}\n\n"
+                            "data: [DONE]\n\n";
+                        sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n" + sse);
                     }
-                    const QByteArray sse =
-                        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK recebido\"},\"finish_reason\":null}]}\n\n"
-                        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":8,\"total_tokens\":128}}\n\n"
-                        "data: [DONE]\n\n";
-                    sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n" + sse);
                 }
                 sock->flush();
                 sock->disconnectFromHost();
@@ -2058,6 +2068,260 @@ int main(int argc, char* argv[])
             }
         });
         timer->start(120);
+    } else if (cliUiV120Test) {
+        if (engine.rootObjects().isEmpty()) {
+            std::fprintf(stderr, "V120_E2E_FAIL: no root QML object\n");
+            return 2;
+        }
+        QObject* rootObj = engine.rootObjects().first();
+        auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
+        if (!quickWin) {
+            std::fprintf(stderr, "V120_E2E_FAIL: root is not QQuickWindow\n");
+            return 3;
+        }
+        if (cliWinW >= 940 && cliWinH >= 620) {
+            quickWin->resize(cliWinW, cliWinH);
+        } else {
+            quickWin->resize(1280, 820);
+        }
+        if (!cliScreenshotDir.isEmpty()) {
+            QDir().mkpath(cliScreenshotDir);
+        }
+
+        auto* mockServer = new QTcpServer(&app);
+        if (!mockServer->listen(QHostAddress::LocalHost, 0)) {
+            std::fprintf(stderr, "V120_E2E_FAIL: mock server listen failed\n");
+            return 4;
+        }
+        settings.setServerHost(QStringLiteral("127.0.0.1"));
+        settings.setServerPort(mockServer->serverPort());
+        settings.setIsRemote(false);
+        settings.setHubUrl(QStringLiteral("http://127.0.0.1:1"));
+
+        auto titleReqs = std::make_shared<int>(0);
+        QObject::connect(mockServer, &QTcpServer::newConnection, &app, [mockServer, titleReqs]() {
+            QTcpSocket* sock = mockServer->nextPendingConnection();
+            if (!sock) return;
+            auto buf = std::make_shared<QByteArray>();
+            auto replied = std::make_shared<bool>(false);
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [sock, buf, replied, titleReqs]() {
+                buf->append(sock->readAll());
+                const int hdrEnd = buf->indexOf("\r\n\r\n");
+                if (*replied || hdrEnd < 0) return;
+                const QByteArray hdr = buf->left(hdrEnd);
+                int contentLen = 0;
+                for (const QByteArray& line : hdr.split('\n')) {
+                    if (line.toLower().startsWith("content-length:")) {
+                        contentLen = line.mid(15).trimmed().toInt();
+                    }
+                }
+                const QByteArray bodyBytes = buf->mid(hdrEnd + 4);
+                if (bodyBytes.size() < contentLen) return;
+                *replied = true;
+
+                if (hdr.startsWith("GET /health")) {
+                    const QByteArray resp = "{\"status\":\"ok\",\"loaded\":true,\"loading\":false,\"max_context\":262144,\"model\":\"Qwen4-35B-A3B\"}";
+                    sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(resp.size()) + "\r\nConnection: close\r\n\r\n" + resp);
+                } else if (hdr.startsWith("GET /status")) {
+                    const QByteArray resp = "{\"busy\":false,\"rate\":0.0}";
+                    sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(resp.size()) + "\r\nConnection: close\r\n\r\n" + resp);
+                } else {
+                    const QJsonDocument doc = QJsonDocument::fromJson(bodyBytes.left(contentLen));
+                    const bool isStream = !doc.isObject() || doc.object().value(QStringLiteral("stream")).toBool(true);
+                    if (!isStream) {
+                        const int n = ++(*titleReqs);
+                        const QString titleText = (n == 1)
+                            ? QStringLiteral("Correção de Crash no Tessella")
+                            : QStringLiteral("Guia de Otimização no Android");
+                        QJsonObject msg{{QStringLiteral("role"), QStringLiteral("assistant")}, {QStringLiteral("content"), titleText}};
+                        QJsonObject ch{{QStringLiteral("index"), 0}, {QStringLiteral("message"), msg}};
+                        const QByteArray resp = QJsonDocument(QJsonObject{{QStringLiteral("choices"), QJsonArray{ch}}}).toJson(QJsonDocument::Compact);
+                        sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(resp.size()) + "\r\nConnection: close\r\n\r\n" + resp);
+                    } else {
+                        const QByteArray sse =
+                            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Identifiquei o NullPointerException no MainActivity do Tessella e preparei a correção segura.\"},\"finish_reason\":null}]}\n\n"
+                            "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":140,\"completion_tokens\":24,\"total_tokens\":164}}\n\n"
+                            "data: [DONE]\n\n";
+                        sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n" + sse);
+                    }
+                }
+                sock->flush();
+                sock->disconnectFromHost();
+            });
+            QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+        });
+
+        struct V120State {
+            int stage = 0;
+            int waitTicks = 0;
+            qint64 projA = 0;
+            qint64 projB = 0;
+            qint64 chatMain = 0;
+            qint64 chatOld = 0;
+        };
+        auto st = std::make_shared<V120State>();
+        auto* timer = new QTimer(&app);
+        QObject::connect(timer, &QTimer::timeout, &app, [st, rootObj, quickWin, timer, titleReqs, cliScreenshotDir, &db, &controller, &serverManager]() {
+            int& stage = st->stage;
+            auto fail = [&](const QString& msg) {
+                std::fprintf(stderr, "V120_E2E_FAIL stage=%d: %s\n", stage, qPrintable(msg));
+                timer->stop();
+                QCoreApplication::exit(90 + stage);
+            };
+
+            if (stage == 0) {
+                serverManager.refreshNow();
+                st->projA = controller.createProject(QStringLiteral("App Android Tessella"),
+                                                     QStringLiteral("App nativo Kotlin/Compose"),
+                                                     QStringLiteral("/tmp/tessella"),
+                                                     QString(),
+                                                     QStringLiteral("project_only"),
+                                                     QStringLiteral("read_free"),
+                                                     QStringLiteral("Sempre priorize Kotlin idiomático no Tessella."));
+                st->projB = controller.createProject(QStringLiteral("Canal YouTube"),
+                                                     QStringLiteral("Roteiros e thumbnails"),
+                                                     QStringLiteral("/tmp/yt"),
+                                                     QString(),
+                                                     QStringLiteral("project_only"),
+                                                     QStringLiteral("read_free"));
+                controller.selectProject(0);
+
+                // Seed an older messy chat + a fresh chat that will receive auto-title
+                controller.newChat(0);
+                st->chatOld = controller.currentChatId();
+                db.updateChatTitle(st->chatOld, QStringLiteral("/home/dfdx047/AndroidStudioProj..."), false, false);
+                dfdx::MessageRecord uOld;
+                uOld.chatId = st->chatOld;
+                uOld.role = QStringLiteral("user");
+                uOld.content = QStringLiteral("Como melhorar a performance de listas no Jetpack Compose Android?");
+                db.insertMessage(uOld);
+                dfdx::MessageRecord aOld;
+                aOld.chatId = st->chatOld;
+                aOld.role = QStringLiteral("assistant");
+                aOld.content = QStringLiteral("Use chaves estáveis em LazyColumn e evite recomposições desnecessárias.");
+                db.insertMessage(aOld);
+
+                controller.newChat(0);
+                st->chatMain = controller.currentChatId();
+                controller.sendUserMessage(QStringLiteral("/home/dfdx047/AndroidStudioProjects/Tessella corrija o crash ao abrir a tela inicial"));
+                stage = 1;
+                st->waitTicks = 0;
+            } else if (stage == 1) {
+                // Wait for both streaming turn AND isolated background AI title update
+                if (controller.isGenerating() || *titleReqs < 1 || controller.currentChatTitle() != QStringLiteral("Correção de Crash no Tessella")) {
+                    if (++st->waitTicks > 50) {
+                        return fail(QStringLiteral("Auto-title did not update UI (title='%1', titleReqs=%2)")
+                                        .arg(controller.currentChatTitle()).arg(*titleReqs));
+                    }
+                    return;
+                }
+                // Wait 1 extra tick so ListView delegate polish reflects the new sectionedChats model
+                stage = 10;
+            } else if (stage == 10) {
+                std::function<QQuickItem*(QQuickItem*, const QString&)> findVisual =
+                    [&findVisual](QQuickItem* item, const QString& objName) -> QQuickItem* {
+                        if (!item) return nullptr;
+                        if (item->objectName() == objName) return item;
+                        for (QQuickItem* child : item->childItems()) {
+                            if (auto* hit = findVisual(child, objName)) return hit;
+                        }
+                        return nullptr;
+                    };
+
+                auto* chatList = rootObj->findChild<QQuickItem*>(QStringLiteral("sidebarChatList"));
+                if (!chatList) return fail(QStringLiteral("sidebarChatList missing"));
+                auto* sbTitle = findVisual(chatList, QStringLiteral("sidebarChatTitle_%1").arg(st->chatMain));
+                if (!sbTitle || sbTitle->property("text").toString() != QStringLiteral("Correção de Crash no Tessella")) {
+                    return fail(QStringLiteral("Sidebar title label did not reflect AI title (got '%1')")
+                                    .arg(sbTitle ? sbTitle->property("text").toString() : QStringLiteral("<null>")));
+                }
+
+                // Open Sidebar chat actions menu to audit "Gerar título com IA" + "Mover para projeto..."
+                auto* sidebar = rootObj->findChild<QQuickItem*>(QStringLiteral("mainSidebar"));
+                if (!sidebar) return fail(QStringLiteral("mainSidebar missing"));
+                QMetaObject::invokeMethod(sidebar, "openChatActionsMenu",
+                                          Q_ARG(QVariant, st->chatOld),
+                                          Q_ARG(QVariant, QStringLiteral("/home/dfdx047/AndroidStudioProj...")),
+                                          Q_ARG(QVariant, false),
+                                          Q_ARG(QVariant, 0),
+                                          Q_ARG(QVariant, QVariant()));
+                stage = 2;
+            } else if (stage == 2) {
+                auto* menu = rootObj->findChild<QObject*>(QStringLiteral("sidebarChatActionsMenu"));
+                auto* genBtn = rootObj->findChild<QQuickItem*>(QStringLiteral("chatActionGenTitleBtn"));
+                if (!menu || !menu->property("opened").toBool() || !genBtn) {
+                    return fail(QStringLiteral("sidebarChatActionsMenu or chatActionGenTitleBtn did not open"));
+                }
+                if (!cliScreenshotDir.isEmpty()) {
+                    quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/sidebar_chat_menu.png"));
+                }
+                // Click "Mover para projeto..." from menu -> opens sidebarMoveChatPopover
+                auto* moveActBtn = rootObj->findChild<QQuickItem*>(QStringLiteral("chatActionMoveBtn"));
+                if (!moveActBtn) return fail(QStringLiteral("chatActionMoveBtn missing"));
+                QMetaObject::invokeMethod(moveActBtn, "click");
+                stage = 3;
+            } else if (stage == 3) {
+                auto* sbPop = rootObj->findChild<QObject*>(QStringLiteral("sidebarMoveChatPopover"));
+                if (!sbPop || !sbPop->property("opened").toBool()) {
+                    return fail(QStringLiteral("sidebarMoveChatPopover did not open"));
+                }
+                if (!cliScreenshotDir.isEmpty()) {
+                    quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/sidebar_move_popover.png"));
+                }
+                QMetaObject::invokeMethod(sbPop, "close");
+
+                // Now open Move Chat Popover from active Chat Header button
+                auto* hdrMoveBtn = rootObj->findChild<QQuickItem*>(QStringLiteral("chatHeaderMoveBtn"));
+                if (!hdrMoveBtn) return fail(QStringLiteral("chatHeaderMoveBtn missing"));
+                QMetaObject::invokeMethod(hdrMoveBtn, "click");
+                stage = 4;
+            } else if (stage == 4) {
+                auto* hdrPop = rootObj->findChild<QObject*>(QStringLiteral("chatHeaderMovePopover"));
+                if (!hdrPop || !hdrPop->property("opened").toBool()) {
+                    return fail(QStringLiteral("chatHeaderMovePopover did not open"));
+                }
+                if (!cliScreenshotDir.isEmpty()) {
+                    quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/chat_header_move_popover.png"));
+                }
+                // Click destination Project A inside the header popover!
+                std::function<QQuickItem*(QQuickItem*, const QString&)> findVisual =
+                    [&findVisual](QQuickItem* item, const QString& objName) -> QQuickItem* {
+                        if (!item) return nullptr;
+                        if (item->objectName() == objName) return item;
+                        for (QQuickItem* child : item->childItems()) {
+                            if (auto* hit = findVisual(child, objName)) return hit;
+                        }
+                        return nullptr;
+                    };
+                auto* popContent = qvariant_cast<QQuickItem*>(hdrPop->property("contentItem"));
+                auto* destBtn = findVisual(popContent, QStringLiteral("moveChatDest_%1").arg(st->projA));
+                if (!destBtn) return fail(QStringLiteral("Destination project button missing in chatHeaderMovePopover"));
+                QMetaObject::invokeMethod(destBtn, "click");
+                stage = 5;
+            } else if (stage == 5) {
+                if (controller.currentProjectId() != st->projA) {
+                    return fail(QStringLiteral("Active chat did not move to Project A (got %1)").arg(controller.currentProjectId()));
+                }
+                if (!controller.statusNotice().contains(QStringLiteral("App Android Tessella"))) {
+                    return fail(QStringLiteral("Missing status notice after moving chat: '%1'").arg(controller.statusNotice()));
+                }
+                auto* noticeBanner = rootObj->findChild<QQuickItem*>(QStringLiteral("chatStatusNoticeBanner"));
+                if (!noticeBanner || !noticeBanner->isVisible()) {
+                    return fail(QStringLiteral("chatStatusNoticeBanner not visible after move"));
+                }
+                if (!cliScreenshotDir.isEmpty()) {
+                    quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/chat_moved_banner.png"));
+                }
+                std::printf("V120_E2E_OK title='%s' moved_to=%lld title_reqs=%d\n",
+                            qPrintable(controller.currentChatTitle()),
+                            static_cast<long long>(controller.currentProjectId()),
+                            *titleReqs);
+                std::fflush(stdout);
+                timer->stop();
+                QCoreApplication::quit();
+            }
+        });
+        timer->start(140);
     }
 
     return app.exec();

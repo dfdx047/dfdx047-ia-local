@@ -4,6 +4,7 @@
 #include "core/ActivityTracker.h"
 #include "core/AppSettings.h"
 #include "core/ArtifactManager.h"
+#include "core/ChatTitleGenerator.h"
 #include "core/Database.h"
 #include "core/MemoryManager.h"
 #include "core/MessageModel.h"
@@ -63,6 +64,8 @@ class AppController : public QObject {
     Q_PROPERTY(double liveTokPerSec READ liveTokPerSec NOTIFY liveMetricsChanged)
     Q_PROPERTY(qint64 liveElapsedMs READ liveElapsedMs NOTIFY liveMetricsChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY errorChanged)
+    Q_PROPERTY(QString statusNotice READ statusNotice NOTIFY statusNoticeChanged)
+    Q_PROPERTY(qint64 titleGeneratingChatId READ titleGeneratingChatId NOTIFY titleGeneratingChanged)
     Q_PROPERTY(QString platformName READ platformName CONSTANT)
 
     // Agent circuit breaker pause state
@@ -147,6 +150,8 @@ public:
     double liveTokPerSec() const { return m_liveTokPerSec; }
     qint64 liveElapsedMs() const { return m_liveElapsedMs; }
     QString lastError() const { return m_lastError; }
+    QString statusNotice() const { return m_statusNotice; }
+    qint64 titleGeneratingChatId() const { return m_titleGeneratingChatId; }
     QString platformName() const { return m_platform->platformName(); }
 
     bool agentPaused() const { return m_agentPaused; }
@@ -164,6 +169,9 @@ public:
     Q_INVOKABLE void deleteChat(qint64 chatId);
     Q_INVOKABLE void renameChat(qint64 chatId, const QString& title);
     Q_INVOKABLE void toggleChatPin(qint64 chatId);
+    Q_INVOKABLE bool moveChatToProject(const QString& chatId, const QString& targetProjectId);
+    Q_INVOKABLE void regenerateChatTitleWithAi(qint64 chatId);
+    Q_INVOKABLE void clearStatusNotice();
 
     Q_INVOKABLE qint64 createProject(const QString& name,
                                      const QString& description,
@@ -214,6 +222,7 @@ public:
     // Flush any queued streaming deltas immediately (also useful in tests)
     void flushStreamingNow();
     void setCompactionSummaryTimeoutMs(int ms);
+    void setTitleGenerationTimeoutMs(int ms);
     int64_t compactedBeforeMessageId() const { return m_compactedBeforeMessageId; }
     QString compactionSummary() const { return m_compactionSummary; }
 
@@ -229,6 +238,9 @@ signals:
     void generatingChanged();
     void liveMetricsChanged();
     void errorChanged();
+    void statusNoticeChanged();
+    void titleGeneratingChanged();
+    void chatMoved(qint64 chatId, qint64 targetProjectId, const QString& targetName);
     void agentPauseChanged();
     void queuedMessagesChanged();
     void engineSwitchChanged();
@@ -321,6 +333,13 @@ private:
     bool checkStreamingRepetitionLoop();
     void scheduleDrainQueuedMessage();
     void drainNextQueuedMessage(int64_t expectedChatId);
+    void setStatusNotice(const QString& text, int autoClearMs = 4500);
+    void applyAutoChatTitle(int64_t chatId, const QString& title, bool markGenerated);
+    void maybeScheduleAutoTitleAfterFirstTurn(int64_t chatId, const QString& assistantText);
+    void requestAiTitleForChat(int64_t chatId,
+                               const QString& userSnippet,
+                               const QString& assistantSnippet,
+                               bool userRequested);
 
     AppSettings* m_settings = nullptr;
     Database* m_db = nullptr;
@@ -438,6 +457,11 @@ private:
     double m_liveTokPerSec = 0.0;
     qint64 m_liveElapsedMs = 0;
     QString m_lastError;
+    QString m_statusNotice;
+    QTimer m_statusNoticeTimer;
+    ChatTitleGenerator* m_titleGenerator = nullptr;
+    qint64 m_titleGeneratingChatId = 0;
+    QSet<int64_t> m_autoTitleAttemptedChats;
 };
 
 } // namespace dfdx

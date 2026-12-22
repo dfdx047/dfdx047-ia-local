@@ -17,8 +17,56 @@ GlassSurface {
     property var renameTargetId: 0
     property string renameTargetTitle: ""
 
+    property var menuTargetId: 0
+    property string menuTargetTitle: ""
+    property bool menuTargetPinned: false
+    property var menuTargetProjectId: 0
+
+    readonly property bool qwenOnline: serverManager.serverLoaded
+                                       || (hubClient.reachable && hubClient.activeEngine === "qwen4" && hubClient.activeHealthy)
+
     signal tabSelected(int idx)
     signal toggleCollapse()
+
+    function openChatActionsMenu(chatId, chatTitle, pinned, projectId, anchorItem) {
+        root.menuTargetId = chatId;
+        root.menuTargetTitle = chatTitle;
+        root.menuTargetPinned = !!pinned;
+        root.menuTargetProjectId = projectId || 0;
+
+        var ov = Overlay.overlay;
+        if (ov && anchorItem) {
+            var p = anchorItem.mapToItem(ov, anchorItem.width, 0);
+            var targetX = Math.min(p.x + 6, ov.width - chatActionsMenu.width - 12);
+            var targetY = Math.max(12, Math.min(p.y, ov.height - 230));
+            chatActionsMenu.x = Math.max(12, targetX);
+            chatActionsMenu.y = targetY;
+        } else if (ov) {
+            chatActionsMenu.x = Math.min(root.width + 8, ov.width - chatActionsMenu.width - 12);
+            chatActionsMenu.y = 140;
+        }
+        chatActionsMenu.open();
+    }
+
+    function openMovePopoverFor(chatId, chatTitle, projectId, anchorItem) {
+        sidebarMovePopover.targetChatId = chatId;
+        sidebarMovePopover.targetChatTitle = chatTitle;
+        sidebarMovePopover.currentProjectId = projectId || 0;
+
+        var ov = Overlay.overlay;
+        if (ov && anchorItem) {
+            var p = anchorItem.mapToItem(ov, anchorItem.width, 0);
+            var targetX = Math.min(p.x + 6, ov.width - sidebarMovePopover.width - 12);
+            var estH = Math.min(320, 96 + (app.projects.length + 1) * 46);
+            var targetY = Math.max(12, Math.min(p.y, ov.height - estH - 12));
+            sidebarMovePopover.x = Math.max(12, targetX);
+            sidebarMovePopover.y = targetY;
+        } else if (ov) {
+            sidebarMovePopover.x = Math.min(root.width + 8, ov.width - sidebarMovePopover.width - 12);
+            sidebarMovePopover.y = 140;
+        }
+        sidebarMovePopover.open();
+    }
 
     // Build sectioned model with "FIXADOS" and "CHATS RECENTES"
     readonly property var sectionedChats: {
@@ -28,6 +76,7 @@ GlassSurface {
             var item = raw[i];
             out.push({
                 id: item.id,
+                projectId: item.projectId || 0,
                 title: item.title,
                 pinned: !!item.pinned,
                 updatedAt: item.updatedAt || "",
@@ -336,10 +385,15 @@ GlassSurface {
 
                 MouseArea {
                     anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        app.selectChat(modelData.id);
-                        root.tabSelected(0);
+                    onClicked: function(mouse) {
+                        if (mouse.button === Qt.RightButton) {
+                            root.openChatActionsMenu(modelData.id, modelData.title, modelData.pinned, modelData.projectId, chatRow);
+                        } else {
+                            app.selectChat(modelData.id);
+                            root.tabSelected(0);
+                        }
                     }
                 }
 
@@ -358,7 +412,10 @@ GlassSurface {
                     }
 
                     Label {
-                        text: modelData.title
+                        objectName: "sidebarChatTitle_" + modelData.id
+                        text: app.titleGeneratingChatId === modelData.id
+                              ? (modelData.title + " ···")
+                              : modelData.title
                         color: modelData.id === app.currentChatId ? Theme.textPrimary : Theme.textSecondary
                         font.pixelSize: 12
                         font.family: Theme.fontSans
@@ -368,73 +425,56 @@ GlassSurface {
                         verticalAlignment: Text.AlignVCenter
                     }
 
-                    // Hover actions
+                    // Compact hover actions (Quick Move + Context Menu)
                     RowLayout {
-                        visible: rowHover.hovered || pinBtn.hovered || editBtn.hovered || delBtn.hovered
+                        visible: rowHover.hovered || moveRowBtn.hovered || menuRowBtn.hovered
+                                 || (chatActionsMenu.opened && root.menuTargetId === modelData.id)
+                                 || (sidebarMovePopover.opened && sidebarMovePopover.targetChatId === modelData.id)
                         spacing: 2
 
                         ToolButton {
-                            id: pinBtn
+                            id: moveRowBtn
+                            objectName: "sidebarMoveChatBtn_" + modelData.id
                             Layout.preferredWidth: 22
                             Layout.preferredHeight: 22
                             hoverEnabled: true
                             ToolTip.visible: hovered
-                            ToolTip.text: modelData.pinned ? "Desafixar" : "Fixar no topo"
-                            onClicked: app.toggleChatPin(modelData.id)
+                            ToolTip.text: "Mover para projeto..."
+                            onClicked: root.openMovePopoverFor(modelData.id, modelData.title, modelData.projectId, chatRow)
                             contentItem: Item {
                                 AppIcon {
                                     anchors.centerIn: parent
-                                    name: "pin"
+                                    name: "folder"
                                     size: 12
-                                    color: modelData.pinned ? Theme.accent : (pinBtn.hovered ? Theme.textPrimary : Theme.textMuted)
+                                    color: moveRowBtn.hovered ? Theme.accentText : Theme.textMuted
                                 }
                             }
-                            background: Rectangle { radius: 4; color: pinBtn.hovered ? Theme.bgSurface : "transparent" }
+                            background: Rectangle { radius: 4; color: moveRowBtn.hovered ? Theme.bgSurface : "transparent" }
                         }
 
                         ToolButton {
-                            id: editBtn
+                            id: menuRowBtn
+                            objectName: "sidebarChatMenuBtn_" + modelData.id
                             Layout.preferredWidth: 22
                             Layout.preferredHeight: 22
                             hoverEnabled: true
                             ToolTip.visible: hovered
-                            ToolTip.text: "Renomear"
-                            onClicked: {
-                                root.renameTargetId = modelData.id;
-                                root.renameTargetTitle = modelData.title;
-                                renameField.text = modelData.title;
-                                renamePopup.open();
-                                renameField.forceActiveFocus();
-                                renameField.selectAll();
-                            }
-                            contentItem: Item {
-                                AppIcon {
-                                    anchors.centerIn: parent
-                                    name: "edit"
-                                    size: 12
-                                    color: editBtn.hovered ? Theme.textPrimary : Theme.textMuted
+                            ToolTip.text: "Ações do chat"
+                            onClicked: root.openChatActionsMenu(modelData.id, modelData.title, modelData.pinned, modelData.projectId, chatRow)
+                            contentItem: Row {
+                                anchors.centerIn: parent
+                                spacing: 2.5
+                                Repeater {
+                                    model: 3
+                                    Rectangle {
+                                        width: 3
+                                        height: 3
+                                        radius: 1.5
+                                        color: menuRowBtn.hovered ? Theme.textPrimary : Theme.textMuted
+                                    }
                                 }
                             }
-                            background: Rectangle { radius: 4; color: editBtn.hovered ? Theme.bgSurface : "transparent" }
-                        }
-
-                        ToolButton {
-                            id: delBtn
-                            Layout.preferredWidth: 22
-                            Layout.preferredHeight: 22
-                            hoverEnabled: true
-                            ToolTip.visible: hovered
-                            ToolTip.text: "Excluir chat"
-                            onClicked: app.deleteChat(modelData.id)
-                            contentItem: Item {
-                                AppIcon {
-                                    anchors.centerIn: parent
-                                    name: "trash"
-                                    size: 12
-                                    color: delBtn.hovered ? Theme.danger : Theme.textMuted
-                                }
-                            }
-                            background: Rectangle { radius: 4; color: delBtn.hovered ? Theme.dangerMuted : "transparent" }
+                            background: Rectangle { radius: 4; color: menuRowBtn.hovered ? Theme.bgSurface : "transparent" }
                         }
                     }
                 }
@@ -684,6 +724,201 @@ GlassSurface {
         parent: root
         x: 12
         y: Math.max(12, footerCard.y - height - 8)
+    }
+
+    // Floating GlassSurface Chat Actions Menu
+    Popup {
+        id: chatActionsMenu
+        objectName: "sidebarChatActionsMenu"
+        parent: Overlay.overlay
+        width: 228
+        padding: 6
+        modal: false
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        background: GlassSurface {
+            variant: "popup"
+            radius: Theme.radiusMd
+            focused: true
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 2
+
+            Button {
+                id: actPinBtn
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                hoverEnabled: true
+                onClicked: {
+                    app.toggleChatPin(root.menuTargetId);
+                    chatActionsMenu.close();
+                }
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: actPinBtn.hovered ? Theme.bgHover : "transparent"
+                }
+                contentItem: RowLayout {
+                    spacing: 8
+                    AppIcon { name: "pin"; size: 13; color: root.menuTargetPinned ? Theme.accent : Theme.textSecondary }
+                    Label {
+                        text: root.menuTargetPinned ? "Desafixar" : "Fixar no topo"
+                        color: Theme.textPrimary
+                        font.pixelSize: 12
+                        Layout.fillWidth: true
+                    }
+                }
+            }
+
+            Button {
+                id: actRenameBtn
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                hoverEnabled: true
+                onClicked: {
+                    chatActionsMenu.close();
+                    root.renameTargetId = root.menuTargetId;
+                    root.renameTargetTitle = root.menuTargetTitle;
+                    renameField.text = root.menuTargetTitle;
+                    renamePopup.open();
+                    renameField.forceActiveFocus();
+                    renameField.selectAll();
+                }
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: actRenameBtn.hovered ? Theme.bgHover : "transparent"
+                }
+                contentItem: RowLayout {
+                    spacing: 8
+                    AppIcon { name: "edit"; size: 13; color: Theme.textSecondary }
+                    Label {
+                        text: "Renomear"
+                        color: Theme.textPrimary
+                        font.pixelSize: 12
+                        Layout.fillWidth: true
+                    }
+                }
+            }
+
+            Button {
+                id: actGenTitleBtn
+                objectName: "chatActionGenTitleBtn"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                hoverEnabled: true
+                enabled: root.qwenOnline && app.titleGeneratingChatId !== root.menuTargetId
+                ToolTip.visible: hovered && !root.qwenOnline
+                ToolTip.text: "Conecte ou ative o Qwen4 para gerar título com IA"
+                onClicked: {
+                    var cid = root.menuTargetId;
+                    chatActionsMenu.close();
+                    app.regenerateChatTitleWithAi(cid);
+                }
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: actGenTitleBtn.hovered && actGenTitleBtn.enabled ? Theme.bgHover : "transparent"
+                }
+                contentItem: RowLayout {
+                    spacing: 8
+                    AppIcon {
+                        name: "sparkles"
+                        size: 13
+                        color: actGenTitleBtn.enabled ? Theme.accentText : Theme.textMuted
+                    }
+                    Label {
+                        text: app.titleGeneratingChatId === root.menuTargetId
+                              ? "Gerando título..."
+                              : "Gerar título com IA"
+                        color: actGenTitleBtn.enabled ? Theme.textPrimary : Theme.textMuted
+                        font.pixelSize: 12
+                        Layout.fillWidth: true
+                    }
+                }
+            }
+
+            Button {
+                id: actMoveBtn
+                objectName: "chatActionMoveBtn"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                hoverEnabled: true
+                onClicked: {
+                    var cid = root.menuTargetId;
+                    var title = root.menuTargetTitle;
+                    var pid = root.menuTargetProjectId;
+                    var curX = chatActionsMenu.x;
+                    var curY = chatActionsMenu.y;
+                    chatActionsMenu.close();
+                    sidebarMovePopover.targetChatId = cid;
+                    sidebarMovePopover.targetChatTitle = title;
+                    sidebarMovePopover.currentProjectId = pid;
+                    var ov = root.Overlay.overlay;
+                    if (ov) {
+                        sidebarMovePopover.x = Math.max(12, Math.min(curX, ov.width - sidebarMovePopover.width - 12));
+                        sidebarMovePopover.y = Math.max(12, Math.min(curY, ov.height - 280));
+                    } else {
+                        sidebarMovePopover.x = Math.max(12, curX);
+                        sidebarMovePopover.y = Math.max(12, curY);
+                    }
+                    sidebarMovePopover.open();
+                }
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: actMoveBtn.hovered ? Theme.bgHover : "transparent"
+                }
+                contentItem: RowLayout {
+                    spacing: 8
+                    AppIcon { name: "folder"; size: 13; color: Theme.textSecondary }
+                    Label {
+                        text: "Mover para projeto..."
+                        color: Theme.textPrimary
+                        font.pixelSize: 12
+                        Layout.fillWidth: true
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                Layout.topMargin: 2
+                Layout.bottomMargin: 2
+                color: Theme.borderSubtle
+            }
+
+            Button {
+                id: actDelBtn
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                hoverEnabled: true
+                onClicked: {
+                    var cid = root.menuTargetId;
+                    chatActionsMenu.close();
+                    app.deleteChat(cid);
+                }
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: actDelBtn.hovered ? Theme.dangerMuted : "transparent"
+                }
+                contentItem: RowLayout {
+                    spacing: 8
+                    AppIcon { name: "trash"; size: 13; color: Theme.danger }
+                    Label {
+                        text: "Excluir chat"
+                        color: Theme.danger
+                        font.pixelSize: 12
+                        Layout.fillWidth: true
+                    }
+                }
+            }
+        }
+    }
+
+    MoveChatPopover {
+        id: sidebarMovePopover
+        objectName: "sidebarMoveChatPopover"
+        parent: Overlay.overlay
     }
 
     // Rename Chat Dialog

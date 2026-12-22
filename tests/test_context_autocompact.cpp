@@ -228,6 +228,9 @@ private slots:
             if (req.methodPath.contains(QStringLiteral("/v1/trim"))) {
                 return {200, "application/json", {"{\"status\":\"ok\"}"}};
             }
+            if (!req.body.value(QStringLiteral("stream")).toBool(true)) {
+                return {200, "application/json", {"{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Passos do Agente\"}}]}"}};
+            }
             const int i = stepIdx++;
             if (i < 5) {
                 return {200, "text/event-stream", {
@@ -629,6 +632,9 @@ private slots:
         FlexibleMockServer server([&](const RecordedRequest& req) -> FlexibleMockServer::Response {
             if (req.methodPath.contains(QStringLiteral("/v1/trim"))) {
                 return {200, "application/json", {"{\"status\":\"ok\"}"}};
+            }
+            if (!req.body.value(QStringLiteral("stream")).toBool(true)) {
+                return {200, "application/json", {"{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Teste Fallback Compactação\"}}]}"}};
             }
             if (isCompactionSummaryRequest(req)) {
                 if (hangSummary) {
@@ -1162,6 +1168,9 @@ private slots:
             if (req.methodPath.contains(QStringLiteral("/v1/trim"))) {
                 return {200, "application/json", {"{\"status\":\"ok\"}"}};
             }
+            if (!req.body.value(QStringLiteral("stream")).toBool(true)) {
+                return {200, "application/json", {"{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Teste Fallback Compactação\"}}]}"}};
+            }
             if (isCompactionSummaryRequest(req)) {
                 ++summaryReqs;
                 // Simulate HTTP 500 mid-agent to prove even failing mid-agent summary resumes step 2 cleanly!
@@ -1247,6 +1256,9 @@ private slots:
         FlexibleMockServer server([&](const RecordedRequest& req) -> FlexibleMockServer::Response {
             if (req.methodPath.contains(QStringLiteral("/v1/trim"))) {
                 return {200, "application/json", {"{\"status\":\"ok\"}"}};
+            }
+            if (!req.body.value(QStringLiteral("stream")).toBool(true)) {
+                return {200, "application/json", {"{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Teste Fallback Compactação\"}}]}"}};
             }
             if (isCompactionSummaryRequest(req)) {
                 const QString summary = QStringLiteral(
@@ -1357,6 +1369,9 @@ private slots:
         FlexibleMockServer server([&](const RecordedRequest& req) -> FlexibleMockServer::Response {
             if (req.methodPath.contains(QStringLiteral("/v1/trim"))) {
                 return {200, "application/json", {"{\"status\":\"ok\"}"}};
+            }
+            if (!req.body.value(QStringLiteral("stream")).toBool(true)) {
+                return {200, "application/json", {"{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Teste Fallback Compactação\"}}]}"}};
             }
             if (isCompactionSummaryRequest(req)) {
                 ++summaryReqs;

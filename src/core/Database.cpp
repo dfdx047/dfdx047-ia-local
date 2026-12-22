@@ -141,6 +141,8 @@ bool Database::initSchema()
             compaction_count INTEGER NOT NULL DEFAULT 0,
             last_compacted_at TEXT NOT NULL DEFAULT '',
             pinned INTEGER NOT NULL DEFAULT 0,
+            title_manual INTEGER NOT NULL DEFAULT 0,
+            title_generated INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -264,6 +266,8 @@ bool Database::initSchema()
     sqlite3_exec(m_db, "ALTER TABLE projects ADD COLUMN instructions TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
     sqlite3_exec(m_db, "ALTER TABLE projects ADD COLUMN context_files_json TEXT NOT NULL DEFAULT '[]';", nullptr, nullptr, nullptr);
     sqlite3_exec(m_db, "ALTER TABLE projects ADD COLUMN default_execution_mode TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE chats ADD COLUMN title_manual INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE chats ADD COLUMN title_generated INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
     return true;
 }
 
@@ -376,8 +380,8 @@ int64_t Database::createChat(const ChatRecord& c)
 {
     const QString now = utcNowIso();
     StmtGuard g;
-    const char* sql = "INSERT INTO chats(project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, artifacts_enabled, md_summary_enabled, context_limit, last_prompt_tokens, last_completion_tokens, context_tokens_used, compacted_before_message_id, compaction_summary, compaction_count, last_compacted_at, pinned, created_at, updated_at) "
-                      "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+    const char* sql = "INSERT INTO chats(project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, artifacts_enabled, md_summary_enabled, context_limit, last_prompt_tokens, last_completion_tokens, context_tokens_used, compacted_before_message_id, compaction_summary, compaction_count, last_compacted_at, pinned, title_manual, title_generated, created_at, updated_at) "
+                      "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return 0;
     bindOptInt64(g.stmt, 1, c.projectId);
     bindText(g.stmt, 2, c.title.isEmpty() ? QStringLiteral("Novo Chat") : c.title);
@@ -397,8 +401,10 @@ int64_t Database::createChat(const ChatRecord& c)
     sqlite3_bind_int(g.stmt, 16, qMax(0, c.compactionCount));
     bindText(g.stmt, 17, c.lastCompactedAt);
     sqlite3_bind_int(g.stmt, 18, c.pinned ? 1 : 0);
-    bindText(g.stmt, 19, now);
-    bindText(g.stmt, 20, now);
+    sqlite3_bind_int(g.stmt, 19, c.titleManual ? 1 : 0);
+    sqlite3_bind_int(g.stmt, 20, c.titleGenerated ? 1 : 0);
+    bindText(g.stmt, 21, now);
+    bindText(g.stmt, 22, now);
     if (sqlite3_step(g.stmt) != SQLITE_DONE) return 0;
     return sqlite3_last_insert_rowid(m_db);
 }
@@ -406,7 +412,7 @@ int64_t Database::createChat(const ChatRecord& c)
 bool Database::updateChat(const ChatRecord& c)
 {
     StmtGuard g;
-    const char* sql = "UPDATE chats SET project_id=?, title=?, memory_mode_override=?, reasoning_effort=?, web_search_enabled=?, agent_mode_enabled=?, execution_mode=?, artifacts_enabled=?, md_summary_enabled=?, context_limit=?, last_prompt_tokens=?, last_completion_tokens=?, context_tokens_used=?, compacted_before_message_id=?, compaction_summary=?, compaction_count=?, last_compacted_at=?, pinned=?, updated_at=? WHERE id=?;";
+    const char* sql = "UPDATE chats SET project_id=?, title=?, memory_mode_override=?, reasoning_effort=?, web_search_enabled=?, agent_mode_enabled=?, execution_mode=?, artifacts_enabled=?, md_summary_enabled=?, context_limit=?, last_prompt_tokens=?, last_completion_tokens=?, context_tokens_used=?, compacted_before_message_id=?, compaction_summary=?, compaction_count=?, last_compacted_at=?, pinned=?, title_manual=?, title_generated=?, updated_at=? WHERE id=?;";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
     bindOptInt64(g.stmt, 1, c.projectId);
     bindText(g.stmt, 2, c.title);
@@ -426,9 +432,121 @@ bool Database::updateChat(const ChatRecord& c)
     sqlite3_bind_int(g.stmt, 16, qMax(0, c.compactionCount));
     bindText(g.stmt, 17, c.lastCompactedAt);
     sqlite3_bind_int(g.stmt, 18, c.pinned ? 1 : 0);
-    bindText(g.stmt, 19, utcNowIso());
-    sqlite3_bind_int64(g.stmt, 20, c.id);
+    sqlite3_bind_int(g.stmt, 19, c.titleManual ? 1 : 0);
+    sqlite3_bind_int(g.stmt, 20, c.titleGenerated ? 1 : 0);
+    bindText(g.stmt, 21, utcNowIso());
+    sqlite3_bind_int64(g.stmt, 22, c.id);
     return sqlite3_step(g.stmt) == SQLITE_DONE;
+}
+
+bool Database::updateChatTitle(int64_t chatId, const QString& title, bool titleManual, bool titleGenerated)
+{
+    if (!m_db || chatId <= 0) return false;
+    const QString trimmed = title.trimmed();
+    if (trimmed.isEmpty()) return false;
+    StmtGuard g;
+    const char* sql = "UPDATE chats SET title=?, title_manual=?, title_generated=?, updated_at=? WHERE id=?;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
+    bindText(g.stmt, 1, trimmed);
+    sqlite3_bind_int(g.stmt, 2, titleManual ? 1 : 0);
+    sqlite3_bind_int(g.stmt, 3, titleGenerated ? 1 : 0);
+    bindText(g.stmt, 4, utcNowIso());
+    sqlite3_bind_int64(g.stmt, 5, chatId);
+    return sqlite3_step(g.stmt) == SQLITE_DONE;
+}
+
+bool Database::moveChatToProject(int64_t chatId, std::optional<int64_t> targetProjectId)
+{
+    if (!m_db || chatId <= 0) {
+        m_lastError = QStringLiteral("Chat inválido");
+        return false;
+    }
+
+    const auto chatOpt = getChat(chatId);
+    if (!chatOpt.has_value()) {
+        m_lastError = QStringLiteral("Chat não encontrado");
+        return false;
+    }
+
+    if (targetProjectId.has_value()) {
+        if (*targetProjectId <= 0) {
+            targetProjectId.reset();
+        } else if (!getProject(*targetProjectId).has_value()) {
+            m_lastError = QStringLiteral("Projeto de destino não encontrado");
+            return false;
+        }
+    }
+
+    // Safe no-op when chat is already in the target destination
+    if (chatOpt->projectId == targetProjectId) {
+        return true;
+    }
+
+    const QString now = utcNowIso();
+    if (!execSimple("BEGIN IMMEDIATE;")) {
+        return false;
+    }
+
+    bool ok = true;
+    {
+        StmtGuard g;
+        const char* sql = "UPDATE chats SET project_id=?, updated_at=? WHERE id=?;";
+        if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) {
+            ok = false;
+        } else {
+            bindOptInt64(g.stmt, 1, targetProjectId);
+            bindText(g.stmt, 2, now);
+            sqlite3_bind_int64(g.stmt, 3, chatId);
+            if (sqlite3_step(g.stmt) != SQLITE_DONE) {
+                ok = false;
+            }
+        }
+    }
+
+    if (ok) {
+        StmtGuard g;
+        const char* sql = "UPDATE artifacts SET project_id=?, updated_at=? WHERE chat_id=?;";
+        if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) {
+            ok = false;
+        } else {
+            bindOptInt64(g.stmt, 1, targetProjectId);
+            bindText(g.stmt, 2, now);
+            sqlite3_bind_int64(g.stmt, 3, chatId);
+            if (sqlite3_step(g.stmt) != SQLITE_DONE) {
+                ok = false;
+            }
+        }
+    }
+
+    if (!ok || !execSimple("COMMIT;")) {
+        m_lastError = QString::fromUtf8(sqlite3_errmsg(m_db));
+        execSimple("ROLLBACK;");
+        return false;
+    }
+    return true;
+}
+
+bool Database::moveChatToProject(const QString& chatId, const QString& targetProjectId)
+{
+    bool chatOk = false;
+    const int64_t cid = chatId.trimmed().toLongLong(&chatOk);
+    if (!chatOk || cid <= 0) {
+        m_lastError = QStringLiteral("ID de chat inválido");
+        return false;
+    }
+
+    const QString targetTrim = targetProjectId.trimmed();
+    std::optional<int64_t> targetOpt;
+    if (!targetTrim.isEmpty() && targetTrim != QStringLiteral("0")) {
+        bool projOk = false;
+        const int64_t pid = targetTrim.toLongLong(&projOk);
+        if (!projOk || pid < 0) {
+            m_lastError = QStringLiteral("ID de projeto inválido");
+            return false;
+        }
+        if (pid > 0) targetOpt = pid;
+    }
+    return moveChatToProject(cid, targetOpt);
 }
 
 bool Database::updateChatContextUsage(int64_t chatId, int promptTokens, int completionTokens, int contextTokensUsed)
@@ -552,13 +670,13 @@ QVector<ChatRecord> Database::listChats(std::optional<int64_t> projectId, bool o
     StmtGuard g;
     const char* sql = nullptr;
     if (onlyStandalone) {
-        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, artifacts_enabled, md_summary_enabled, context_limit, last_prompt_tokens, last_completion_tokens, context_tokens_used, compacted_before_message_id, compaction_summary, compaction_count, last_compacted_at, pinned, created_at, updated_at "
+        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, artifacts_enabled, md_summary_enabled, context_limit, last_prompt_tokens, last_completion_tokens, context_tokens_used, compacted_before_message_id, compaction_summary, compaction_count, last_compacted_at, pinned, title_manual, title_generated, created_at, updated_at "
               "FROM chats WHERE project_id IS NULL ORDER BY pinned DESC, updated_at DESC, id DESC;";
     } else if (projectId.has_value()) {
-        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, artifacts_enabled, md_summary_enabled, context_limit, last_prompt_tokens, last_completion_tokens, context_tokens_used, compacted_before_message_id, compaction_summary, compaction_count, last_compacted_at, pinned, created_at, updated_at "
+        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, artifacts_enabled, md_summary_enabled, context_limit, last_prompt_tokens, last_completion_tokens, context_tokens_used, compacted_before_message_id, compaction_summary, compaction_count, last_compacted_at, pinned, title_manual, title_generated, created_at, updated_at "
               "FROM chats WHERE project_id=? ORDER BY pinned DESC, updated_at DESC, id DESC;";
     } else {
-        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, artifacts_enabled, md_summary_enabled, context_limit, last_prompt_tokens, last_completion_tokens, context_tokens_used, compacted_before_message_id, compaction_summary, compaction_count, last_compacted_at, pinned, created_at, updated_at "
+        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, artifacts_enabled, md_summary_enabled, context_limit, last_prompt_tokens, last_completion_tokens, context_tokens_used, compacted_before_message_id, compaction_summary, compaction_count, last_compacted_at, pinned, title_manual, title_generated, created_at, updated_at "
               "FROM chats ORDER BY pinned DESC, updated_at DESC, id DESC;";
     }
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return out;
@@ -586,8 +704,10 @@ QVector<ChatRecord> Database::listChats(std::optional<int64_t> projectId, bool o
         c.compactionCount = sqlite3_column_int(g.stmt, 16);
         c.lastCompactedAt = colText(g.stmt, 17);
         c.pinned = sqlite3_column_int(g.stmt, 18) != 0;
-        c.createdAt = colText(g.stmt, 19);
-        c.updatedAt = colText(g.stmt, 20);
+        c.titleManual = sqlite3_column_int(g.stmt, 19) != 0;
+        c.titleGenerated = sqlite3_column_int(g.stmt, 20) != 0;
+        c.createdAt = colText(g.stmt, 21);
+        c.updatedAt = colText(g.stmt, 22);
         out.append(c);
     }
     return out;
@@ -596,7 +716,7 @@ QVector<ChatRecord> Database::listChats(std::optional<int64_t> projectId, bool o
 std::optional<ChatRecord> Database::getChat(int64_t chatId)
 {
     StmtGuard g;
-    const char* sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, artifacts_enabled, md_summary_enabled, context_limit, last_prompt_tokens, last_completion_tokens, context_tokens_used, compacted_before_message_id, compaction_summary, compaction_count, last_compacted_at, pinned, created_at, updated_at "
+    const char* sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, artifacts_enabled, md_summary_enabled, context_limit, last_prompt_tokens, last_completion_tokens, context_tokens_used, compacted_before_message_id, compaction_summary, compaction_count, last_compacted_at, pinned, title_manual, title_generated, created_at, updated_at "
                       "FROM chats WHERE id=?;";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return std::nullopt;
     sqlite3_bind_int64(g.stmt, 1, chatId);
@@ -621,8 +741,10 @@ std::optional<ChatRecord> Database::getChat(int64_t chatId)
     c.compactionCount = sqlite3_column_int(g.stmt, 16);
     c.lastCompactedAt = colText(g.stmt, 17);
     c.pinned = sqlite3_column_int(g.stmt, 18) != 0;
-    c.createdAt = colText(g.stmt, 19);
-    c.updatedAt = colText(g.stmt, 20);
+    c.titleManual = sqlite3_column_int(g.stmt, 19) != 0;
+    c.titleGenerated = sqlite3_column_int(g.stmt, 20) != 0;
+    c.createdAt = colText(g.stmt, 21);
+    c.updatedAt = colText(g.stmt, 22);
     return c;
 }
 
