@@ -684,6 +684,10 @@ void AgentRunner::executeCurrentTool()
         out = execExportFile(args, meta);
         ok = !out.startsWith(QStringLiteral("[Erro]"));
         summary = ok ? meta.value(QStringLiteral("summaryText")).toString(QStringLiteral("Arquivo exportado")) : QStringLiteral("Erro na exportação");
+    } else if (st.name == QStringLiteral("present_image")) {
+        out = execPresentImage(args, meta);
+        ok = !out.startsWith(QStringLiteral("[Erro]"));
+        summary = ok ? meta.value(QStringLiteral("summaryText")).toString(QStringLiteral("Imagem anexada")) : QStringLiteral("Erro ao exibir imagem");
     } else {
         ok = false;
         summary = QStringLiteral("Ferramenta desconhecida");
@@ -964,6 +968,14 @@ QString AgentRunner::execArtifact(const QJsonObject& args, QJsonObject& metaOut)
 
 QString AgentRunner::execExportFile(const QJsonObject& args, QJsonObject& metaOut) const
 {
+    const QString sourcePath = args.value(QStringLiteral("source_path")).toString().trimmed();
+    if (!sourcePath.isEmpty()) {
+        QJsonObject imgArgs;
+        imgArgs.insert(QStringLiteral("path"), sourcePath);
+        imgArgs.insert(QStringLiteral("title"), args.value(QStringLiteral("title")).toString());
+        return execPresentImage(imgArgs, metaOut);
+    }
+
     if (!m_artifacts || !m_artifacts->exporter()) {
         return QStringLiteral("[Erro] FileExporter indisponível.");
     }
@@ -1008,15 +1020,61 @@ QString AgentRunner::execExportFile(const QJsonObject& args, QJsonObject& metaOu
         return QStringLiteral("[Erro] ") + res.message;
     }
 
+    const QString fmtLower = res.format.toLower();
+    const bool isImg = (fmtLower == QStringLiteral("png") || fmtLower == QStringLiteral("jpg")
+                        || fmtLower == QStringLiteral("jpeg") || fmtLower == QStringLiteral("webp"));
     metaOut.insert(QStringLiteral("cardType"), QStringLiteral("export"));
+    metaOut.insert(QStringLiteral("isImage"), isImg);
     metaOut.insert(QStringLiteral("filePath"), res.filePath);
     metaOut.insert(QStringLiteral("fileName"), res.fileName);
+    metaOut.insert(QStringLiteral("title"), title.isEmpty() ? res.fileName : title);
     metaOut.insert(QStringLiteral("sizeText"), res.sizeText);
     metaOut.insert(QStringLiteral("format"), res.format);
     metaOut.insert(QStringLiteral("summaryText"), QStringLiteral("%1 (%2)").arg(res.fileName, res.sizeText));
 
     return QStringLiteral("ok=true\nfile_path=%1\nfile_name=%2\nsize=%3\nformat=%4\nmessage=%5")
         .arg(res.filePath, res.fileName, res.sizeText, res.format, res.message);
+}
+
+QString AgentRunner::execPresentImage(const QJsonObject& args, QJsonObject& metaOut) const
+{
+    QString rawPath = args.value(QStringLiteral("path")).toString().trimmed();
+    if (rawPath.isEmpty()) {
+        return QStringLiteral("[Erro] Informe o parâmetro 'path' com o caminho da imagem.");
+    }
+    if (rawPath.startsWith(QStringLiteral("file://"))) {
+        rawPath = QUrl(rawPath).toLocalFile();
+    }
+    QFileInfo fi(rawPath);
+    if (fi.isRelative() && !m_ctx.workingDir.isEmpty()) {
+        fi = QFileInfo(QDir(m_ctx.workingDir).filePath(rawPath));
+    }
+    if (!fi.exists() || !fi.isFile()) {
+        return QStringLiteral("[Erro] Imagem não encontrada: %1").arg(fi.absoluteFilePath());
+    }
+    const QString ext = fi.suffix().toLower();
+    if (ext != QStringLiteral("png") && ext != QStringLiteral("jpg")
+        && ext != QStringLiteral("jpeg") && ext != QStringLiteral("webp")) {
+        return QStringLiteral("[Erro] Formato não suportado para preview inline (.%1). Use png, jpg, jpeg ou webp.").arg(ext);
+    }
+
+    const qint64 bytes = fi.size();
+    const QString sizeText = (bytes >= 1024 * 1024)
+        ? QStringLiteral("%1 MB").arg(static_cast<double>(bytes) / (1024.0 * 1024.0), 0, 'f', 2)
+        : QStringLiteral("%1 KB").arg(qMax<qint64>(1, bytes / 1024));
+    const QString title = args.value(QStringLiteral("title")).toString().trimmed();
+
+    metaOut.insert(QStringLiteral("cardType"), QStringLiteral("export"));
+    metaOut.insert(QStringLiteral("isImage"), true);
+    metaOut.insert(QStringLiteral("filePath"), fi.absoluteFilePath());
+    metaOut.insert(QStringLiteral("fileName"), fi.fileName());
+    metaOut.insert(QStringLiteral("title"), title.isEmpty() ? fi.fileName() : title);
+    metaOut.insert(QStringLiteral("sizeText"), sizeText);
+    metaOut.insert(QStringLiteral("format"), ext.toUpper());
+    metaOut.insert(QStringLiteral("summaryText"), QStringLiteral("%1 (%2)").arg(fi.fileName(), sizeText));
+
+    return QStringLiteral("ok=true\nfile_path=%1\nfile_name=%2\nsize=%3\nformat=%4\ninline_preview=true")
+        .arg(fi.absoluteFilePath(), fi.fileName(), sizeText, ext.toUpper());
 }
 
 } // namespace dfdx

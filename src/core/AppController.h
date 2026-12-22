@@ -7,6 +7,7 @@
 #include "core/Database.h"
 #include "core/MemoryManager.h"
 #include "core/MessageModel.h"
+#include "network/HubClient.h"
 #include "network/LlmClient.h"
 #include "platform/PlatformBridge.h"
 
@@ -57,6 +58,8 @@ class AppController : public QObject {
     Q_PROPERTY(QString turnPhase READ turnPhaseName NOTIFY turnPhaseChanged)
 
     Q_PROPERTY(bool isGenerating READ isGenerating NOTIFY generatingChanged)
+    Q_PROPERTY(bool switchingToQwen READ switchingToQwen NOTIFY engineSwitchChanged)
+    Q_PROPERTY(QString engineSwitchStatus READ engineSwitchStatus NOTIFY engineSwitchChanged)
     Q_PROPERTY(double liveTokPerSec READ liveTokPerSec NOTIFY liveMetricsChanged)
     Q_PROPERTY(qint64 liveElapsedMs READ liveElapsedMs NOTIFY liveMetricsChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY errorChanged)
@@ -83,6 +86,10 @@ public:
                            ArtifactManager* artifacts = nullptr,
                            ActivityTracker* activity = nullptr,
                            QObject* parent = nullptr);
+
+    void setHubClient(HubClient* hub);
+    bool switchingToQwen() const { return m_switchingToQwen; }
+    QString engineSwitchStatus() const { return m_engineSwitchStatus; }
 
     QString buildSystemPrompt() const;
 
@@ -224,6 +231,7 @@ signals:
     void errorChanged();
     void agentPauseChanged();
     void queuedMessagesChanged();
+    void engineSwitchChanged();
     void scrollToBottomRequested();
     void attachmentsPrepared(const QVariantList& attachments);
 
@@ -307,6 +315,9 @@ private:
     void closeOpenTextAndReasoningSegments();
     void pauseAgentTurn(const QString& reason, bool canContinue);
     void clearAgentPauseState();
+    void beginQwenAutoSwitch(int64_t pendingUserMessageId);
+    void pollQwenSwitchReady();
+    void cancelQwenAutoSwitch();
     bool checkStreamingRepetitionLoop();
     void scheduleDrainQueuedMessage();
     void drainNextQueuedMessage(int64_t expectedChatId);
@@ -320,6 +331,12 @@ private:
     AgentRunner* m_agent = nullptr;
     ArtifactManager* m_artifacts = nullptr;
     ActivityTracker* m_activity = nullptr;
+    HubClient* m_hub = nullptr;
+    QTimer m_qwenSwitchTimer;
+    bool m_switchingToQwen = false;
+    QString m_engineSwitchStatus;
+    int64_t m_pendingSwitchUserMsgId = 0;
+    int m_qwenSwitchTicks = 0;
 
     QVariantList m_projects;
     QVariantList m_standaloneChats;

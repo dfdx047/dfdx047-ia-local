@@ -1,0 +1,62 @@
+#!/bin/bash
+set -euo pipefail
+
+BASE_DIR="/mnt/jogos/IA Local"
+STATE_FILE="${BASE_DIR}/configs/active_engine.json"
+
+stop_proc() {
+  local label="$1"
+  local mode="$2"
+  local pattern="$3"
+  local pgrep_flag="-x"
+  if [ "${mode}" = "full" ]; then
+    pgrep_flag="-f"
+  fi
+
+  if pgrep "${pgrep_flag}" "${pattern}" >/dev/null 2>&1; then
+    echo "[ia-stop] Encerrando instância ativa de ${label}..."
+    pkill -TERM "${pgrep_flag}" "${pattern}" 2>/dev/null || true
+    for _ in $(seq 1 25); do
+      if ! pgrep "${pgrep_flag}" "${pattern}" >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.4
+    done
+    if pgrep "${pgrep_flag}" "${pattern}" >/dev/null 2>&1; then
+      echo "[ia-stop] Forçando término (SIGKILL) de ${label}..."
+      pkill -KILL "${pgrep_flag}" "${pattern}" 2>/dev/null || true
+      sleep 1
+    fi
+    sleep 0.5
+    return 0
+  fi
+  return 1
+}
+
+STOPPED_ANY=0
+if stop_proc "basalt_watch_updates" "full" "basalt_watch_updates\.py"; then STOPPED_ANY=1; fi
+if stop_proc "llama-server" "exact" "llama-server"; then STOPPED_ANY=1; fi
+if stop_proc "basalt serve.server" "full" "python.*-m serve\.server"; then STOPPED_ANY=1; fi
+if stop_proc "basalt-vision" "exact" "basalt-vision"; then STOPPED_ANY=1; fi
+if stop_proc "basalt" "exact" "basalt"; then STOPPED_ANY=1; fi
+if stop_proc "sd-server" "exact" "sd-server"; then STOPPED_ANY=1; fi
+if stop_proc "acestep-api" "full" "bin/acestep-api"; then STOPPED_ANY=1; fi
+if stop_proc "acestep.api_server" "full" "acestep\.api_server"; then STOPPED_ANY=1; fi
+if stop_proc "acestep-gradio" "full" "acestep_v15_pipeline"; then STOPPED_ANY=1; fi
+
+mkdir -p "$(dirname "${STATE_FILE}")"
+cat > "${STATE_FILE}" <<EOF
+{"engine":"offline","profile":"","port":0,"updated_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+EOF
+
+if [ "${STOPPED_ANY}" -eq 0 ]; then
+  echo "[ia-stop] Nenhuma instância ativa de motores IA encontrada."
+fi
+
+if command -v nvidia-smi >/dev/null 2>&1; then
+  VRAM_INFO=$(nvidia-smi --query-gpu=memory.used,memory.free,memory.total --format=csv,noheader,nounits | head -n 1)
+  USED=$(echo "${VRAM_INFO}" | awk -F',' '{gsub(/ /,"",$1); print $1}')
+  FREE=$(echo "${VRAM_INFO}" | awk -F',' '{gsub(/ /,"",$2); print $2}')
+  TOTAL=$(echo "${VRAM_INFO}" | awk -F',' '{gsub(/ /,"",$3); print $3}')
+  echo "[ia-stop] VRAM GPU: ${USED} MiB usada | ${FREE} MiB livre | ${TOTAL} MiB total"
+fi

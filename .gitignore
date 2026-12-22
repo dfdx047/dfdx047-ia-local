@@ -4,12 +4,45 @@ build-*/
 build-pkg/
 cmake-build-*/
 
-# Local runtime data and backups
+# Local runtime data, caches, logs, exports, benchmarks & reports
 data/
 backups/
+cache/
+logs/
+exports/
+benchmarks/
+relatorios/
 *.db
 *.db-wal
 *.db-shm
+*.log
+
+# Python virtual environments
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Secrets, tokens & credentials (NEVER commit)
+hub_token
+.env
+.env.*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+*secret*
+*token*
+
+# Large AI model weights (NEVER commit)
+*.basalt
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.onnx
 
 # Arch packaging artifacts
 packaging/arch/pkg/

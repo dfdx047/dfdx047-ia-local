@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(dfdx047-ai VERSION 1.1.0 LANGUAGES CXX)
+project(dfdx047-ai VERSION 1.1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,6 +10,7 @@ set(CMAKE_AUTORCC ON)
 find_package(Qt6 6.5 REQUIRED COMPONENTS
     Core
     Gui
+    Widgets
     Quick
     QuickControls2
     Network
@@ -51,6 +52,8 @@ set(DFDX_CORE_SOURCES
     src/core/AppController.cpp
     src/platform/PlatformBridge.h
     src/platform/PlatformBridge.cpp
+    src/platform/NativeFileDialog.h
+    src/platform/NativeFileDialog.cpp
     src/platform/LinuxPlatform.h
     src/platform/LinuxPlatform.cpp
     src/platform/MacPlatform.h
@@ -94,6 +97,7 @@ target_include_directories(dfdx047_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(dfdx047_core PUBLIC
     Qt6::Core
     Qt6::Gui
+    Qt6::Widgets
     Qt6::Quick
     Qt6::Network
     Qt6::Multimedia

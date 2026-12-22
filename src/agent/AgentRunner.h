@@ -98,6 +98,7 @@ private:
     QString execSaveMemory(const QJsonObject& args) const;
     QString execArtifact(const QJsonObject& args, QJsonObject& metaOut) const;
     QString execExportFile(const QJsonObject& args, QJsonObject& metaOut) const;
+    QString execPresentImage(const QJsonObject& args, QJsonObject& metaOut) const;
 
     MemoryManager* m_memory = nullptr;
     WebTools* m_web = nullptr;

@@ -1,7 +1,6 @@
 import DFDX047
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtMultimedia
 
@@ -14,7 +13,7 @@ Item {
     property int subTab: 0
     readonly property bool narrow: root.width < 820
 
-    // Collapsible Advanced sections (closed by default for ultra-clean UI)
+    // Collapsible Advanced sections (closed by default)
     property bool imgAdvOpen: false
     property bool vidAdvOpen: false
     property bool musAdvOpen: false
@@ -51,17 +50,18 @@ Item {
     property int vidSteps: 16
     property double vidCfg: 5.0
     property double vidFlowShift: 5.0
+    property string vidSampler: "euler"
+    property string vidScheduler: "discrete"
     property int vidSeed: -1
     property string vidFormat: "mp4"
+    property bool vidLoop: true
+    property bool vidMuted: false
 
-    // Music state (ACE-Step 1.5)
-    property bool musInstrumental: true
-    property string musProfile: "acestep-turbo"
-    property string musPrompt: ""
-    property string musLyrics: "[verse]\n\n[chorus]\n"
+    // Music state (100% Instrumental · ACE-Step 1.5 XL 4B)
     property int musDuration: 30
     property int musBpm: 118
     property string musKeyScale: "Auto"
+    property string musPrompt: ""
     property int musBatch: 1
     property int musSteps: 8
     property double musGuidance: 7.0
@@ -70,12 +70,40 @@ Item {
     property string musFormat: "wav"
     property string musExportStatus: ""
 
+    // Valid profiles per mode (z-image-turbo is NEVER listed in Edit mode)
+    readonly property var currentImgProfiles: studio.imageProfilesForMode(root.imgMode)
+
+    readonly property string neededEngine: subTab === 0 ? "image" : (subTab === 1 ? "video" : "music")
+    readonly property string neededProfile: subTab === 0
+                                            ? studio.normalizeImageProfileForMode(root.imgMode, root.imgProfile)
+                                            : (subTab === 1 ? "wan22" : "acestep-xl")
+    readonly property bool engineReady: hubClient.activeEngine === neededEngine
+                                        && (subTab !== 0 || hubClient.activeProfile === neededProfile)
+                                        && hubClient.activeHealthy
+
+    function isValidDropImage(urlStr) {
+        var s = String(urlStr || "").toLowerCase();
+        return s.endsWith(".png") || s.endsWith(".jpg") || s.endsWith(".jpeg") || s.endsWith(".webp");
+    }
+
+    function urlToLocalPath(urlStr) {
+        var s = String(urlStr || "");
+        if (s.indexOf("file://") === 0) s = decodeURIComponent(s.slice(7));
+        return s;
+    }
+
+    function setImgModeSafe(mode) {
+        imgMode = mode;
+        imgProfile = studio.normalizeImageProfileForMode(mode, imgProfile);
+        applyImgQuality(imgQuality);
+    }
+
     function loadPrefs() {
         try {
             var p = JSON.parse(studio.prefsJson);
             if (p.image) {
                 imgMode = p.image.mode || imgMode;
-                imgProfile = p.image.profile || imgProfile;
+                imgProfile = studio.normalizeImageProfileForMode(imgMode, p.image.profile || imgProfile);
                 imgQuality = p.image.qualityPreset || imgQuality;
                 imgWidth = p.image.width || imgWidth;
                 imgHeight = p.image.height || imgHeight;
@@ -100,13 +128,13 @@ Item {
                 vidSteps = p.video.steps || vidSteps;
                 vidCfg = (p.video.cfgScale !== undefined) ? p.video.cfgScale : vidCfg;
                 vidFlowShift = (p.video.flowShift !== undefined) ? p.video.flowShift : vidFlowShift;
+                vidSampler = p.video.sampler || "euler";
+                vidScheduler = p.video.scheduler || "discrete";
                 vidSeed = (p.video.seed !== undefined) ? p.video.seed : -1;
                 vidFormat = p.video.outputFormat || vidFormat;
                 vidNegPrompt = p.video.negativePrompt || "";
             }
             if (p.music) {
-                musInstrumental = (p.music.instrumental !== undefined) ? p.music.instrumental : true;
-                musProfile = p.music.profile || musProfile;
                 musDuration = p.music.duration || musDuration;
                 musBpm = (p.music.bpm !== undefined) ? p.music.bpm : 118;
                 musKeyScale = p.music.keyScale || "Auto";
@@ -132,14 +160,13 @@ Item {
             video: {
                 mode: vidMode, qualityPreset: vidQuality, width: vidWidth, height: vidHeight,
                 frames: vidFrames, fps: vidFps, steps: vidSteps, cfgScale: vidCfg,
-                flowShift: vidFlowShift, seed: vidSeed, outputFormat: vidFormat,
-                negativePrompt: vidNegPrompt
+                flowShift: vidFlowShift, sampler: vidSampler, scheduler: vidScheduler,
+                seed: vidSeed, outputFormat: vidFormat, negativePrompt: vidNegPrompt
             },
             music: {
-                instrumental: musInstrumental, profile: musProfile, duration: musDuration,
-                bpm: musBpm, keyScale: musKeyScale, batchSize: musBatch, steps: musSteps,
-                guidanceScale: musGuidance, temperature: musTemp, seed: musSeed,
-                audioFormat: musFormat
+                duration: musDuration, bpm: musBpm, keyScale: musKeyScale,
+                batchSize: musBatch, steps: musSteps, guidanceScale: musGuidance,
+                temperature: musTemp, seed: musSeed, audioFormat: musFormat
             }
         };
         studio.savePrefsJson(JSON.stringify(obj));
@@ -149,14 +176,11 @@ Item {
         imgQuality = preset;
         var isFlux = (imgProfile === "flux-klein");
         if (preset === "fast") {
-            imgSteps = isFlux ? 4 : 6;
-            imgCfg = 1.0;
+            imgSteps = isFlux ? 4 : 6; imgCfg = 1.0;
         } else if (preset === "balanced") {
-            imgSteps = isFlux ? 4 : 9;
-            imgCfg = 1.0;
+            imgSteps = isFlux ? 4 : 9; imgCfg = 1.0;
         } else {
-            imgSteps = isFlux ? 6 : 12;
-            imgCfg = 1.0;
+            imgSteps = isFlux ? 6 : 12; imgCfg = 1.0;
         }
         persistPrefs();
     }
@@ -185,9 +209,9 @@ Item {
             vidMode = defs.video.mode; vidQuality = defs.video.qualityPreset; vidWidth = defs.video.width;
             vidHeight = defs.video.height; vidFrames = defs.video.frames; vidFps = defs.video.fps;
             vidSteps = defs.video.steps; vidCfg = defs.video.cfgScale; vidFlowShift = defs.video.flowShift;
+            vidSampler = defs.video.sampler || "euler"; vidScheduler = defs.video.scheduler || "discrete";
             vidSeed = defs.video.seed; vidFormat = defs.video.outputFormat; vidNegPrompt = "";
         } else if (subTab === 2 && defs.music) {
-            musInstrumental = defs.music.instrumental; musProfile = defs.music.profile;
             musDuration = defs.music.duration; musBpm = defs.music.bpm; musKeyScale = defs.music.keyScale;
             musBatch = defs.music.batchSize; musSteps = defs.music.steps; musGuidance = defs.music.guidanceScale;
             musTemp = defs.music.temperature; musSeed = defs.music.seed; musFormat = defs.music.audioFormat;
@@ -195,11 +219,23 @@ Item {
         persistPrefs();
     }
 
-    readonly property string neededEngine: subTab === 0 ? "image" : (subTab === 1 ? "video" : "music")
-    readonly property string neededProfile: subTab === 0 ? imgProfile : (subTab === 1 ? "wan22" : musProfile)
-    readonly property bool engineReady: hubClient.activeEngine === neededEngine
-                                        && (subTab !== 0 || hubClient.activeProfile === imgProfile)
-                                        && hubClient.activeHealthy
+    function fmtMs(ms) {
+        var s = Math.max(0, ms / 1000.0);
+        return s < 60 ? (s.toFixed(1) + "s") : (Math.floor(s / 60) + "m" + Math.floor(s % 60) + "s");
+    }
+
+    function fmtClock(ms) {
+        var total = Math.max(0, Math.floor((ms || 0) / 1000));
+        var m = Math.floor(total / 60);
+        var s = total % 60;
+        return m + ":" + (s < 10 ? "0" : "") + s;
+    }
+
+    function currentOutDir() {
+        if (subTab === 0) return settings.studioImageOutDir;
+        if (subTab === 1) return settings.studioVideoOutDir;
+        return settings.studioMusicOutDir;
+    }
 
     Component.onCompleted: {
         loadPrefs();
@@ -218,33 +254,31 @@ Item {
         }
     }
 
-    // Audio player for Music preview (only active when a music file is selected)
+    // Embedded Video Player (safe across Wayland & software-render)
+    MediaPlayer {
+        id: videoPlayer
+        loops: root.vidLoop ? MediaPlayer.Infinite : 1
+        videoOutput: studioVideoOutput
+        audioOutput: AudioOutput { id: vidAudioOut; muted: root.vidMuted; volume: vidVolSlider.value }
+        source: (root.subTab === 1 && studio.lastVideoPath.length > 0) ? ("file://" + studio.lastVideoPath) : ""
+    }
+
+    // Embedded Music Player
     MediaPlayer {
         id: musicPlayer
         audioOutput: AudioOutput { id: musicAudioOut; volume: volSlider.value }
-        source: studio.lastMusicPath.length > 0 ? ("file://" + studio.lastMusicPath) : ""
+        source: (root.subTab === 2 && studio.lastMusicPath.length > 0) ? ("file://" + studio.lastMusicPath) : ""
     }
 
-    FileDialog {
-        id: imgFilePicker
-        title: "Escolher imagem base"
-        nameFilters: ["Imagens (*.png *.jpg *.jpeg *.webp)"]
-        onAccepted: {
-            var p = selectedFile.toString().replace(/^file:\/\//, "");
-            if (root.subTab === 0) root.imgSourcePath = p;
-            else root.vidInitPath = p;
-        }
-    }
-
-    function fmtMs(ms) {
-        var s = Math.max(0, ms / 1000.0);
-        return s < 60 ? (s.toFixed(1) + "s") : (Math.floor(s / 60) + "m" + Math.floor(s % 60) + "s");
+    onSubTabChanged: {
+        if (subTab !== 1 && videoPlayer.playbackState === MediaPlayer.PlayingState) videoPlayer.pause();
+        if (subTab !== 2 && musicPlayer.playbackState === MediaPlayer.PlayingState) musicPlayer.pause();
     }
 
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 18
-        spacing: 12
+        spacing: 10
 
         // Top Header + 3 Clean Sub-Tabs
         RowLayout {
@@ -263,7 +297,7 @@ Item {
                     Layout.fillWidth: true
                 }
                 Label {
-                    text: "Imagem, Vídeo e Música locais · Uso comercial liberado (RTX 4080 SUPER)"
+                    text: "Imagem, Vídeo e Música Instrumental · Uso comercial liberado (RTX 4080 SUPER)"
                     color: Theme.textMuted
                     font.pixelSize: 11
                     elide: Text.ElideRight
@@ -301,19 +335,19 @@ Item {
             }
         }
 
-        // Assisted Engine Switch Banner (shown only when required engine isn't active & healthy)
+        // Assisted Engine Switch Banner (auto-switches on Generate too)
         GlassSurface {
             objectName: "studioEngineBanner"
             visible: !root.engineReady
             variant: "card"
             Layout.fillWidth: true
-            implicitHeight: bannerRow.implicitHeight + 16
+            implicitHeight: bannerRow.implicitHeight + 14
             radius: Theme.radiusSm
 
             RowLayout {
                 id: bannerRow
                 anchors.fill: parent
-                anchors.margins: 8
+                anchors.margins: 7
                 spacing: 10
 
                 Rectangle {
@@ -321,6 +355,7 @@ Item {
                     color: hubClient.activeLoading || hubClient.switching ? Theme.warning : Theme.textMuted
                 }
                 Label {
+                    objectName: "studioBannerText"
                     Layout.fillWidth: true
                     color: Theme.textSecondary
                     font.pixelSize: 12
@@ -329,21 +364,22 @@ Item {
                           ? "Hub offline (" + settings.hubUrl + "). Inicie dfdx047-hub.service."
                           : (hubClient.activeLoading || hubClient.switching
                              ? "Carregando motor (" + hubClient.activeLabel + ")..."
-                             : "Motor atual: " + hubClient.activeLabel + " · Para esta aba é necessário " + (root.subTab === 0 ? root.imgProfile : (root.subTab === 1 ? "Wan 2.2 TI2V-5B" : root.musProfile)))
+                             : "Motor atual: " + hubClient.activeLabel + " · Ao gerar, o app ativa automaticamente "
+                               + (root.subTab === 0 ? root.neededProfile : (root.subTab === 1 ? "Wan 2.2 TI2V-5B" : "ACE-Step 1.5 XL (4B)")))
                 }
                 UiButton {
                     compact: true
                     variant: "accentOutline"
                     iconName: "zap"
                     enabled: hubClient.reachable && !hubClient.busy
-                    text: root.subTab === 0 ? "Ativar Motor de Imagem"
-                          : (root.subTab === 1 ? "Ativar Motor de Vídeo" : "Ativar Motor de Música")
+                    text: root.subTab === 0 ? "Ativar Agora"
+                          : (root.subTab === 1 ? "Ativar Vídeo" : "Ativar Música XL")
                     onClicked: hubClient.switchEngine(root.neededEngine, root.neededProfile)
                 }
             }
         }
 
-        // Main 2-Column Responsive Workspace (explicit 46% / 54% side-by-side on desktop)
+        // Main 2-Column Responsive Workspace
         Item {
             id: workspaceArea
             Layout.fillWidth: true
@@ -357,8 +393,7 @@ Item {
             GlassSurface {
                 id: leftCard
                 variant: "card"
-                x: 0
-                y: 0
+                x: 0; y: 0
                 width: workspaceArea.sideBySide
                        ? Math.round((workspaceArea.width - workspaceArea.gap) * 0.47)
                        : workspaceArea.width
@@ -394,18 +429,16 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: 6
                                 UiButton {
+                                    objectName: "imgModeGenerateBtn"
                                     Layout.fillWidth: true; compact: true; text: "Gerar"
                                     variant: root.imgMode === "generate" ? "primary" : "secondary"
-                                    onClicked: { root.imgMode = "generate"; root.persistPrefs(); }
+                                    onClicked: root.setImgModeSafe("generate")
                                 }
                                 UiButton {
+                                    objectName: "imgModeEditBtn"
                                     Layout.fillWidth: true; compact: true; text: "Editar Thumbnail"
                                     variant: root.imgMode === "edit" ? "primary" : "secondary"
-                                    onClicked: {
-                                        root.imgMode = "edit";
-                                        root.imgProfile = "flux-klein";
-                                        root.applyImgQuality(root.imgQuality);
-                                    }
+                                    onClicked: root.setImgModeSafe("edit")
                                 }
                             }
 
@@ -414,36 +447,97 @@ Item {
                                 spacing: 8
                                 Label { text: "Perfil:"; color: Theme.textSecondary; font.pixelSize: 12 }
                                 DarkComboBox {
+                                    id: imgProfileCombo
+                                    objectName: "imgProfileCombo"
                                     Layout.fillWidth: true
-                                    model: ["z-image-turbo", "flux-klein"]
-                                    currentIndex: root.imgProfile === "flux-klein" ? 1 : 0
+                                    model: root.currentImgProfiles
+                                    currentIndex: Math.max(0, root.currentImgProfiles.indexOf(root.imgProfile))
                                     onActivated: function(idx) {
-                                        root.imgProfile = idx === 1 ? "flux-klein" : "z-image-turbo";
+                                        root.imgProfile = root.currentImgProfiles[idx];
                                         root.applyImgQuality(root.imgQuality);
                                     }
                                 }
                             }
 
-                            // Edit base image picker
+                            // Edit base image DropArea + Native Dolphin/Finder Picker
                             ColumnLayout {
                                 visible: root.imgMode === "edit"
                                 Layout.fillWidth: true
                                 spacing: 6
-                                RowLayout {
-                                    Layout.fillWidth: true; spacing: 6
-                                    UiTextField {
-                                        Layout.fillWidth: true
-                                        placeholderText: "Imagem base para edição..."
-                                        text: root.imgSourcePath
-                                        onEditingFinished: root.imgSourcePath = text
+
+                                Rectangle {
+                                    id: imgDropZone
+                                    objectName: "imgEditDropArea"
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: root.imgSourcePath.length > 0 ? 74 : 62
+                                    radius: Theme.radiusSm
+                                    color: imgDrop.containsDrag ? Theme.accentMuted : Theme.bgCode
+                                    border.color: imgDrop.containsDrag ? Theme.accent : Theme.borderSubtle
+                                    border.width: 1
+
+                                    DropArea {
+                                        id: imgDrop
+                                        anchors.fill: parent
+                                        onEntered: function(drag) {
+                                            drag.accepted = drag.hasUrls && root.isValidDropImage(drag.urls[0]);
+                                        }
+                                        onDropped: function(drop) {
+                                            if (drop.hasUrls && root.isValidDropImage(drop.urls[0])) {
+                                                root.imgSourcePath = root.urlToLocalPath(drop.urls[0]);
+                                            }
+                                        }
                                     }
-                                    UiButton { compact: true; text: "Arquivo"; onClicked: imgFilePicker.open() }
-                                    UiButton {
-                                        compact: true; text: "Última"
-                                        enabled: studio.lastImagePath.length > 0
-                                        onClicked: root.imgSourcePath = studio.lastImagePath
+
+                                    RowLayout {
+                                        anchors.fill: parent; anchors.margins: 8; spacing: 8
+                                        Rectangle {
+                                            visible: root.imgSourcePath.length > 0
+                                            Layout.preferredWidth: 58; Layout.preferredHeight: 54
+                                            radius: 6; color: Theme.bgElevated; clip: true
+                                            Image {
+                                                anchors.fill: parent; fillMode: Image.PreserveAspectCrop
+                                                source: root.imgSourcePath.length > 0 ? ("file://" + root.imgSourcePath) : ""
+                                                cache: false
+                                            }
+                                        }
+                                        ColumnLayout {
+                                            Layout.fillWidth: true; spacing: 2
+                                            Label {
+                                                text: root.imgSourcePath.length > 0
+                                                      ? nativeDialog.fileNameOf(root.imgSourcePath)
+                                                      : "Arraste uma imagem aqui (.png, .jpg, .webp)"
+                                                color: root.imgSourcePath.length > 0 ? Theme.textPrimary : Theme.textSecondary
+                                                font.pixelSize: 11; font.weight: Font.Medium
+                                                elide: Text.ElideMiddle; Layout.fillWidth: true
+                                            }
+                                            Label {
+                                                text: root.imgSourcePath.length > 0 ? "Pronta para edição com FLUX Klein" : "ou escolha pelo seletor nativo"
+                                                color: Theme.textMuted; font.pixelSize: 10
+                                                elide: Text.ElideRight; Layout.fillWidth: true
+                                            }
+                                        }
+                                        UiButton {
+                                            compact: true; text: "Escolher"
+                                            onClicked: {
+                                                var picked = nativeDialog.openImageFile("Escolher imagem para editar", settings.studioImageOutDir);
+                                                if (picked.length > 0) root.imgSourcePath = picked;
+                                            }
+                                        }
+                                        UiButton {
+                                            compact: true; text: "Última"
+                                            visible: root.imgSourcePath.length === 0 && studio.lastImagePath.length > 0
+                                            onClicked: root.imgSourcePath = studio.lastImagePath
+                                        }
+                                        ToolButton {
+                                            visible: root.imgSourcePath.length > 0
+                                            Layout.preferredWidth: 24; Layout.preferredHeight: 24
+                                            onClicked: root.imgSourcePath = ""
+                                            contentItem: Item { AppIcon { anchors.centerIn: parent; name: "close"; size: 12; color: Theme.textSecondary } }
+                                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                        }
                                     }
                                 }
+
                                 RowLayout {
                                     Layout.fillWidth: true
                                     Label { text: "Força da edição: " + root.imgStrength.toFixed(2); color: Theme.textSecondary; font.pixelSize: 11 }
@@ -456,19 +550,39 @@ Item {
                             }
 
                             Label { text: "Prompt:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                            TextArea {
+                            Rectangle {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 84
-                                placeholderText: "Ex.: cinematic YouTube thumbnail, glowing neon RTX GPU on desk, dramatic rim lighting, sharp 8k"
-                                placeholderTextColor: Theme.textMuted
-                                text: root.imgPrompt
-                                onTextChanged: root.imgPrompt = text
-                                color: Theme.textPrimary
-                                wrapMode: TextEdit.Wrap
-                                font.pixelSize: 12
-                                background: Rectangle {
-                                    radius: Theme.radiusSm; color: Theme.bgCode
-                                    border.color: parent.activeFocus ? Theme.accentBorder : Theme.borderSubtle; border.width: 1
+                                Layout.preferredHeight: 124
+                                radius: Theme.radiusSm
+                                color: Theme.bgCode
+                                border.color: imgPromptEdit.activeFocus ? Theme.accentBorder : Theme.borderSubtle
+                                border.width: 1
+                                clip: true
+
+                                Flickable {
+                                    id: imgPromptFlick
+                                    anchors.fill: parent; anchors.margins: 2
+                                    contentWidth: width
+                                    contentHeight: Math.max(height, imgPromptEdit.implicitHeight)
+                                    clip: true
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    ScrollBar.vertical: StyledScrollBar {}
+                                    SmoothWheelHandler { flickable: imgPromptFlick; stepPx: 70 }
+
+                                    TextArea {
+                                        id: imgPromptEdit
+                                        objectName: "imgPromptField"
+                                        width: imgPromptFlick.width - 6
+                                        height: Math.max(imgPromptFlick.height, implicitHeight)
+                                        placeholderText: "Ex.: cinematic YouTube thumbnail, glowing neon RTX GPU on desk, dramatic rim lighting, sharp 8k..."
+                                        placeholderTextColor: Theme.textMuted
+                                        text: root.imgPrompt
+                                        onTextChanged: root.imgPrompt = text
+                                        color: Theme.textPrimary
+                                        wrapMode: TextEdit.Wrap
+                                        font.pixelSize: 12
+                                        background: Item {}
+                                    }
                                 }
                             }
 
@@ -491,15 +605,15 @@ Item {
                             RowLayout {
                                 Layout.fillWidth: true; spacing: 8
                                 Label { text: "L×A:"; color: Theme.textMuted; font.pixelSize: 11 }
-                                DarkSpinBox { Layout.preferredWidth: 118; from: 256; to: 2048; stepSize: 64; value: root.imgWidth; onValueModified: { root.imgWidth = value; root.persistPrefs(); } }
+                                DarkSpinBox { Layout.preferredWidth: 114; from: 256; to: 2048; stepSize: 64; value: root.imgWidth; onValueModified: { root.imgWidth = value; root.persistPrefs(); } }
                                 Label { text: "×"; color: Theme.textMuted }
-                                DarkSpinBox { Layout.preferredWidth: 118; from: 256; to: 2048; stepSize: 64; value: root.imgHeight; onValueModified: { root.imgHeight = value; root.persistPrefs(); } }
+                                DarkSpinBox { Layout.preferredWidth: 114; from: 256; to: 2048; stepSize: 64; value: root.imgHeight; onValueModified: { root.imgHeight = value; root.persistPrefs(); } }
                                 Item { Layout.fillWidth: true }
                             }
                             RowLayout {
                                 Layout.fillWidth: true; spacing: 8
                                 Label { text: "Variações (Batch):"; color: Theme.textMuted; font.pixelSize: 11 }
-                                DarkSpinBox { Layout.preferredWidth: 110; from: 1; to: 4; value: root.imgBatch; onValueModified: { root.imgBatch = value; root.persistPrefs(); } }
+                                DarkSpinBox { Layout.preferredWidth: 108; from: 1; to: 4; value: root.imgBatch; onValueModified: { root.imgBatch = value; root.persistPrefs(); } }
                                 Item { Layout.fillWidth: true }
                             }
 
@@ -514,30 +628,45 @@ Item {
                             ColumnLayout {
                                 visible: root.imgAdvOpen
                                 Layout.fillWidth: true; spacing: 8
+
+                                Label { text: "Prompt Negativo:"; color: Theme.textSecondary; font.pixelSize: 11 }
+                                Flow {
+                                    Layout.fillWidth: true; spacing: 5
+                                    UiButton { compact: true; variant: "secondary"; text: "Padrão Qualidade"; onClicked: { root.imgNegPrompt = studio.negativePromptPreset("quality"); root.persistPrefs(); } }
+                                    UiButton { compact: true; variant: "secondary"; text: "Sem cara de IA 3D"; onClicked: { root.imgNegPrompt = studio.negativePromptPreset("no3d"); root.persistPrefs(); } }
+                                    UiButton { compact: true; variant: "ghost"; text: "Limpar"; onClicked: { root.imgNegPrompt = ""; root.persistPrefs(); } }
+                                }
                                 UiTextField {
-                                    Layout.fillWidth: true; placeholderText: "Prompt negativo (opcional)"
+                                    Layout.fillWidth: true; placeholderText: "O que evitar na imagem..."
                                     text: root.imgNegPrompt; onEditingFinished: { root.imgNegPrompt = text; root.persistPrefs(); }
                                 }
+
                                 RowLayout {
                                     Layout.fillWidth: true; spacing: 8
                                     Label { text: "Steps:"; color: Theme.textSecondary; font.pixelSize: 11 }
-                                    DarkSpinBox { from: 1; to: 60; value: root.imgSteps; onValueModified: { root.imgSteps = value; root.persistPrefs(); } }
+                                    DarkSpinBox { Layout.preferredWidth: 96; from: 1; to: 60; value: root.imgSteps; onValueModified: { root.imgSteps = value; root.persistPrefs(); } }
                                     Label { text: "CFG: " + root.imgCfg.toFixed(1); color: Theme.textSecondary; font.pixelSize: 11 }
                                     Slider { Layout.fillWidth: true; from: 1.0; to: 12.0; stepSize: 0.5; value: root.imgCfg; onMoved: { root.imgCfg = value; root.persistPrefs(); } }
                                 }
-                                RowLayout {
-                                    Layout.fillWidth: true; spacing: 8
+
+                                GridLayout {
+                                    Layout.fillWidth: true; columns: 2; columnSpacing: 8; rowSpacing: 4
+                                    Label { text: "Sampler (recomendado: euler)"; color: Theme.textMuted; font.pixelSize: 10 }
+                                    Label { text: "Scheduler (recomendado: discrete)"; color: Theme.textMuted; font.pixelSize: 10 }
                                     DarkComboBox {
                                         Layout.fillWidth: true; model: studio.availableSamplers
                                         currentIndex: Math.max(0, studio.availableSamplers.indexOf(root.imgSampler))
+                                        ToolTip.visible: hovered; ToolTip.text: "Método de amostragem. Padrão recomendado: euler."
                                         onActivated: function(i) { root.imgSampler = studio.availableSamplers[i]; root.persistPrefs(); }
                                     }
                                     DarkComboBox {
                                         Layout.fillWidth: true; model: studio.availableSchedulers
                                         currentIndex: Math.max(0, studio.availableSchedulers.indexOf(root.imgScheduler))
+                                        ToolTip.visible: hovered; ToolTip.text: "Escala de ruído por passo. Padrão recomendado: discrete."
                                         onActivated: function(i) { root.imgScheduler = studio.availableSchedulers[i]; root.persistPrefs(); }
                                     }
                                 }
+
                                 RowLayout {
                                     Layout.fillWidth: true; spacing: 8
                                     Label { text: "Seed (-1 aleat.):"; color: Theme.textSecondary; font.pixelSize: 11 }
@@ -571,27 +700,103 @@ Item {
                                 UiButton { Layout.fillWidth: true; compact: true; text: "Imagem → Vídeo (I2V)"; variant: root.vidMode === "i2v" ? "primary" : "secondary"; onClicked: { root.vidMode = "i2v"; root.persistPrefs(); } }
                             }
 
-                            RowLayout {
+                            // I2V DropArea + Native Picker
+                            Rectangle {
                                 visible: root.vidMode === "i2v"
-                                Layout.fillWidth: true; spacing: 6
-                                UiTextField {
-                                    Layout.fillWidth: true; placeholderText: "Imagem inicial..."
-                                    text: root.vidInitPath; onEditingFinished: root.vidInitPath = text
+                                objectName: "vidInitDropArea"
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: root.vidInitPath.length > 0 ? 74 : 62
+                                radius: Theme.radiusSm
+                                color: vidDrop.containsDrag ? Theme.accentMuted : Theme.bgCode
+                                border.color: vidDrop.containsDrag ? Theme.accent : Theme.borderSubtle
+                                border.width: 1
+
+                                DropArea {
+                                    id: vidDrop
+                                    anchors.fill: parent
+                                    onEntered: function(drag) { drag.accepted = drag.hasUrls && root.isValidDropImage(drag.urls[0]); }
+                                    onDropped: function(drop) {
+                                        if (drop.hasUrls && root.isValidDropImage(drop.urls[0])) {
+                                            root.vidInitPath = root.urlToLocalPath(drop.urls[0]);
+                                        }
+                                    }
                                 }
-                                UiButton { compact: true; text: "Arquivo"; onClicked: imgFilePicker.open() }
-                                UiButton { compact: true; text: "Última img"; enabled: studio.lastImagePath.length > 0; onClicked: root.vidInitPath = studio.lastImagePath }
+
+                                RowLayout {
+                                    anchors.fill: parent; anchors.margins: 8; spacing: 8
+                                    Rectangle {
+                                        visible: root.vidInitPath.length > 0
+                                        Layout.preferredWidth: 58; Layout.preferredHeight: 54
+                                        radius: 6; color: Theme.bgElevated; clip: true
+                                        Image {
+                                            anchors.fill: parent; fillMode: Image.PreserveAspectCrop
+                                            source: root.vidInitPath.length > 0 ? ("file://" + root.vidInitPath) : ""
+                                            cache: false
+                                        }
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true; spacing: 2
+                                        Label {
+                                            text: root.vidInitPath.length > 0
+                                                  ? nativeDialog.fileNameOf(root.vidInitPath)
+                                                  : "Arraste a imagem inicial aqui (.png, .jpg, .webp)"
+                                            color: root.vidInitPath.length > 0 ? Theme.textPrimary : Theme.textSecondary
+                                            font.pixelSize: 11; font.weight: Font.Medium
+                                            elide: Text.ElideMiddle; Layout.fillWidth: true
+                                        }
+                                        Label {
+                                            text: "Primeiro frame do vídeo (Wan 2.2 I2V)"
+                                            color: Theme.textMuted; font.pixelSize: 10
+                                            elide: Text.ElideRight; Layout.fillWidth: true
+                                        }
+                                    }
+                                    UiButton {
+                                        compact: true; text: "Escolher"
+                                        onClicked: {
+                                            var picked = nativeDialog.openImageFile("Escolher imagem inicial (I2V)", settings.studioImageOutDir);
+                                            if (picked.length > 0) root.vidInitPath = picked;
+                                        }
+                                    }
+                                    UiButton {
+                                        compact: true; text: "Última"
+                                        visible: root.vidInitPath.length === 0 && studio.lastImagePath.length > 0
+                                        onClicked: root.vidInitPath = studio.lastImagePath
+                                    }
+                                    ToolButton {
+                                        visible: root.vidInitPath.length > 0
+                                        Layout.preferredWidth: 24; Layout.preferredHeight: 24
+                                        onClicked: root.vidInitPath = ""
+                                        contentItem: Item { AppIcon { anchors.centerIn: parent; name: "close"; size: 12; color: Theme.textSecondary } }
+                                        background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                    }
+                                }
                             }
 
                             Label { text: "Prompt do Vídeo:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                            TextArea {
-                                Layout.fillWidth: true; Layout.preferredHeight: 84
-                                placeholderText: "Ex.: slow camera push toward a glowing futuristic PC workstation, volumetric neon light, smooth motion"
-                                placeholderTextColor: Theme.textMuted
-                                text: root.vidPrompt; onTextChanged: root.vidPrompt = text
-                                color: Theme.textPrimary; wrapMode: TextEdit.Wrap; font.pixelSize: 12
-                                background: Rectangle {
-                                    radius: Theme.radiusSm; color: Theme.bgCode
-                                    border.color: parent.activeFocus ? Theme.accentBorder : Theme.borderSubtle; border.width: 1
+                            Rectangle {
+                                Layout.fillWidth: true; Layout.preferredHeight: 124
+                                radius: Theme.radiusSm; color: Theme.bgCode
+                                border.color: vidPromptEdit.activeFocus ? Theme.accentBorder : Theme.borderSubtle; border.width: 1
+                                clip: true
+
+                                Flickable {
+                                    id: vidPromptFlick
+                                    anchors.fill: parent; anchors.margins: 2
+                                    contentWidth: width; contentHeight: Math.max(height, vidPromptEdit.implicitHeight)
+                                    clip: true; boundsBehavior: Flickable.StopAtBounds
+                                    ScrollBar.vertical: StyledScrollBar {}
+                                    SmoothWheelHandler { flickable: vidPromptFlick; stepPx: 70 }
+
+                                    TextArea {
+                                        id: vidPromptEdit
+                                        width: vidPromptFlick.width - 6
+                                        height: Math.max(vidPromptFlick.height, implicitHeight)
+                                        placeholderText: "Ex.: slow camera push toward a glowing futuristic PC workstation, volumetric neon light, smooth motion..."
+                                        placeholderTextColor: Theme.textMuted
+                                        text: root.vidPrompt; onTextChanged: root.vidPrompt = text
+                                        color: Theme.textPrimary; wrapMode: TextEdit.Wrap; font.pixelSize: 12
+                                        background: Item {}
+                                    }
                                 }
                             }
 
@@ -616,7 +821,7 @@ Item {
                                 Layout.fillWidth: true; spacing: 8
                                 Label { text: "Frames (4n+1): " + root.vidFrames + " (~" + (root.vidFrames / root.vidFps).toFixed(1) + "s)"; color: Theme.textSecondary; font.pixelSize: 11 }
                                 Slider { Layout.fillWidth: true; from: 9; to: 81; stepSize: 4; value: root.vidFrames; onMoved: { root.vidFrames = Math.round(value); root.persistPrefs(); } }
-                                DarkSpinBox { from: 8; to: 24; value: root.vidFps; onValueModified: { root.vidFps = value; root.persistPrefs(); } }
+                                DarkSpinBox { Layout.preferredWidth: 92; from: 8; to: 24; value: root.vidFps; onValueModified: { root.vidFps = value; root.persistPrefs(); } }
                             }
 
                             UiButton {
@@ -629,18 +834,42 @@ Item {
                             ColumnLayout {
                                 visible: root.vidAdvOpen
                                 Layout.fillWidth: true; spacing: 8
+                                Label { text: "Prompt Negativo:"; color: Theme.textSecondary; font.pixelSize: 11 }
+                                Flow {
+                                    Layout.fillWidth: true; spacing: 5
+                                    UiButton { compact: true; variant: "secondary"; text: "Padrão Qualidade"; onClicked: { root.vidNegPrompt = studio.negativePromptPreset("quality"); root.persistPrefs(); } }
+                                    UiButton { compact: true; variant: "secondary"; text: "Sem cara de IA 3D"; onClicked: { root.vidNegPrompt = studio.negativePromptPreset("no3d"); root.persistPrefs(); } }
+                                    UiButton { compact: true; variant: "ghost"; text: "Limpar"; onClicked: { root.vidNegPrompt = ""; root.persistPrefs(); } }
+                                }
                                 UiTextField {
-                                    Layout.fillWidth: true; placeholderText: "Prompt negativo (opcional)"
+                                    Layout.fillWidth: true; placeholderText: "O que evitar no vídeo..."
                                     text: root.vidNegPrompt; onEditingFinished: { root.vidNegPrompt = text; root.persistPrefs(); }
                                 }
                                 RowLayout {
-                                    Layout.fillWidth: true; spacing: 8
+                                    Layout.fillWidth: true; spacing: 6
                                     Label { text: "Steps:"; color: Theme.textSecondary; font.pixelSize: 11 }
-                                    DarkSpinBox { from: 6; to: 40; value: root.vidSteps; onValueModified: { root.vidSteps = value; root.persistPrefs(); } }
+                                    DarkSpinBox { Layout.preferredWidth: 88; from: 6; to: 40; value: root.vidSteps; onValueModified: { root.vidSteps = value; root.persistPrefs(); } }
                                     Label { text: "CFG:"; color: Theme.textSecondary; font.pixelSize: 11 }
-                                    DarkSpinBox { from: 1; to: 12; value: Math.round(root.vidCfg); onValueModified: { root.vidCfg = value; root.persistPrefs(); } }
+                                    DarkSpinBox { Layout.preferredWidth: 84; from: 1; to: 12; value: Math.round(root.vidCfg); onValueModified: { root.vidCfg = value; root.persistPrefs(); } }
                                     Label { text: "Flow:"; color: Theme.textSecondary; font.pixelSize: 11 }
-                                    DarkSpinBox { from: 1; to: 12; value: Math.round(root.vidFlowShift); onValueModified: { root.vidFlowShift = value; root.persistPrefs(); } }
+                                    DarkSpinBox { Layout.preferredWidth: 84; from: 1; to: 12; value: Math.round(root.vidFlowShift); onValueModified: { root.vidFlowShift = value; root.persistPrefs(); } }
+                                }
+                                GridLayout {
+                                    Layout.fillWidth: true; columns: 2; columnSpacing: 8; rowSpacing: 4
+                                    Label { text: "Sampler (recomendado: euler)"; color: Theme.textMuted; font.pixelSize: 10 }
+                                    Label { text: "Scheduler (recomendado: discrete)"; color: Theme.textMuted; font.pixelSize: 10 }
+                                    DarkComboBox {
+                                        Layout.fillWidth: true; model: studio.availableSamplers
+                                        currentIndex: Math.max(0, studio.availableSamplers.indexOf(root.vidSampler))
+                                        ToolTip.visible: hovered; ToolTip.text: "Método de amostragem. Padrão recomendado: euler."
+                                        onActivated: function(i) { root.vidSampler = studio.availableSamplers[i]; root.persistPrefs(); }
+                                    }
+                                    DarkComboBox {
+                                        Layout.fillWidth: true; model: studio.availableSchedulers
+                                        currentIndex: Math.max(0, studio.availableSchedulers.indexOf(root.vidScheduler))
+                                        ToolTip.visible: hovered; ToolTip.text: "Escala de ruído. Padrão recomendado: discrete."
+                                        onActivated: function(i) { root.vidScheduler = studio.availableSchedulers[i]; root.persistPrefs(); }
+                                    }
                                 }
                                 RowLayout {
                                     Layout.fillWidth: true; spacing: 8
@@ -655,23 +884,32 @@ Item {
                             }
                         }
 
-                        // ===================== TAB 2: MÚSICA (ACE-Step 1.5) =====================
+                        // ===================== TAB 2: MÚSICA (100% Instrumental · ACE-Step 1.5 XL 4B) =====================
                         ColumnLayout {
                             visible: root.subTab === 2
                             Layout.fillWidth: true
                             spacing: 10
 
                             RowLayout {
-                                Layout.fillWidth: true; spacing: 6
-                                UiButton { Layout.fillWidth: true; compact: true; text: "Instrumental (YouTube)"; variant: root.musInstrumental ? "primary" : "secondary"; onClicked: { root.musInstrumental = true; root.persistPrefs(); } }
-                                UiButton { Layout.fillWidth: true; compact: true; text: "Com Vocal / Letra"; variant: !root.musInstrumental ? "primary" : "secondary"; onClicked: { root.musInstrumental = false; root.persistPrefs(); } }
+                                Layout.fillWidth: true; spacing: 8
+                                Rectangle {
+                                    radius: Theme.radiusXs; color: Theme.accentMuted; border.color: Theme.accentBorder; border.width: 1
+                                    implicitHeight: 24; implicitWidth: xlBadgeLbl.implicitWidth + 14
+                                    Label {
+                                        id: xlBadgeLbl
+                                        anchors.centerIn: parent
+                                        text: "ACE-Step 1.5 XL (4B) · 100% Instrumental p/ YouTube"
+                                        color: Theme.accentText; font.pixelSize: 11; font.weight: Font.DemiBold
+                                    }
+                                }
+                                Item { Layout.fillWidth: true }
                             }
 
                             Label { text: "Estilos rápidos:"; color: Theme.textSecondary; font.pixelSize: 12 }
                             Flow {
                                 Layout.fillWidth: true; spacing: 5
                                 Repeater {
-                                    model: ["Synthwave", "Lo-Fi", "Rock/Gamer", "Épico/Cinemático", "Suspense", "Eletrônica", "Acústico"]
+                                    model: studio.musicStyleChips()
                                     delegate: UiButton {
                                         compact: true; variant: "secondary"; text: modelData
                                         onClicked: {
@@ -683,41 +921,31 @@ Item {
                                 }
                             }
 
-                            Label { text: "Descrição / Clima Musical:"; color: Theme.textSecondary; font.pixelSize: 12 }
-                            TextArea {
-                                Layout.fillWidth: true; Layout.preferredHeight: 70
-                                placeholderText: "Ex.: energetic synthwave gaming background music, punchy analog bass, nostalgic leads"
-                                placeholderTextColor: Theme.textMuted
-                                text: root.musPrompt; onTextChanged: root.musPrompt = text
-                                color: Theme.textPrimary; wrapMode: TextEdit.Wrap; font.pixelSize: 12
-                                background: Rectangle {
-                                    radius: Theme.radiusSm; color: Theme.bgCode
-                                    border.color: parent.activeFocus ? Theme.accentBorder : Theme.borderSubtle; border.width: 1
-                                }
-                            }
+                            Label { text: "Descrição / Clima Instrumental:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                            Rectangle {
+                                Layout.fillWidth: true; Layout.preferredHeight: 116
+                                radius: Theme.radiusSm; color: Theme.bgCode
+                                border.color: musPromptEdit.activeFocus ? Theme.accentBorder : Theme.borderSubtle; border.width: 1
+                                clip: true
 
-                            ColumnLayout {
-                                visible: !root.musInstrumental
-                                Layout.fillWidth: true; spacing: 4
-                                Label { text: "Letra & Estrutura ([verse], [chorus]):"; color: Theme.textSecondary; font.pixelSize: 11 }
-                                TextArea {
-                                    Layout.fillWidth: true; Layout.preferredHeight: 72
-                                    text: root.musLyrics; onTextChanged: root.musLyrics = text
-                                    color: Theme.textPrimary; wrapMode: TextEdit.Wrap; font.pixelSize: 12
-                                    background: Rectangle {
-                                        radius: Theme.radiusSm; color: Theme.bgCode
-                                        border.color: Theme.borderSubtle; border.width: 1
+                                Flickable {
+                                    id: musPromptFlick
+                                    anchors.fill: parent; anchors.margins: 2
+                                    contentWidth: width; contentHeight: Math.max(height, musPromptEdit.implicitHeight)
+                                    clip: true; boundsBehavior: Flickable.StopAtBounds
+                                    ScrollBar.vertical: StyledScrollBar {}
+                                    SmoothWheelHandler { flickable: musPromptFlick; stepPx: 70 }
+
+                                    TextArea {
+                                        id: musPromptEdit
+                                        width: musPromptFlick.width - 6
+                                        height: Math.max(musPromptFlick.height, implicitHeight)
+                                        placeholderText: "Ex.: energetic synthwave & house gaming background music, punchy bassline, atmospheric pads, crisp drums..."
+                                        placeholderTextColor: Theme.textMuted
+                                        text: root.musPrompt; onTextChanged: root.musPrompt = text
+                                        color: Theme.textPrimary; wrapMode: TextEdit.Wrap; font.pixelSize: 12
+                                        background: Item {}
                                     }
-                                }
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true; spacing: 8
-                                Label { text: "Perfil:"; color: Theme.textSecondary; font.pixelSize: 11 }
-                                DarkComboBox {
-                                    Layout.fillWidth: true; model: ["acestep-turbo", "acestep-xl"]
-                                    currentIndex: root.musProfile === "acestep-xl" ? 1 : 0
-                                    onActivated: function(i) { root.musProfile = i === 1 ? "acestep-xl" : "acestep-turbo"; root.persistPrefs(); }
                                 }
                             }
 
@@ -741,14 +969,20 @@ Item {
                             RowLayout {
                                 Layout.fillWidth: true; spacing: 8
                                 Label { text: "BPM:"; color: Theme.textSecondary; font.pixelSize: 11 }
-                                DarkSpinBox { from: 0; to: 180; value: root.musBpm; onValueModified: { root.musBpm = value; root.persistPrefs(); } }
-                                Label { text: "Tom:"; color: Theme.textSecondary; font.pixelSize: 11 }
+                                DarkSpinBox { Layout.preferredWidth: 100; from: 0; to: 180; value: root.musBpm; onValueModified: { root.musBpm = value; root.persistPrefs(); } }
+                                Label { text: "Tom / Escala:"; color: Theme.textSecondary; font.pixelSize: 11 }
                                 DarkComboBox {
                                     Layout.fillWidth: true
                                     model: ["Auto", "C Major", "A Minor", "D Minor", "E Minor", "G Major", "F# Minor"]
                                     currentIndex: Math.max(0, model.indexOf(root.musKeyScale))
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: "Define a harmonia e o clima dos instrumentos (deixe Auto para o modelo escolher)."
                                     onActivated: function(i) { root.musKeyScale = model[i]; root.persistPrefs(); }
                                 }
+                            }
+                            Label {
+                                text: "Tom / Escala guia a harmonia e o clima dos instrumentos (Auto escolhe automaticamente)."
+                                color: Theme.textMuted; font.pixelSize: 10; wrapMode: Text.Wrap; Layout.fillWidth: true
                             }
 
                             UiButton {
@@ -764,9 +998,9 @@ Item {
                                 RowLayout {
                                     Layout.fillWidth: true; spacing: 8
                                     Label { text: "Steps:"; color: Theme.textSecondary; font.pixelSize: 11 }
-                                    DarkSpinBox { from: 4; to: 64; value: root.musSteps; onValueModified: { root.musSteps = value; root.persistPrefs(); } }
+                                    DarkSpinBox { Layout.preferredWidth: 92; from: 4; to: 64; value: root.musSteps; onValueModified: { root.musSteps = value; root.persistPrefs(); } }
                                     Label { text: "Batch:"; color: Theme.textSecondary; font.pixelSize: 11 }
-                                    DarkSpinBox { from: 1; to: 2; value: root.musBatch; onValueModified: { root.musBatch = value; root.persistPrefs(); } }
+                                    DarkSpinBox { Layout.preferredWidth: 84; from: 1; to: 2; value: root.musBatch; onValueModified: { root.musBatch = value; root.persistPrefs(); } }
                                     DarkComboBox {
                                         Layout.preferredWidth: 80; model: ["wav", "mp3", "flac"]
                                         currentIndex: Math.max(0, ["wav", "mp3", "flac"].indexOf(root.musFormat))
@@ -783,9 +1017,48 @@ Item {
                             }
                         }
 
+                        // Output Folder Selector Strip (shared cleanly across all 3 tabs)
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: outDirRow.implicitHeight + 10
+                            radius: Theme.radiusXs
+                            color: Theme.bgCode
+                            border.color: Theme.borderSubtle; border.width: 1
+
+                            RowLayout {
+                                id: outDirRow
+                                anchors.fill: parent; anchors.margins: 5; spacing: 6
+                                AppIcon { name: "folder"; size: 12; color: Theme.textMuted }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: "Saída: " + root.currentOutDir()
+                                    color: Theme.textMuted; font.pixelSize: 10; font.family: Theme.fontMono
+                                    elide: Text.ElideMiddle
+                                }
+                                UiButton {
+                                    compact: true; variant: "ghost"; text: "Trocar Pasta"
+                                    onClicked: {
+                                        var d = nativeDialog.selectFolder("Escolher pasta de saída", root.currentOutDir());
+                                        if (d.length > 0) {
+                                            if (root.subTab === 0) settings.studioImageOutDir = d;
+                                            else if (root.subTab === 1) settings.studioVideoOutDir = d;
+                                            else settings.studioMusicOutDir = d;
+                                        }
+                                    }
+                                }
+                                ToolButton {
+                                    Layout.preferredWidth: 22; Layout.preferredHeight: 22
+                                    ToolTip.visible: hovered; ToolTip.text: "Restaurar pasta padrão"
+                                    onClicked: settings.resetStudioOutDir(root.subTab === 0 ? "image" : (root.subTab === 1 ? "video" : "music"))
+                                    contentItem: Item { AppIcon { anchors.centerIn: parent; name: "rotate-ccw"; size: 11; color: Theme.textMuted } }
+                                    background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                }
+                            }
+                        }
+
                         // Action Footer Row
                         RowLayout {
-                            Layout.fillWidth: true; spacing: 8; Layout.topMargin: 4
+                            Layout.fillWidth: true; spacing: 8; Layout.topMargin: 2
                             UiButton {
                                 compact: true; variant: "ghost"; iconName: "rotate-ccw"
                                 text: "Restaurar Padrão"
@@ -793,6 +1066,7 @@ Item {
                             }
                             Item { Layout.fillWidth: true }
                             UiButton {
+                                objectName: "studioCancelBtn"
                                 visible: studio.busy
                                 variant: "danger"; iconName: "stop"; text: "Cancelar"
                                 onClicked: studio.cancelActiveJob()
@@ -808,7 +1082,8 @@ Item {
                                     root.persistPrefs();
                                     if (root.subTab === 0) {
                                         studio.generateImage({
-                                            mode: root.imgMode, prompt: root.imgPrompt, negativePrompt: root.imgNegPrompt,
+                                            mode: root.imgMode, profile: root.neededProfile,
+                                            prompt: root.imgPrompt, negativePrompt: root.imgNegPrompt,
                                             width: root.imgWidth, height: root.imgHeight, steps: root.imgSteps,
                                             cfgScale: root.imgCfg, sampler: root.imgSampler, scheduler: root.imgScheduler,
                                             batchCount: root.imgBatch, strength: root.imgStrength, seed: root.imgSeed,
@@ -820,13 +1095,13 @@ Item {
                                             mode: root.vidMode, prompt: root.vidPrompt, negativePrompt: root.vidNegPrompt,
                                             width: root.vidWidth, height: root.vidHeight, frames: root.vidFrames,
                                             fps: root.vidFps, steps: root.vidSteps, cfgScale: root.vidCfg,
-                                            flowShift: root.vidFlowShift, seed: root.vidSeed, outputFormat: root.vidFormat,
+                                            flowShift: root.vidFlowShift, sampler: root.vidSampler, scheduler: root.vidScheduler,
+                                            seed: root.vidSeed, outputFormat: root.vidFormat,
                                             initImagePath: root.vidInitPath
                                         });
                                     } else {
                                         studio.generateMusic({
-                                            prompt: root.musPrompt, lyrics: root.musLyrics,
-                                            instrumental: root.musInstrumental, duration: root.musDuration,
+                                            prompt: root.musPrompt, duration: root.musDuration,
                                             bpm: root.musBpm, keyScale: root.musKeyScale, batchSize: root.musBatch,
                                             steps: root.musSteps, guidanceScale: root.musGuidance,
                                             temperature: root.musTemp, seed: root.musSeed, audioFormat: root.musFormat
@@ -839,7 +1114,7 @@ Item {
                 }
             }
 
-            // RIGHT COLUMN: Preview / Player + Progress + History
+            // RIGHT COLUMN: Preview / Embedded Video & Music Player + Progress + History
             GlassSurface {
                 id: rightCard
                 variant: "card"
@@ -894,7 +1169,7 @@ Item {
                         }
                     }
 
-                    // Preview Canvas
+                    // Preview / Player Canvas
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
@@ -905,7 +1180,7 @@ Item {
                         border.width: 1
                         clip: true
 
-                        // Image Preview
+                        // TAB 0: Image Preview
                         Image {
                             visible: root.subTab === 0 && studio.lastImagePath.length > 0
                             anchors.fill: parent; anchors.margins: 8
@@ -920,28 +1195,68 @@ Item {
                             color: Theme.textMuted; font.pixelSize: 12
                         }
 
-                        // Video Preview placeholder / info card
+                        // TAB 1: Embedded Native Video Player
                         ColumnLayout {
                             visible: root.subTab === 1
-                            anchors.centerIn: parent; spacing: 8
-                            AppIcon { Layout.alignment: Qt.AlignHCenter; name: "video"; size: 36; color: studio.lastVideoPath.length > 0 ? Theme.accentText : Theme.textMuted }
-                            Label {
-                                Layout.alignment: Qt.AlignHCenter
-                                text: studio.lastVideoPath.length > 0
-                                      ? studio.lastVideoPath.split("/").pop()
-                                      : "Seus clipes Wan 2.2 TI2V-5B aparecerão aqui"
-                                color: Theme.textSecondary; font.pixelSize: 12
+                            anchors.fill: parent; anchors.margins: 8; spacing: 8
+
+                            Item {
+                                Layout.fillWidth: true; Layout.fillHeight: true
+                                clip: true
+                                VideoOutput {
+                                    id: studioVideoOutput
+                                    objectName: "studioVideoOutput"
+                                    anchors.fill: parent
+                                    fillMode: VideoOutput.PreserveAspectFit
+                                    visible: studio.lastVideoPath.length > 0
+                                }
+                                ColumnLayout {
+                                    visible: studio.lastVideoPath.length === 0
+                                    anchors.centerIn: parent; spacing: 6
+                                    AppIcon { Layout.alignment: Qt.AlignHCenter; name: "video"; size: 32; color: Theme.textMuted }
+                                    Label { Layout.alignment: Qt.AlignHCenter; text: "Seus clipes Wan 2.2 TI2V-5B aparecerão aqui"; color: Theme.textMuted; font.pixelSize: 12 }
+                                }
                             }
-                            UiButton {
+
+                            // Video Player Controls Bar
+                            RowLayout {
+                                objectName: "studioVideoControls"
                                 visible: studio.lastVideoPath.length > 0
-                                Layout.alignment: Qt.AlignHCenter
-                                compact: true; variant: "accentOutline"; iconName: "external-link"
-                                text: "Abrir Vídeo"
-                                onClicked: Qt.openUrlExternally("file://" + studio.lastVideoPath)
+                                Layout.fillWidth: true; spacing: 6
+                                UiButton {
+                                    compact: true; variant: "primary"
+                                    iconName: videoPlayer.playbackState === MediaPlayer.PlayingState ? "stop" : "play"
+                                    text: videoPlayer.playbackState === MediaPlayer.PlayingState ? "Pausar" : "Play"
+                                    onClicked: {
+                                        if (videoPlayer.playbackState === MediaPlayer.PlayingState) videoPlayer.pause();
+                                        else videoPlayer.play();
+                                    }
+                                }
+                                Slider {
+                                    Layout.fillWidth: true
+                                    from: 0; to: Math.max(1, videoPlayer.duration)
+                                    value: videoPlayer.position
+                                    onMoved: videoPlayer.position = value
+                                }
+                                Label {
+                                    text: root.fmtClock(videoPlayer.position) + "/" + root.fmtClock(videoPlayer.duration)
+                                    color: Theme.textMuted; font.pixelSize: 10; font.family: Theme.fontMono
+                                }
+                                UiButton {
+                                    compact: true; text: "Loop"
+                                    variant: root.vidLoop ? "accentOutline" : "ghost"
+                                    onClicked: root.vidLoop = !root.vidLoop
+                                }
+                                UiButton {
+                                    compact: true; text: root.vidMuted ? "Mudo" : "Som"
+                                    variant: root.vidMuted ? "secondary" : "ghost"
+                                    onClicked: root.vidMuted = !root.vidMuted
+                                }
+                                Slider { id: vidVolSlider; Layout.preferredWidth: 56; from: 0; to: 1; value: 0.85 }
                             }
                         }
 
-                        // Music Player
+                        // TAB 2: Music Player
                         ColumnLayout {
                             visible: root.subTab === 2
                             anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
@@ -951,8 +1266,8 @@ Item {
                             Label {
                                 Layout.alignment: Qt.AlignHCenter
                                 text: studio.lastMusicPath.length > 0
-                                      ? studio.lastMusicPath.split("/").pop()
-                                      : "Suas trilhas ACE-Step 1.5 aparecerão aqui"
+                                      ? nativeDialog.fileNameOf(studio.lastMusicPath)
+                                      : "Suas trilhas instrumentais ACE-Step XL aparecerão aqui"
                                 color: Theme.textPrimary; font.pixelSize: 13; font.weight: Font.DemiBold
                             }
                             RowLayout {
@@ -973,8 +1288,11 @@ Item {
                                     value: musicPlayer.position
                                     onMoved: musicPlayer.position = value
                                 }
-                                Label { text: "Vol"; color: Theme.textMuted; font.pixelSize: 10 }
-                                Slider { id: volSlider; Layout.preferredWidth: 72; from: 0; to: 1; value: 0.85 }
+                                Label {
+                                    text: root.fmtClock(musicPlayer.position) + "/" + root.fmtClock(musicPlayer.duration)
+                                    color: Theme.textMuted; font.pixelSize: 10; font.family: Theme.fontMono
+                                }
+                                Slider { id: volSlider; Layout.preferredWidth: 64; from: 0; to: 1; value: 0.85 }
                             }
                             Label {
                                 visible: root.musExportStatus.length > 0
@@ -990,12 +1308,17 @@ Item {
                         Layout.fillWidth: true; spacing: 8
                         UiButton {
                             compact: true; iconName: "folder"; text: "Abrir Pasta"
-                            onClicked: studio.openExportsFolder(root.subTab === 0 ? "imagens" : (root.subTab === 1 ? "videos" : "musicas"))
+                            onClicked: studio.openExportsFolder(root.subTab === 0 ? "image" : (root.subTab === 1 ? "video" : "music"))
+                        }
+                        UiButton {
+                            visible: root.subTab === 0 && studio.lastImagePath.length > 0
+                            compact: true; iconName: "download"; text: "Salvar como..."
+                            onClicked: nativeDialog.saveFileCopy(studio.lastImagePath, nativeDialog.fileNameOf(studio.lastImagePath), "Salvar imagem como...")
                         }
                         UiButton {
                             visible: root.subTab === 0 && studio.lastImagePath.length > 0
                             compact: true; iconName: "edit"; text: "Usar p/ Edição"
-                            onClicked: { root.imgMode = "edit"; root.imgSourcePath = studio.lastImagePath; root.imgProfile = "flux-klein"; }
+                            onClicked: { root.imgSourcePath = studio.lastImagePath; root.setImgModeSafe("edit"); }
                         }
                         UiButton {
                             visible: root.subTab === 0 && studio.lastImagePath.length > 0
@@ -1003,11 +1326,16 @@ Item {
                             onClicked: { root.subTab = 1; root.vidMode = "i2v"; root.vidInitPath = studio.lastImagePath; }
                         }
                         UiButton {
+                            visible: root.subTab === 1 && studio.lastVideoPath.length > 0
+                            compact: true; iconName: "external-link"; text: "Abrir no Player Externo"
+                            onClicked: Qt.openUrlExternally("file://" + studio.lastVideoPath)
+                        }
+                        UiButton {
                             visible: root.subTab === 2 && studio.lastMusicPath.length > 0
                             compact: true; variant: "accentOutline"; iconName: "download"; text: "Exportar p/ DaVinci (48k/24b)"
                             onClicked: {
                                 var out = studio.exportMusicForDaVinci(studio.lastMusicPath);
-                                root.musExportStatus = "Exportado: " + out.split("/").pop();
+                                root.musExportStatus = "Exportado: " + nativeDialog.fileNameOf(out);
                             }
                         }
                     }
@@ -1026,7 +1354,17 @@ Item {
                             color: Theme.bgElevated; border.color: Theme.borderSubtle; border.width: 1
                             MouseArea {
                                 anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                onClicked: Qt.openUrlExternally(modelData.url)
+                                onClicked: {
+                                    if (root.subTab === 1) {
+                                        videoPlayer.source = modelData.url;
+                                        videoPlayer.play();
+                                    } else if (root.subTab === 2) {
+                                        musicPlayer.source = modelData.url;
+                                        musicPlayer.play();
+                                    } else {
+                                        Qt.openUrlExternally(modelData.url);
+                                    }
+                                }
                             }
                             ColumnLayout {
                                 anchors.fill: parent; anchors.margins: 6; spacing: 2

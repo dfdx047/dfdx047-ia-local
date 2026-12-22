@@ -11,6 +11,7 @@
 #include "network/HubClient.h"
 #include "network/LlmClient.h"
 #include "network/WebTools.h"
+#include "platform/NativeFileDialog.h"
 #include "studio/StudioController.h"
 #include "platform/PlatformBridge.h"
 #include "server/BackupManager.h"
@@ -20,6 +21,7 @@
 #include "server/UpdateManager.h"
 #include "stt/WhisperWorker.h"
 
+#include <QApplication>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -149,7 +151,7 @@ int main(int argc, char* argv[])
         QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
     }
 
-    QGuiApplication app(argc, argv);
+    QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("DFDX047"));
     app.setOrganizationName(QStringLiteral("DFDX047"));
     app.setApplicationVersion(QStringLiteral(DFDX047_VERSION));
@@ -185,6 +187,7 @@ int main(int argc, char* argv[])
     dfdx::LlmClient llm(&settings);
     dfdx::HubClient hubClient(&settings);
     dfdx::StudioController studio(&settings, &hubClient);
+    dfdx::NativeFileDialog nativeDialog;
     dfdx::MessageModel messageModel;
     dfdx::MemoryManager memoryManager(&settings, &db);
     dfdx::WebTools webTools(&settings);
@@ -199,6 +202,7 @@ int main(int argc, char* argv[])
     dfdx::BenchRunner benchRunner(&settings, &db, platform.get());
     dfdx::BackupManager backupManager(&settings, &db, &memoryManager);
     dfdx::AppController controller(&settings, &db, platform.get(), &llm, &messageModel, &memoryManager, &agentRunner, &artifactManager, &activityTracker);
+    controller.setHubClient(&hubClient);
 
     QObject::connect(&backupManager, &dfdx::BackupManager::dataRestored, &controller, [&]() {
         controller.reloadAll();
@@ -221,6 +225,7 @@ int main(int argc, char* argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("serverManager"), &serverManager);
     engine.rootContext()->setContextProperty(QStringLiteral("hubClient"), &hubClient);
     engine.rootContext()->setContextProperty(QStringLiteral("studio"), &studio);
+    engine.rootContext()->setContextProperty(QStringLiteral("nativeDialog"), &nativeDialog);
     engine.rootContext()->setContextProperty(QStringLiteral("updateManager"), &updateManager);
     engine.rootContext()->setContextProperty(QStringLiteral("benchRunner"), &benchRunner);
     engine.rootContext()->setContextProperty(QStringLiteral("backupManager"), &backupManager);
@@ -941,41 +946,74 @@ int main(int argc, char* argv[])
         QDir().mkpath(cliScreenshotDir);
         auto st = std::make_shared<int>(0);
         auto* timer = new QTimer(&app);
-        QObject::connect(timer, &QTimer::timeout, &app, [st, rootObj, quickWin, timer, cliScreenshotDir]() {
+        QObject::connect(timer, &QTimer::timeout, &app, [st, rootObj, quickWin, timer, cliScreenshotDir, &db, &controller, &studio]() {
             const int s = (*st)++;
-            if (s == 2) {
+            if (s == 1) {
+                // Seed a realistic Chat message with an inline generated image (present_image)
+                const QString sampleImg = QStringLiteral("/mnt/jogos/IA Local/exports/imagens/phase4_zimage_thumb_1280x720.png");
+                if (QFileInfo::exists(sampleImg)) {
+                    controller.newChat(0);
+                    controller.renameChat(controller.currentChatId(), QStringLiteral("Thumbnail RTX 4080"));
+                    dfdx::MessageRecord u;
+                    u.chatId = controller.currentChatId();
+                    u.role = QStringLiteral("user");
+                    u.content = QStringLiteral("Gere uma thumbnail 1280x720 destacando a RTX 4080 SUPER e mostre aqui no chat.");
+                    u.status = QStringLiteral("done");
+                    db.insertMessage(u);
+
+                    QJsonObject meta;
+                    meta.insert(QStringLiteral("cardType"), QStringLiteral("export"));
+                    meta.insert(QStringLiteral("isImage"), true);
+                    meta.insert(QStringLiteral("filePath"), sampleImg);
+                    meta.insert(QStringLiteral("fileName"), QStringLiteral("phase4_zimage_thumb_1280x720.png"));
+                    meta.insert(QStringLiteral("title"), QStringLiteral("Thumbnail RTX 4080 SUPER"));
+                    meta.insert(QStringLiteral("sizeText"), QStringLiteral("1.38 MB"));
+                    meta.insert(QStringLiteral("format"), QStringLiteral("PNG"));
+                    QJsonObject tc;
+                    tc.insert(QStringLiteral("id"), QStringLiteral("call_present_1"));
+                    tc.insert(QStringLiteral("name"), QStringLiteral("present_image"));
+                    tc.insert(QStringLiteral("status"), QStringLiteral("done"));
+                    tc.insert(QStringLiteral("meta"), meta);
+
+                    dfdx::MessageRecord a;
+                    a.chatId = controller.currentChatId();
+                    a.role = QStringLiteral("assistant");
+                    a.content = QStringLiteral("Aqui está a thumbnail gerada em 1280×720 pronta para download:");
+                    a.toolCallsJson = QString::fromUtf8(QJsonDocument(QJsonArray{tc}).toJson(QJsonDocument::Compact));
+                    a.status = QStringLiteral("done");
+                    db.insertMessage(a);
+                    controller.selectChat(controller.currentChatId());
+                }
+            } else if (s == 4) {
+                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/chat_inline_image.png"));
                 if (auto* btn = rootObj->findChild<QObject*>(QStringLiteral("footerEngineSwitchBtn"))) {
                     QMetaObject::invokeMethod(btn, "click");
                 }
-            } else if (s == 5) {
+            } else if (s == 6) {
                 quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/sidebar_engine_popover.png"));
                 if (auto* pop = rootObj->findChild<QObject*>(QStringLiteral("engineSwitcherPopover"))) {
                     QMetaObject::invokeMethod(pop, "close");
                 }
                 rootObj->setProperty("currentTab", 5);
-            } else if (s == 8) {
+            } else if (s == 9) {
                 quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/studio_image.png"));
                 if (auto* v = rootObj->findChild<QObject*>(QStringLiteral("studioViewRoot"))) {
+                    QMetaObject::invokeMethod(v, "setImgModeSafe", Q_ARG(QVariant, QStringLiteral("edit")));
                     v->setProperty("imgAdvOpen", true);
                 }
-            } else if (s == 10) {
-                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/studio_image_adv.png"));
+            } else if (s == 11) {
+                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/studio_edit_adv.png"));
                 if (auto* v = rootObj->findChild<QObject*>(QStringLiteral("studioViewRoot"))) {
                     v->setProperty("imgAdvOpen", false);
                     v->setProperty("subTab", 1);
                 }
-            } else if (s == 12) {
-                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/studio_video.png"));
+            } else if (s == 14) {
+                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/studio_video_player.png"));
                 if (auto* v = rootObj->findChild<QObject*>(QStringLiteral("studioViewRoot"))) {
                     v->setProperty("subTab", 2);
                 }
-            } else if (s == 14) {
-                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/studio_music.png"));
-                if (auto* v = rootObj->findChild<QObject*>(QStringLiteral("studioViewRoot"))) {
-                    v->setProperty("musAdvOpen", true);
-                }
             } else if (s == 16) {
-                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/studio_music_adv.png"));
+                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/studio_music_xl.png"));
                 timer->stop();
                 QCoreApplication::quit();
             }

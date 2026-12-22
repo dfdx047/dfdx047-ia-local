@@ -6,7 +6,9 @@
 #include <QElapsedTimer>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QObject>
+#include <QPointer>
 #include <QTimer>
 #include <QVariantList>
 
@@ -19,7 +21,6 @@ namespace dfdx {
 class StudioController : public QObject {
     Q_OBJECT
 
-    // Shared job telemetry
     Q_PROPERTY(bool busy READ busy NOTIFY jobChanged)
     Q_PROPERTY(QString activeJobKind READ activeJobKind NOTIFY jobChanged)
     Q_PROPERTY(QString jobStatusText READ jobStatusText NOTIFY jobChanged)
@@ -29,11 +30,9 @@ class StudioController : public QObject {
     Q_PROPERTY(QString lastSeedUsed READ lastSeedUsed NOTIFY jobChanged)
     Q_PROPERTY(QString lastMetaText READ lastMetaText NOTIFY jobChanged)
 
-    // Real capabilities discovered from sd-server
     Q_PROPERTY(QStringList availableSamplers READ availableSamplers NOTIFY capabilitiesChanged)
     Q_PROPERTY(QStringList availableSchedulers READ availableSchedulers NOTIFY capabilitiesChanged)
 
-    // Latest generated outputs & history
     Q_PROPERTY(QString lastImagePath READ lastImagePath NOTIFY resultsChanged)
     Q_PROPERTY(QString lastVideoPath READ lastVideoPath NOTIFY resultsChanged)
     Q_PROPERTY(QString lastMusicPath READ lastMusicPath NOTIFY resultsChanged)
@@ -41,7 +40,6 @@ class StudioController : public QObject {
     Q_PROPERTY(QVariantList videoHistory READ videoHistory NOTIFY resultsChanged)
     Q_PROPERTY(QVariantList musicHistory READ musicHistory NOTIFY resultsChanged)
 
-    // Persistent preferences JSON helper
     Q_PROPERTY(QString prefsJson READ prefsJson NOTIFY prefsChanged)
 
 public:
@@ -51,24 +49,30 @@ public:
     Q_INVOKABLE void refreshHistory();
     Q_INVOKABLE void cancelActiveJob();
 
-    // Image & Thumbnail (sd-server /sdcpp/v1/img_gen)
     Q_INVOKABLE void generateImage(const QVariantMap& params);
-    // Video (sd-server /sdcpp/v1/vid_gen)
     Q_INVOKABLE void generateVideo(const QVariantMap& params);
-    // Music (acestep-api /release_task -> /query_result -> /v1/audio)
     Q_INVOKABLE void generateMusic(const QVariantMap& params);
 
-    // Utilities
-    Q_INVOKABLE void openExportsFolder(const QString& subdir) const;
+    Q_INVOKABLE void openExportsFolder(const QString& kind) const;
+    Q_INVOKABLE QString outputDirFor(const QString& kind) const;
     Q_INVOKABLE QString exportMusicForDaVinci(const QString& srcPath);
     Q_INVOKABLE void savePrefsJson(const QString& json);
     Q_INVOKABLE QString defaultPrefsJson() const;
+
+    // Capability & preset helpers (exposed to QML & unit tests)
+    Q_INVOKABLE static QStringList imageProfilesForMode(const QString& mode);
+    Q_INVOKABLE static QString normalizeImageProfileForMode(const QString& mode, const QString& profile);
+    Q_INVOKABLE static QString negativePromptPreset(const QString& presetId);
+    Q_INVOKABLE static QStringList musicStyleChips();
+    static int alignWanFrames(int requested);
 
     // Pure payload builders exposed for unit testing
     QJsonObject buildImagePayload(const QVariantMap& params) const;
     QJsonObject buildVideoPayload(const QVariantMap& params) const;
     QJsonObject buildMusicPayload(const QVariantMap& params) const;
-    static int alignWanFrames(int requested);
+
+    // Exposed for unit testing error/timeout reset
+    void simulateJobErrorForTest(const QString& statusText, const QString& err);
 
     bool busy() const { return m_busy; }
     QString activeJobKind() const { return m_activeJobKind; }
@@ -98,10 +102,15 @@ signals:
     void outputReady(const QString& kind, const QString& filePath);
 
 private:
-    QString exportsSubdir(const QString& name) const;
     QString encodeFileToDataUrl(const QString& filePath) const;
-    QString saveBase64File(const QString& subdir, const QString& prefix, const QString& ext, const QString& b64) const;
-    QVariantList scanHistory(const QString& subdir, const QStringList& exts) const;
+    QString saveBase64File(const QString& kind, const QString& prefix, const QString& ext, const QString& b64) const;
+    QVariantList scanHistory(const QString& kind, const QStringList& exts) const;
+    void beginWithAutoSwitch(const QString& kind, const QString& neededEngine, const QString& neededProfile, const QVariantMap& params);
+    void dispatchPendingJob();
+    void dispatchImageJob(const QVariantMap& params);
+    void dispatchVideoJob(const QVariantMap& params);
+    void dispatchMusicJob(const QVariantMap& params);
+    void pollSwitchReady();
     void pollSdJob();
     void pollMusicJob();
     void downloadMusicAudio(const QString& relOrAbsUrl, const QString& format, const QString& metaSummary, const QString& seedStr);
@@ -110,12 +119,22 @@ private:
     AppSettings* m_settings = nullptr;
     HubClient* m_hub = nullptr;
     QNetworkAccessManager m_nam;
+    QPointer<QNetworkReply> m_activeReply;
     QTimer m_pollTimer;
+    QTimer m_switchWaitTimer;
+    QTimer m_timeoutTimer;
     QTimer m_elapsedTimerUi;
     QElapsedTimer m_elapsed;
 
     bool m_busy = false;
-    QString m_activeJobKind; // "image" | "video" | "music"
+    bool m_waitingForSwitch = false;
+    int m_switchTicks = 0;
+    int m_pollFailures = 0;
+    QString m_pendingEngine;
+    QString m_pendingProfile;
+    QVariantMap m_pendingParams;
+
+    QString m_activeJobKind;
     QString m_activeJobId;
     QString m_activeOutputExt;
     QString m_activeEndpoint;

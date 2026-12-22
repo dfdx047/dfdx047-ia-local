@@ -35,6 +35,15 @@ Item {
     property bool compactionExpanded: false
     property bool editing: false
     property bool justCopied: false
+    property string lightboxPath: ""
+    property string lightboxTitle: ""
+
+    function isImageExportCard(meta) {
+        if (!meta || meta.cardType === "artifact") return false;
+        if (meta.isImage) return true;
+        var p = String(meta.filePath || "").toLowerCase();
+        return p.endsWith(".png") || p.endsWith(".jpg") || p.endsWith(".jpeg") || p.endsWith(".webp");
+    }
 
     readonly property var compactionMeta: {
         if (root.role !== "compaction") return ({});
@@ -746,18 +755,67 @@ Item {
                     delegate: GlassSurface {
                         required property var modelData
                         readonly property bool isArtifact: modelData.cardType === "artifact"
+                        readonly property bool isImgCard: root.isImageExportCard(modelData)
+                        readonly property bool imgExists: isImgCard && nativeDialog.fileExists(modelData.filePath || "")
                         variant: "elevated"
                         accentBordered: isArtifact
                         Layout.fillWidth: true
-                        implicitHeight: cardInnerRow.implicitHeight + 18
+                        implicitHeight: cardInnerCol.implicitHeight + 18
                         radius: Theme.radiusSm
 
-                        RowLayout {
-                            id: cardInnerRow
+                        ColumnLayout {
+                            id: cardInnerCol
                             anchors.fill: parent
                             anchors.leftMargin: 12
                             anchors.rightMargin: 10
-                            spacing: 10
+                            anchors.topMargin: 9
+                            anchors.bottomMargin: 9
+                            spacing: 8
+
+                            // Strictly additive inline image preview (Claude/Gemini style)
+                            Rectangle {
+                                objectName: "inlineChatImagePreview"
+                                visible: isImgCard
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: imgExists ? 260 : 42
+                                radius: Theme.radiusSm
+                                color: Theme.bgCode
+                                border.color: Theme.borderSubtle
+                                border.width: 1
+                                clip: true
+
+                                Image {
+                                    visible: imgExists
+                                    anchors.fill: parent
+                                    anchors.margins: 4
+                                    fillMode: Image.PreserveAspectFit
+                                    source: imgExists ? ("file://" + modelData.filePath) : ""
+                                    cache: false
+                                    smooth: true
+                                }
+                                MouseArea {
+                                    visible: imgExists
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        root.lightboxPath = modelData.filePath || "";
+                                        root.lightboxTitle = modelData.title || modelData.fileName || "Imagem";
+                                        imageLightboxPopup.open();
+                                    }
+                                }
+                                Label {
+                                    visible: !imgExists
+                                    anchors.centerIn: parent
+                                    text: "Imagem salva no servidor: " + (modelData.fileName || "")
+                                    color: Theme.textMuted
+                                    font.pixelSize: 11
+                                }
+                            }
+
+                            RowLayout {
+                                id: cardInnerRow
+                                Layout.fillWidth: true
+                                spacing: 10
 
                             Rectangle {
                                 Layout.preferredWidth: 32
@@ -767,7 +825,7 @@ Item {
                                 border.color: isArtifact ? Theme.accentBorder : Theme.borderSubtle
                                 AppIcon {
                                     anchors.centerIn: parent
-                                    name: isArtifact ? ((modelData.kind === "markdown") ? "file-text" : "layers") : "file-text"
+                                    name: isArtifact ? ((modelData.kind === "markdown") ? "file-text" : "layers") : (isImgCard ? "image" : "file-text")
                                     size: Theme.iconSm
                                     color: isArtifact ? Theme.accentText : Theme.info
                                 }
@@ -781,7 +839,7 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 6
                                     Label {
-                                        text: isArtifact ? (modelData.title || "Artefato") : (modelData.fileName || "Arquivo")
+                                        text: isArtifact ? (modelData.title || "Artefato") : (modelData.title || modelData.fileName || "Arquivo")
                                         color: Theme.textPrimary
                                         font.pixelSize: 13
                                         font.weight: Font.DemiBold
@@ -836,6 +894,16 @@ Item {
                             }
 
                             UiButton {
+                                objectName: "inlineImageSaveAsBtn"
+                                visible: isImgCard && imgExists
+                                compact: true
+                                variant: "accentOutline"
+                                iconName: "download"
+                                text: "Salvar como..."
+                                onClicked: nativeDialog.saveFileCopy(modelData.filePath || "", modelData.fileName || "imagem.png", "Salvar imagem como...")
+                            }
+
+                            UiButton {
                                 visible: !isArtifact
                                 compact: true
                                 variant: "secondary"
@@ -852,6 +920,7 @@ Item {
                                 text: "Pasta"
                                 onClicked: artifactManager.openExportedFolder(modelData.filePath || "")
                             }
+                        }
                         }
                     }
                 }
@@ -1086,17 +1155,65 @@ Item {
                 sourceComponent: GlassSurface {
                     readonly property var cardMeta: (segToolWrap.tc && segToolWrap.tc.meta) ? segToolWrap.tc.meta : ({})
                     readonly property bool isArtifact: cardMeta.cardType === "artifact"
+                    readonly property bool isImgCard: root.isImageExportCard(cardMeta)
+                    readonly property bool imgExists: isImgCard && nativeDialog.fileExists(cardMeta.filePath || "")
                     variant: "elevated"
                     accentBordered: isArtifact
-                    implicitHeight: segArtRow.implicitHeight + 18
+                    implicitHeight: segArtCol.implicitHeight + 18
                     radius: Theme.radiusSm
 
-                    RowLayout {
-                        id: segArtRow
+                    ColumnLayout {
+                        id: segArtCol
                         anchors.fill: parent
                         anchors.leftMargin: 12
                         anchors.rightMargin: 10
-                        spacing: 10
+                        anchors.topMargin: 9
+                        anchors.bottomMargin: 9
+                        spacing: 8
+
+                        Rectangle {
+                            objectName: "inlineSegChatImagePreview"
+                            visible: isImgCard
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: imgExists ? 260 : 42
+                            radius: Theme.radiusSm
+                            color: Theme.bgCode
+                            border.color: Theme.borderSubtle
+                            border.width: 1
+                            clip: true
+
+                            Image {
+                                visible: imgExists
+                                anchors.fill: parent
+                                anchors.margins: 4
+                                fillMode: Image.PreserveAspectFit
+                                source: imgExists ? ("file://" + cardMeta.filePath) : ""
+                                cache: false
+                                smooth: true
+                            }
+                            MouseArea {
+                                visible: imgExists
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    root.lightboxPath = cardMeta.filePath || "";
+                                    root.lightboxTitle = cardMeta.title || cardMeta.fileName || "Imagem";
+                                    imageLightboxPopup.open();
+                                }
+                            }
+                            Label {
+                                visible: !imgExists
+                                anchors.centerIn: parent
+                                text: "Imagem salva no servidor: " + (cardMeta.fileName || "")
+                                color: Theme.textMuted
+                                font.pixelSize: 11
+                            }
+                        }
+
+                        RowLayout {
+                            id: segArtRow
+                            Layout.fillWidth: true
+                            spacing: 10
 
                         Rectangle {
                             Layout.preferredWidth: 32
@@ -1106,7 +1223,7 @@ Item {
                             border.color: isArtifact ? Theme.accentBorder : Theme.borderSubtle
                             AppIcon {
                                 anchors.centerIn: parent
-                                name: isArtifact ? ((cardMeta.kind === "markdown") ? "file-text" : "layers") : "file-text"
+                                name: isArtifact ? ((cardMeta.kind === "markdown") ? "file-text" : "layers") : (isImgCard ? "image" : "file-text")
                                 size: Theme.iconSm
                                 color: isArtifact ? Theme.accentText : Theme.info
                             }
@@ -1120,7 +1237,7 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: 6
                                 Label {
-                                    text: isArtifact ? (cardMeta.title || "Artefato") : (cardMeta.fileName || "Arquivo")
+                                    text: isArtifact ? (cardMeta.title || "Artefato") : (cardMeta.title || cardMeta.fileName || "Arquivo")
                                     color: Theme.textPrimary
                                     font.pixelSize: 13
                                     font.weight: Font.DemiBold
@@ -1175,6 +1292,16 @@ Item {
                         }
 
                         UiButton {
+                            objectName: "inlineSegImageSaveAsBtn"
+                            visible: isImgCard && imgExists
+                            compact: true
+                            variant: "accentOutline"
+                            iconName: "download"
+                            text: "Salvar como..."
+                            onClicked: nativeDialog.saveFileCopy(cardMeta.filePath || "", cardMeta.fileName || "imagem.png", "Salvar imagem como...")
+                        }
+
+                        UiButton {
                             visible: !isArtifact
                             compact: true
                             variant: "secondary"
@@ -1191,6 +1318,7 @@ Item {
                             text: "Pasta"
                             onClicked: artifactManager.openExportedFolder(cardMeta.filePath || "")
                         }
+                    }
                     }
                 }
             }
@@ -1241,6 +1369,55 @@ Item {
                     if (artId && artId.length > 0) {
                         root.openArtifactRequested(artId);
                     }
+                }
+            }
+        }
+    }
+
+    // Fullscreen Lightbox Popup for inline chat images
+    Popup {
+        id: imageLightboxPopup
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: parent ? Math.min(parent.width - 48, 1120) : 960
+        height: parent ? Math.min(parent.height - 48, 760) : 640
+        modal: true
+        padding: 14
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        background: GlassSurface {
+            variant: "popup"
+            radius: Theme.radiusMd
+            focused: true
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 10
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                AppIcon { name: "image"; size: Theme.iconSm; color: Theme.accentText }
+                Label {
+                    text: root.lightboxTitle
+                    color: Theme.textPrimary; font.pixelSize: 14; font.weight: Font.DemiBold
+                    elide: Text.ElideRight; Layout.fillWidth: true
+                }
+                UiButton {
+                    compact: true; variant: "accentOutline"; iconName: "download"; text: "Salvar como..."
+                    onClicked: nativeDialog.saveFileCopy(root.lightboxPath, nativeDialog.fileNameOf(root.lightboxPath), "Salvar imagem como...")
+                }
+                UiButton {
+                    compact: true; variant: "ghost"; iconName: "close"; text: "Fechar"
+                    onClicked: imageLightboxPopup.close()
+                }
+            }
+            Rectangle {
+                Layout.fillWidth: true; Layout.fillHeight: true
+                radius: Theme.radiusSm; color: Theme.bgCode; border.color: Theme.borderSubtle; border.width: 1; clip: true
+                Image {
+                    anchors.fill: parent; anchors.margins: 8
+                    fillMode: Image.PreserveAspectFit
+                    source: root.lightboxPath.length > 0 ? ("file://" + root.lightboxPath) : ""
+                    cache: false; smooth: true
                 }
             }
         }

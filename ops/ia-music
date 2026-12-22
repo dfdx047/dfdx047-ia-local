@@ -1,0 +1,93 @@
+#!/bin/bash
+set -euo pipefail
+
+BASE_DIR="/mnt/jogos/IA Local"
+MUSIC_DIR="${BASE_DIR}/musica"
+ACE_REPO="${MUSIC_DIR}/servidor/ACE-Step-1.5"
+VENV_BIN="${MUSIC_DIR}/.venv/bin"
+MODELS_DIR="${MUSIC_DIR}/modelos"
+LOG_DIR="${MUSIC_DIR}/logs"
+STATE_FILE="${BASE_DIR}/configs/active_engine.json"
+
+PROFILE="acestep-xl"
+WITH_UI=0
+HOST="${ACESTEP_API_HOST:-0.0.0.0}"
+PORT="${ACESTEP_API_PORT:-8001}"
+
+for arg in "$@"; do
+  case "${arg}" in
+    acestep-xl|xl|acestep) PROFILE="acestep-xl" ;;
+    --ui) WITH_UI=1 ;;
+    -h|--help)
+      cat <<'EOF'
+Uso: ia-music [--ui] [PORTA]
+  Motor único de música: ACE-Step 1.5 XL-Turbo (4B + 5Hz LM 1.7B, MIT, 100% instrumental)
+  --ui   Inicia interface Gradio em vez da API REST (porta 7860)
+EOF
+      exit 0
+      ;;
+    *)
+      if [[ "${arg}" =~ ^[0-9]+$ ]]; then
+        PORT="${arg}"
+      else
+        echo "[ia-music] Argumento desconhecido: ${arg}" >&2
+        exit 1
+      fi
+      ;;
+  esac
+done
+
+if [ ! -d "${MODELS_DIR}/acestep-v15-xl-turbo" ]; then
+  echo "[ia-music] ERRO: modelo acestep-v15-xl-turbo não encontrado em ${MODELS_DIR}." >&2
+  exit 1
+fi
+
+mkdir -p "${LOG_DIR}" "${MUSIC_DIR}/cache"/{hf,uv,pip,torch,tmp,triton,inductor,xdg}
+
+export HF_HOME="${MUSIC_DIR}/cache/hf"
+export HUGGINGFACE_HUB_CACHE="${MUSIC_DIR}/cache/hf/hub"
+export UV_CACHE_DIR="${MUSIC_DIR}/cache/uv"
+export PIP_CACHE_DIR="${MUSIC_DIR}/cache/pip"
+export TORCH_HOME="${MUSIC_DIR}/cache/torch"
+export XDG_CACHE_HOME="${MUSIC_DIR}/cache/xdg"
+export TMPDIR="${MUSIC_DIR}/cache/tmp"
+export ACESTEP_TMPDIR="${MUSIC_DIR}/cache/tmp"
+export TRITON_CACHE_DIR="${MUSIC_DIR}/cache/triton"
+export TORCHINDUCTOR_CACHE_DIR="${MUSIC_DIR}/cache/inductor"
+
+export ACESTEP_CHECKPOINTS_DIR="${MODELS_DIR}"
+export ACESTEP_API_HOST="${HOST}"
+export ACESTEP_API_PORT="${PORT}"
+export ACESTEP_DEVICE="cuda"
+export ACESTEP_LM_BACKEND="pt"
+export ACESTEP_LM_MODEL_PATH="acestep-5Hz-lm-1.7B"
+export ACESTEP_INIT_LLM="true"
+export ACESTEP_USE_FLASH_ATTENTION="false"
+export ACESTEP_API_WORKERS="1"
+export ACESTEP_CONFIG_PATH="acestep-v15-xl-turbo"
+export ACESTEP_OFFLOAD_TO_CPU="true"
+export ACESTEP_OFFLOAD_DIT_TO_CPU="true"
+export ACESTEP_LM_OFFLOAD_TO_CPU="true"
+
+"${BASE_DIR}/scripts/ia-stop"
+
+mkdir -p "$(dirname "${STATE_FILE}")"
+cat > "${STATE_FILE}" <<EOF
+{"engine":"music","profile":"${PROFILE}","port":${PORT},"updated_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+EOF
+
+LOG_FILE="${LOG_DIR}/acestep-api.log"
+echo "============================================================"
+echo "  Motor ativo   : ACE-Step 1.5 XL-Turbo 4B (MIT, 100% Instrumental)"
+echo "  Checkpoints   : ${MODELS_DIR}/acestep-v15-xl-turbo"
+echo "  Offload CPU   : DiT=true | LM=true (calibrado para 16 GB VRAM)"
+echo "  API REST      : http://127.0.0.1:${PORT}"
+echo "  Log           : ${LOG_FILE}"
+echo "============================================================"
+
+cd "${ACE_REPO}"
+if [ "${WITH_UI}" -eq 1 ]; then
+  exec "${VENV_BIN}/acestep" --port 7860 --server-name 0.0.0.0
+else
+  exec "${VENV_BIN}/acestep-api" --host "${HOST}" --port "${PORT}"
+fi

@@ -108,11 +108,7 @@ QString HubClient::activeLabel() const
             : QStringLiteral("Z-Image");
     }
     if (m_activeEngine == QStringLiteral("video")) return QStringLiteral("Wan 2.2");
-    if (m_activeEngine == QStringLiteral("music")) {
-        return m_activeProfile == QStringLiteral("acestep-xl")
-            ? QStringLiteral("ACE XL")
-            : QStringLiteral("ACE-Step");
-    }
+    if (m_activeEngine == QStringLiteral("music")) return QStringLiteral("ACE-Step XL");
     return QStringLiteral("Offline");
 }
 

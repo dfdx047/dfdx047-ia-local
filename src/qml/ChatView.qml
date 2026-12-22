@@ -750,6 +750,41 @@ Item {
             }
         }
 
+        // Discreet Engine Status / Auto-Switch Banner (never switches just by clicking Chat tab)
+        Rectangle {
+            objectName: "chatEngineBanner"
+            visible: app.switchingToQwen || (hubClient.reachable && hubClient.activeEngine !== "qwen4")
+            Layout.fillWidth: true
+            Layout.preferredHeight: 34
+            color: app.switchingToQwen ? Theme.accentMuted : Theme.bgSurface
+
+            Rectangle {
+                anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                height: 1; color: app.switchingToQwen ? Theme.accentBorder : Theme.borderSubtle
+            }
+
+            RowLayout {
+                anchors.fill: parent; anchors.leftMargin: 20; anchors.rightMargin: 16; spacing: 8
+                Rectangle {
+                    Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4
+                    color: app.switchingToQwen ? Theme.warning : Theme.textMuted
+                }
+                Label {
+                    Layout.fillWidth: true; elide: Text.ElideRight; font.pixelSize: 12
+                    color: app.switchingToQwen ? Theme.accentText : Theme.textSecondary
+                    text: app.switchingToQwen
+                          ? (app.engineSwitchStatus || "Trocando para o Qwen4 (Basalt-Ada)...")
+                          : ("Motor ativo: " + hubClient.activeLabel + " · Enviar uma mensagem ativa o Qwen4 automaticamente")
+                }
+                UiButton {
+                    visible: !app.switchingToQwen
+                    compact: true; variant: "ghost"; iconName: "zap"; text: "Ativar Qwen4"
+                    enabled: !hubClient.busy
+                    onClicked: hubClient.switchEngine("qwen4", "qwen4-256k")
+                }
+            }
+        }
+
         // Discreet Async Compaction Status Banner
         Rectangle {
             objectName: "compactingStatusBanner"

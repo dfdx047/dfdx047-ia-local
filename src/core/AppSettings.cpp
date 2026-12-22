@@ -110,6 +110,34 @@ QString AppSettings::exportsDir() const
         : m_exportsDir.trimmed();
 }
 
+QString AppSettings::studioImageOutDir() const
+{
+    return m_studioImageOutDir.trimmed().isEmpty()
+        ? (exportsDir() + QStringLiteral("/imagens"))
+        : m_studioImageOutDir.trimmed();
+}
+
+QString AppSettings::studioVideoOutDir() const
+{
+    return m_studioVideoOutDir.trimmed().isEmpty()
+        ? (exportsDir() + QStringLiteral("/videos"))
+        : m_studioVideoOutDir.trimmed();
+}
+
+QString AppSettings::studioMusicOutDir() const
+{
+    return m_studioMusicOutDir.trimmed().isEmpty()
+        ? (exportsDir() + QStringLiteral("/musicas"))
+        : m_studioMusicOutDir.trimmed();
+}
+
+void AppSettings::resetStudioOutDir(const QString& kind)
+{
+    if (kind == QStringLiteral("image") || kind == QStringLiteral("imagens")) setStudioImageOutDir(QString());
+    else if (kind == QStringLiteral("video") || kind == QStringLiteral("videos")) setStudioVideoOutDir(QString());
+    else if (kind == QStringLiteral("music") || kind == QStringLiteral("musicas")) setStudioMusicOutDir(QString());
+}
+
 QString AppSettings::serverBaseUrl() const
 {
     QString host = m_serverHost.trimmed();
@@ -159,6 +187,9 @@ void AppSettings::load()
     m_hubUrl = o.value(QStringLiteral("hubUrl")).toString(m_hubUrl);
     m_hubToken = o.value(QStringLiteral("hubToken")).toString(m_hubToken);
     m_studioPrefsJson = o.value(QStringLiteral("studioPrefsJson")).toString(m_studioPrefsJson);
+    m_studioImageOutDir = o.value(QStringLiteral("studioImageOutDir")).toString(m_studioImageOutDir);
+    m_studioVideoOutDir = o.value(QStringLiteral("studioVideoOutDir")).toString(m_studioVideoOutDir);
+    m_studioMusicOutDir = o.value(QStringLiteral("studioMusicOutDir")).toString(m_studioMusicOutDir);
 
     m_temperature = o.value(QStringLiteral("temperature")).toDouble(m_temperature);
     m_topP = o.value(QStringLiteral("topP")).toDouble(m_topP);
@@ -229,6 +260,9 @@ void AppSettings::save()
     o.insert(QStringLiteral("hubUrl"), m_hubUrl);
     o.insert(QStringLiteral("hubToken"), m_hubToken);
     o.insert(QStringLiteral("studioPrefsJson"), m_studioPrefsJson);
+    o.insert(QStringLiteral("studioImageOutDir"), m_studioImageOutDir);
+    o.insert(QStringLiteral("studioVideoOutDir"), m_studioVideoOutDir);
+    o.insert(QStringLiteral("studioMusicOutDir"), m_studioMusicOutDir);
     o.insert(QStringLiteral("temperature"), m_temperature);
     o.insert(QStringLiteral("topP"), m_topP);
     o.insert(QStringLiteral("topK"), m_topK);
@@ -356,6 +390,9 @@ void AppSettings::setModelAlias(const QString& v) { SET_AND_SAVE(m_modelAlias, v
 void AppSettings::setHubUrl(const QString& v) { SET_AND_SAVE(m_hubUrl, v.trimmed()) }
 void AppSettings::setHubToken(const QString& v) { SET_AND_SAVE(m_hubToken, v.trimmed()) }
 void AppSettings::setStudioPrefsJson(const QString& v) { SET_AND_SAVE(m_studioPrefsJson, v) }
+void AppSettings::setStudioImageOutDir(const QString& v) { SET_AND_SAVE(m_studioImageOutDir, v.trimmed()) }
+void AppSettings::setStudioVideoOutDir(const QString& v) { SET_AND_SAVE(m_studioVideoOutDir, v.trimmed()) }
+void AppSettings::setStudioMusicOutDir(const QString& v) { SET_AND_SAVE(m_studioMusicOutDir, v.trimmed()) }
 void AppSettings::setTemperature(double v)
 {
     const double clamped = qBound(0.0, v, 2.0);

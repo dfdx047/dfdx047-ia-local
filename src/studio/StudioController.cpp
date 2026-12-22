@@ -9,7 +9,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMimeDatabase>
-#include <QNetworkReply>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QUrl>
@@ -24,12 +23,25 @@ StudioController::StudioController(AppSettings* settings, HubClient* hub, QObjec
 {
     m_pollTimer.setInterval(800);
     connect(&m_pollTimer, &QTimer::timeout, this, [this]() {
-        if (!m_busy) return;
+        if (!m_busy || m_waitingForSwitch) return;
         if (m_activeJobKind == QStringLiteral("music")) {
             pollMusicJob();
         } else {
             pollSdJob();
         }
+    });
+
+    m_switchWaitTimer.setInterval(1200);
+    connect(&m_switchWaitTimer, &QTimer::timeout, this, &StudioController::pollSwitchReady);
+
+    m_timeoutTimer.setSingleShot(true);
+    connect(&m_timeoutTimer, &QTimer::timeout, this, [this]() {
+        if (!m_busy) return;
+        if (m_activeReply) {
+            m_activeReply->abort();
+        }
+        finishJob(false, QStringLiteral("Tempo limite excedido"),
+                  QStringLiteral("A operação demorou demais sem resposta do motor. Verifique os logs e tente novamente."));
     });
 
     m_elapsedTimerUi.setInterval(250);
@@ -40,7 +52,53 @@ StudioController::StudioController(AppSettings* settings, HubClient* hub, QObjec
         }
     });
 
+    if (m_settings) {
+        connect(m_settings, &AppSettings::settingsChanged, this, &StudioController::refreshHistory);
+    }
+
     refreshHistory();
+}
+
+QStringList StudioController::imageProfilesForMode(const QString& mode)
+{
+    if (mode == QStringLiteral("edit")) {
+        return {QStringLiteral("flux-klein")};
+    }
+    return {QStringLiteral("z-image-turbo"), QStringLiteral("flux-klein")};
+}
+
+QString StudioController::normalizeImageProfileForMode(const QString& mode, const QString& profile)
+{
+    const QStringList allowed = imageProfilesForMode(mode);
+    if (allowed.contains(profile)) return profile;
+    return allowed.first();
+}
+
+QString StudioController::negativePromptPreset(const QString& presetId)
+{
+    if (presetId == QStringLiteral("quality")) {
+        return QStringLiteral("blurry, low quality, worst quality, jpeg artifacts, watermark, deformed, distorted text");
+    }
+    if (presetId == QStringLiteral("no3d")) {
+        return QStringLiteral("plastic skin, overly glossy 3d render, toy look, oversaturated, cgi");
+    }
+    return QString();
+}
+
+QStringList StudioController::musicStyleChips()
+{
+    return {
+        QStringLiteral("Synthwave"),
+        QStringLiteral("Lo-Fi"),
+        QStringLiteral("Rock/Gamer"),
+        QStringLiteral("Épico/Cinemático"),
+        QStringLiteral("Suspense"),
+        QStringLiteral("Eletrônica"),
+        QStringLiteral("Acústico"),
+        QStringLiteral("Jazz"),
+        QStringLiteral("DnB"),
+        QStringLiteral("House")
+    };
 }
 
 int StudioController::alignWanFrames(int requested)
@@ -50,10 +108,16 @@ int StudioController::alignWanFrames(int requested)
     return rem == 0 ? clamped : (clamped + (4 - rem));
 }
 
-QString StudioController::exportsSubdir(const QString& name) const
+QString StudioController::outputDirFor(const QString& kind) const
 {
-    const QString base = m_settings ? m_settings->exportsDir() : QStringLiteral("/mnt/jogos/IA Local/exports");
-    const QString path = base + QLatin1Char('/') + name;
+    QString path;
+    if (kind == QStringLiteral("image") || kind == QStringLiteral("imagens")) {
+        path = m_settings ? m_settings->studioImageOutDir() : QStringLiteral("/mnt/jogos/IA Local/exports/imagens");
+    } else if (kind == QStringLiteral("video") || kind == QStringLiteral("videos")) {
+        path = m_settings ? m_settings->studioVideoOutDir() : QStringLiteral("/mnt/jogos/IA Local/exports/videos");
+    } else {
+        path = m_settings ? m_settings->studioMusicOutDir() : QStringLiteral("/mnt/jogos/IA Local/exports/musicas");
+    }
     QDir().mkpath(path);
     return path;
 }
@@ -74,7 +138,7 @@ QString StudioController::encodeFileToDataUrl(const QString& filePath) const
              QString::fromLatin1(f.readAll().toBase64()));
 }
 
-QString StudioController::saveBase64File(const QString& subdir, const QString& prefix, const QString& ext, const QString& b64) const
+QString StudioController::saveBase64File(const QString& kind, const QString& prefix, const QString& ext, const QString& b64) const
 {
     QByteArray rawB64 = b64.toUtf8();
     const int comma = rawB64.indexOf(',');
@@ -84,7 +148,7 @@ QString StudioController::saveBase64File(const QString& subdir, const QString& p
     const QByteArray bytes = QByteArray::fromBase64(rawB64);
     if (bytes.isEmpty()) return QString();
 
-    const QString dir = exportsSubdir(subdir);
+    const QString dir = outputDirFor(kind);
     const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
     const QString safeExt = ext.trimmed().isEmpty() ? QStringLiteral("bin") : ext.trimmed().toLower();
     const QString fullPath = QStringLiteral("%1/%2_%3.%4").arg(dir, prefix, stamp, safeExt);
@@ -95,9 +159,9 @@ QString StudioController::saveBase64File(const QString& subdir, const QString& p
     return fullPath;
 }
 
-QVariantList StudioController::scanHistory(const QString& subdir, const QStringList& exts) const
+QVariantList StudioController::scanHistory(const QString& kind, const QStringList& exts) const
 {
-    QDir dir(exportsSubdir(subdir));
+    QDir dir(outputDirFor(kind));
     QStringList filters;
     for (const QString& e : exts) filters << QStringLiteral("*.") + e;
     const auto entries = dir.entryInfoList(filters, QDir::Files, QDir::Time);
@@ -118,16 +182,16 @@ QVariantList StudioController::scanHistory(const QString& subdir, const QStringL
 
 void StudioController::refreshHistory()
 {
-    m_imageHistory = scanHistory(QStringLiteral("imagens"), {QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"), QStringLiteral("webp")});
-    m_videoHistory = scanHistory(QStringLiteral("videos"), {QStringLiteral("mp4"), QStringLiteral("webm"), QStringLiteral("avi"), QStringLiteral("webp")});
-    m_musicHistory = scanHistory(QStringLiteral("musicas"), {QStringLiteral("wav"), QStringLiteral("mp3"), QStringLiteral("flac"), QStringLiteral("opus"), QStringLiteral("aac")});
-    if (m_lastImagePath.isEmpty() && !m_imageHistory.isEmpty()) {
+    m_imageHistory = scanHistory(QStringLiteral("image"), {QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"), QStringLiteral("webp")});
+    m_videoHistory = scanHistory(QStringLiteral("video"), {QStringLiteral("mp4"), QStringLiteral("webm"), QStringLiteral("avi"), QStringLiteral("webp")});
+    m_musicHistory = scanHistory(QStringLiteral("music"), {QStringLiteral("wav"), QStringLiteral("mp3"), QStringLiteral("flac"), QStringLiteral("opus"), QStringLiteral("aac")});
+    if ((m_lastImagePath.isEmpty() || !QFileInfo::exists(m_lastImagePath)) && !m_imageHistory.isEmpty()) {
         m_lastImagePath = m_imageHistory.first().toMap().value(QStringLiteral("path")).toString();
     }
-    if (m_lastVideoPath.isEmpty() && !m_videoHistory.isEmpty()) {
+    if ((m_lastVideoPath.isEmpty() || !QFileInfo::exists(m_lastVideoPath)) && !m_videoHistory.isEmpty()) {
         m_lastVideoPath = m_videoHistory.first().toMap().value(QStringLiteral("path")).toString();
     }
-    if (m_lastMusicPath.isEmpty() && !m_musicHistory.isEmpty()) {
+    if ((m_lastMusicPath.isEmpty() || !QFileInfo::exists(m_lastMusicPath)) && !m_musicHistory.isEmpty()) {
         m_lastMusicPath = m_musicHistory.first().toMap().value(QStringLiteral("path")).toString();
     }
     emit resultsChanged();
@@ -181,7 +245,6 @@ QJsonObject StudioController::buildImagePayload(const QVariantMap& p) const
         const QString dataUrl = encodeFileToDataUrl(src);
         if (!dataUrl.isEmpty()) {
             o.insert(QStringLiteral("ref_images"), QJsonArray{dataUrl});
-            o.insert(QStringLiteral("init_image"), dataUrl);
         }
     }
 
@@ -211,7 +274,6 @@ QJsonObject StudioController::buildVideoPayload(const QVariantMap& p) const
     const QString mode = p.value(QStringLiteral("mode"), QStringLiteral("t2v")).toString();
     o.insert(QStringLiteral("prompt"), p.value(QStringLiteral("prompt")).toString());
     o.insert(QStringLiteral("negative_prompt"), p.value(QStringLiteral("negativePrompt")).toString());
-    // Align dimensions to 32 (Wan 2.2 TI2V-5B requirement)
     const int w = (qBound(256, p.value(QStringLiteral("width"), 832).toInt(), 1280) / 32) * 32;
     const int h = (qBound(256, p.value(QStringLiteral("height"), 480).toInt(), 768) / 32) * 32;
     o.insert(QStringLiteral("width"), w);
@@ -253,13 +315,11 @@ QJsonObject StudioController::buildVideoPayload(const QVariantMap& p) const
 QJsonObject StudioController::buildMusicPayload(const QVariantMap& p) const
 {
     QJsonObject o;
-    const bool instrumental = p.value(QStringLiteral("instrumental"), true).toBool();
-    const QString prompt = p.value(QStringLiteral("prompt")).toString().trimmed();
-    const QString lyrics = instrumental ? QStringLiteral("[Instrumental]") : p.value(QStringLiteral("lyrics")).toString();
-    o.insert(QStringLiteral("prompt"), prompt);
-    o.insert(QStringLiteral("lyrics"), lyrics);
-    o.insert(QStringLiteral("thinking"), p.value(QStringLiteral("thinking"), true).toBool());
-    o.insert(QStringLiteral("vocal_language"), p.value(QStringLiteral("vocalLanguage"), QStringLiteral("en")).toString());
+    // 100% Instrumental & ACE-Step 1.5 XL-Turbo (4B) only
+    o.insert(QStringLiteral("prompt"), p.value(QStringLiteral("prompt")).toString().trimmed());
+    o.insert(QStringLiteral("lyrics"), QStringLiteral("[Instrumental]"));
+    o.insert(QStringLiteral("thinking"), true);
+    o.insert(QStringLiteral("model"), QStringLiteral("acestep-v15-xl-turbo"));
 
     const QString fmt = p.value(QStringLiteral("audioFormat"), QStringLiteral("wav")).toString().toLower();
     o.insert(QStringLiteral("audio_format"), fmt);
@@ -289,6 +349,93 @@ QJsonObject StudioController::buildMusicPayload(const QVariantMap& p) const
     return o;
 }
 
+static QString friendlyProfileLabel(const QString& engine, const QString& profile)
+{
+    if (engine == QStringLiteral("video")) return QStringLiteral("Wan 2.2 TI2V-5B");
+    if (engine == QStringLiteral("music")) return QStringLiteral("ACE-Step 1.5 XL (4B)");
+    return (profile == QStringLiteral("flux-klein")) ? QStringLiteral("FLUX Klein") : QStringLiteral("Z-Image-Turbo");
+}
+
+void StudioController::beginWithAutoSwitch(const QString& kind, const QString& neededEngine, const QString& neededProfile, const QVariantMap& params)
+{
+    m_activeJobKind = kind;
+    m_pendingEngine = neededEngine;
+    m_pendingProfile = neededProfile;
+    m_pendingParams = params;
+    m_pollFailures = 0;
+    m_lastError.clear();
+    m_jobProgress = 0.0;
+    m_busy = true;
+    m_elapsed.restart();
+    m_elapsedMs = 0;
+    m_elapsedTimerUi.start();
+
+    const bool alreadyReady = m_hub && m_hub->reachable()
+        && m_hub->activeEngine() == neededEngine
+        && m_hub->activeHealthy()
+        && (neededEngine != QStringLiteral("image") || m_hub->activeProfile() == neededProfile);
+
+    if (alreadyReady || !m_hub || !m_hub->reachable()) {
+        m_waitingForSwitch = false;
+        emit jobChanged();
+        dispatchPendingJob();
+        return;
+    }
+
+    // Automatically switch engine via dfdx047-hub before dispatching
+    m_waitingForSwitch = true;
+    m_switchTicks = 0;
+    m_jobStatusText = QStringLiteral("Iniciando %1...").arg(friendlyProfileLabel(neededEngine, neededProfile));
+    emit jobChanged();
+    m_timeoutTimer.start(130000);
+    m_hub->switchEngine(neededEngine, neededProfile);
+    m_switchWaitTimer.start();
+}
+
+void StudioController::pollSwitchReady()
+{
+    if (!m_busy || !m_waitingForSwitch) {
+        m_switchWaitTimer.stop();
+        return;
+    }
+    ++m_switchTicks;
+    if (!m_hub || !m_hub->reachable()) {
+        finishJob(false, QStringLiteral("Hub inacessível"), QStringLiteral("Não foi possível comunicar com o dfdx047-hub para trocar de motor."));
+        return;
+    }
+    const bool ready = (m_hub->activeEngine() == m_pendingEngine)
+        && m_hub->activeHealthy()
+        && (m_pendingEngine != QStringLiteral("image") || m_hub->activeProfile() == m_pendingProfile);
+
+    if (ready) {
+        m_switchWaitTimer.stop();
+        m_waitingForSwitch = false;
+        m_jobStatusText = QStringLiteral("Motor pronto · enviando tarefa...");
+        emit jobChanged();
+        dispatchPendingJob();
+        return;
+    }
+
+    if (!m_hub->lastError().isEmpty() && !m_hub->busy() && !m_hub->switching() && m_switchTicks > 3) {
+        finishJob(false, QStringLiteral("Falha ao iniciar motor"), m_hub->lastError());
+        return;
+    }
+
+    if (m_switchTicks > 100) {
+        finishJob(false, QStringLiteral("Timeout ao iniciar motor"),
+                  QStringLiteral("O motor %1 não respondeu a tempo.").arg(friendlyProfileLabel(m_pendingEngine, m_pendingProfile)));
+        return;
+    }
+    m_hub->refreshStatus();
+}
+
+void StudioController::dispatchPendingJob()
+{
+    if (m_activeJobKind == QStringLiteral("image")) dispatchImageJob(m_pendingParams);
+    else if (m_activeJobKind == QStringLiteral("video")) dispatchVideoJob(m_pendingParams);
+    else if (m_activeJobKind == QStringLiteral("music")) dispatchMusicJob(m_pendingParams);
+}
+
 void StudioController::generateImage(const QVariantMap& params)
 {
     if (m_busy) return;
@@ -296,39 +443,20 @@ void StudioController::generateImage(const QVariantMap& params)
         finishJob(false, QStringLiteral("Prompt vazio"), QStringLiteral("Digite uma descrição para gerar ou editar a imagem."));
         return;
     }
-    const QJsonObject payload = buildImagePayload(params);
-    m_activeEndpoint = m_hub ? m_hub->endpointForEngine(QStringLiteral("image")) : QStringLiteral("http://127.0.0.1:8081");
-    m_activeJobKind = QStringLiteral("image");
-    m_activeOutputExt = payload.value(QStringLiteral("output_format")).toString(QStringLiteral("png"));
-    if (m_activeOutputExt == QStringLiteral("jpeg")) m_activeOutputExt = QStringLiteral("jpg");
-    m_lastSeedUsed = QString::number(payload.value(QStringLiteral("seed")).toInteger(-1));
-    m_lastMetaText = QStringLiteral("%1×%2 · %3 steps").arg(payload.value(QStringLiteral("width")).toInt()).arg(payload.value(QStringLiteral("height")).toInt()).arg(payload.value(QStringLiteral("sample_params")).toObject().value(QStringLiteral("sample_steps")).toInt());
-    m_busy = true;
-    m_lastError.clear();
-    m_jobProgress = 0.0;
-    m_jobStatusText = QStringLiteral("Enviando tarefa para sd-server...");
-    m_elapsed.restart();
-    m_elapsedMs = 0;
-    m_elapsedTimerUi.start();
-    emit jobChanged();
+    QVariantMap clean = params;
+    const QString mode = clean.value(QStringLiteral("mode"), QStringLiteral("generate")).toString();
+    const QString rawProfile = clean.value(QStringLiteral("profile"), QStringLiteral("z-image-turbo")).toString();
+    const QString profile = normalizeImageProfileForMode(mode, rawProfile);
+    clean.insert(QStringLiteral("profile"), profile);
 
-    QNetworkRequest req((QUrl(m_activeEndpoint + QStringLiteral("/sdcpp/v1/img_gen"))));
-    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-    req.setTransferTimeout(20000);
-    auto* reply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        reply->deleteLater();
-        const auto obj = QJsonDocument::fromJson(reply->readAll()).object();
-        if (reply->error() != QNetworkReply::NoError || !obj.contains(QStringLiteral("id"))) {
-            const QString err = obj.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(reply->errorString());
-            finishJob(false, QStringLiteral("Falha ao enviar"), err);
+    if (mode == QStringLiteral("edit")) {
+        const QString src = clean.value(QStringLiteral("sourceImagePath")).toString().trimmed();
+        if (src.isEmpty() || !QFileInfo::exists(src.startsWith(QStringLiteral("file://")) ? QUrl(src).toLocalFile() : src)) {
+            finishJob(false, QStringLiteral("Imagem base ausente"), QStringLiteral("Selecione ou arraste uma imagem base para editar."));
             return;
         }
-        m_activeJobId = obj.value(QStringLiteral("id")).toString();
-        m_jobStatusText = QStringLiteral("Na fila (id: %1)...").arg(m_activeJobId);
-        emit jobChanged();
-        m_pollTimer.start();
-    });
+    }
+    beginWithAutoSwitch(QStringLiteral("image"), QStringLiteral("image"), profile, clean);
 }
 
 void StudioController::generateVideo(const QVariantMap& params)
@@ -338,42 +466,14 @@ void StudioController::generateVideo(const QVariantMap& params)
         finishJob(false, QStringLiteral("Prompt vazio"), QStringLiteral("Digite uma descrição para gerar o vídeo."));
         return;
     }
-    const QJsonObject payload = buildVideoPayload(params);
-    m_activeEndpoint = m_hub ? m_hub->endpointForEngine(QStringLiteral("video")) : QStringLiteral("http://127.0.0.1:8081");
-    m_activeJobKind = QStringLiteral("video");
-    m_activeOutputExt = payload.value(QStringLiteral("output_format")).toString(QStringLiteral("mp4"));
-    m_lastSeedUsed = QString::number(payload.value(QStringLiteral("seed")).toInteger(-1));
-    m_lastMetaText = QStringLiteral("%1×%2 · %3f @ %4fps")
-        .arg(payload.value(QStringLiteral("width")).toInt())
-        .arg(payload.value(QStringLiteral("height")).toInt())
-        .arg(payload.value(QStringLiteral("video_frames")).toInt())
-        .arg(payload.value(QStringLiteral("fps")).toInt());
-    m_busy = true;
-    m_lastError.clear();
-    m_jobProgress = 0.0;
-    m_jobStatusText = QStringLiteral("Enviando tarefa de vídeo (Wan 2.2)...");
-    m_elapsed.restart();
-    m_elapsedMs = 0;
-    m_elapsedTimerUi.start();
-    emit jobChanged();
-
-    QNetworkRequest req((QUrl(m_activeEndpoint + QStringLiteral("/sdcpp/v1/vid_gen"))));
-    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-    req.setTransferTimeout(20000);
-    auto* reply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        reply->deleteLater();
-        const auto obj = QJsonDocument::fromJson(reply->readAll()).object();
-        if (reply->error() != QNetworkReply::NoError || !obj.contains(QStringLiteral("id"))) {
-            const QString err = obj.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(reply->errorString());
-            finishJob(false, QStringLiteral("Falha ao enviar vídeo"), err);
+    if (params.value(QStringLiteral("mode")).toString() == QStringLiteral("i2v")) {
+        const QString src = params.value(QStringLiteral("initImagePath")).toString().trimmed();
+        if (src.isEmpty() || !QFileInfo::exists(src.startsWith(QStringLiteral("file://")) ? QUrl(src).toLocalFile() : src)) {
+            finishJob(false, QStringLiteral("Imagem inicial ausente"), QStringLiteral("Selecione ou arraste uma imagem inicial para I2V."));
             return;
         }
-        m_activeJobId = obj.value(QStringLiteral("id")).toString();
-        m_jobStatusText = QStringLiteral("Na fila (id: %1)...").arg(m_activeJobId);
-        emit jobChanged();
-        m_pollTimer.start();
-    });
+    }
+    beginWithAutoSwitch(QStringLiteral("video"), QStringLiteral("video"), QStringLiteral("wan22"), params);
 }
 
 void StudioController::generateMusic(const QVariantMap& params)
@@ -383,37 +483,119 @@ void StudioController::generateMusic(const QVariantMap& params)
         finishJob(false, QStringLiteral("Descrição vazia"), QStringLiteral("Descreva o estilo/clima musical ou selecione um chip."));
         return;
     }
-    const QJsonObject payload = buildMusicPayload(params);
-    m_activeEndpoint = m_hub ? m_hub->endpointForEngine(QStringLiteral("music")) : QStringLiteral("http://127.0.0.1:8001");
-    m_activeJobKind = QStringLiteral("music");
-    m_activeOutputExt = payload.value(QStringLiteral("audio_format")).toString(QStringLiteral("wav"));
+    beginWithAutoSwitch(QStringLiteral("music"), QStringLiteral("music"), QStringLiteral("acestep-xl"), params);
+}
+
+void StudioController::dispatchImageJob(const QVariantMap& params)
+{
+    const QJsonObject payload = buildImagePayload(params);
+    m_activeEndpoint = m_hub ? m_hub->endpointForEngine(QStringLiteral("image")) : QStringLiteral("http://127.0.0.1:8081");
+    m_activeOutputExt = payload.value(QStringLiteral("output_format")).toString(QStringLiteral("png"));
+    if (m_activeOutputExt == QStringLiteral("jpeg")) m_activeOutputExt = QStringLiteral("jpg");
     m_lastSeedUsed = QString::number(payload.value(QStringLiteral("seed")).toInteger(-1));
-    m_lastMetaText = QStringLiteral("%1s · %2")
-        .arg(qRound(payload.value(QStringLiteral("audio_duration")).toDouble()))
-        .arg(m_activeOutputExt.toUpper());
-    m_busy = true;
-    m_lastError.clear();
-    m_jobProgress = 0.0;
-    m_jobStatusText = QStringLiteral("Enviando faixa para ACE-Step 1.5...");
-    m_elapsed.restart();
-    m_elapsedMs = 0;
-    m_elapsedTimerUi.start();
+    m_lastMetaText = QStringLiteral("%1×%2 · %3 steps")
+        .arg(payload.value(QStringLiteral("width")).toInt())
+        .arg(payload.value(QStringLiteral("height")).toInt())
+        .arg(payload.value(QStringLiteral("sample_params")).toObject().value(QStringLiteral("sample_steps")).toInt());
+    m_jobStatusText = QStringLiteral("Enviando tarefa para sd-server...");
     emit jobChanged();
 
+    m_timeoutTimer.start(240000);
+    QNetworkRequest req((QUrl(m_activeEndpoint + QStringLiteral("/sdcpp/v1/img_gen"))));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setTransferTimeout(25000);
+    m_activeReply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    connect(m_activeReply, &QNetworkReply::finished, this, [this, reply = m_activeReply.data()]() {
+        if (!reply) return;
+        reply->deleteLater();
+        if (!m_busy) return;
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray raw = reply->readAll();
+        const auto obj = QJsonDocument::fromJson(raw).object();
+        if (reply->error() != QNetworkReply::NoError || httpCode >= 400 || !obj.contains(QStringLiteral("id"))) {
+            const QString err = obj.value(QStringLiteral("error")).toObject().value(QStringLiteral("message"))
+                                    .toString(obj.value(QStringLiteral("detail")).toString(reply->errorString()));
+            finishJob(false, QStringLiteral("Falha ao enviar (HTTP %1)").arg(httpCode), err.isEmpty() ? QString::fromUtf8(raw.left(300)) : err);
+            return;
+        }
+        m_activeJobId = obj.value(QStringLiteral("id")).toString();
+        m_jobStatusText = QStringLiteral("Na fila (%1)...").arg(m_activeJobId);
+        emit jobChanged();
+        m_pollTimer.start();
+    });
+}
+
+void StudioController::dispatchVideoJob(const QVariantMap& params)
+{
+    const QJsonObject payload = buildVideoPayload(params);
+    m_activeEndpoint = m_hub ? m_hub->endpointForEngine(QStringLiteral("video")) : QStringLiteral("http://127.0.0.1:8081");
+    m_activeOutputExt = payload.value(QStringLiteral("output_format")).toString(QStringLiteral("mp4"));
+    m_lastSeedUsed = QString::number(payload.value(QStringLiteral("seed")).toInteger(-1));
+    m_lastMetaText = QStringLiteral("%1×%2 · %3f @ %4fps")
+        .arg(payload.value(QStringLiteral("width")).toInt())
+        .arg(payload.value(QStringLiteral("height")).toInt())
+        .arg(payload.value(QStringLiteral("video_frames")).toInt())
+        .arg(payload.value(QStringLiteral("fps")).toInt());
+    m_jobStatusText = QStringLiteral("Enviando tarefa de vídeo (Wan 2.2)...");
+    emit jobChanged();
+
+    m_timeoutTimer.start(600000);
+    QNetworkRequest req((QUrl(m_activeEndpoint + QStringLiteral("/sdcpp/v1/vid_gen"))));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setTransferTimeout(25000);
+    m_activeReply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    connect(m_activeReply, &QNetworkReply::finished, this, [this, reply = m_activeReply.data()]() {
+        if (!reply) return;
+        reply->deleteLater();
+        if (!m_busy) return;
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray raw = reply->readAll();
+        const auto obj = QJsonDocument::fromJson(raw).object();
+        if (reply->error() != QNetworkReply::NoError || httpCode >= 400 || !obj.contains(QStringLiteral("id"))) {
+            const QString err = obj.value(QStringLiteral("error")).toObject().value(QStringLiteral("message"))
+                                    .toString(obj.value(QStringLiteral("detail")).toString(reply->errorString()));
+            finishJob(false, QStringLiteral("Falha ao enviar vídeo (HTTP %1)").arg(httpCode), err.isEmpty() ? QString::fromUtf8(raw.left(300)) : err);
+            return;
+        }
+        m_activeJobId = obj.value(QStringLiteral("id")).toString();
+        m_jobStatusText = QStringLiteral("Na fila (%1)...").arg(m_activeJobId);
+        emit jobChanged();
+        m_pollTimer.start();
+    });
+}
+
+void StudioController::dispatchMusicJob(const QVariantMap& params)
+{
+    const QJsonObject payload = buildMusicPayload(params);
+    m_activeEndpoint = m_hub ? m_hub->endpointForEngine(QStringLiteral("music")) : QStringLiteral("http://127.0.0.1:8001");
+    m_activeOutputExt = payload.value(QStringLiteral("audio_format")).toString(QStringLiteral("wav"));
+    m_lastSeedUsed = QString::number(payload.value(QStringLiteral("seed")).toInteger(-1));
+    m_lastMetaText = QStringLiteral("%1s · %2 · XL 4B")
+        .arg(qRound(payload.value(QStringLiteral("audio_duration")).toDouble()))
+        .arg(m_activeOutputExt.toUpper());
+    m_jobStatusText = QStringLiteral("Enviando faixa instrumental para ACE-Step XL...");
+    emit jobChanged();
+
+    m_timeoutTimer.start(480000);
     QNetworkRequest req((QUrl(m_activeEndpoint + QStringLiteral("/release_task"))));
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-    req.setTransferTimeout(20000);
-    auto* reply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    req.setTransferTimeout(25000);
+    m_activeReply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    connect(m_activeReply, &QNetworkReply::finished, this, [this, reply = m_activeReply.data()]() {
+        if (!reply) return;
         reply->deleteLater();
-        const auto obj = QJsonDocument::fromJson(reply->readAll()).object();
+        if (!m_busy) return;
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray raw = reply->readAll();
+        const auto obj = QJsonDocument::fromJson(raw).object();
         const QString taskId = obj.value(QStringLiteral("data")).toObject().value(QStringLiteral("task_id")).toString();
-        if (reply->error() != QNetworkReply::NoError || taskId.isEmpty()) {
-            finishJob(false, QStringLiteral("Falha ao enviar faixa"), obj.value(QStringLiteral("error")).toString(reply->errorString()));
+        if (reply->error() != QNetworkReply::NoError || httpCode >= 400 || taskId.isEmpty()) {
+            const QString err = obj.value(QStringLiteral("error")).toString(obj.value(QStringLiteral("detail")).toString(reply->errorString()));
+            finishJob(false, QStringLiteral("Falha ao enviar faixa (HTTP %1)").arg(httpCode), err);
             return;
         }
         m_activeJobId = taskId;
-        m_jobStatusText = QStringLiteral("Compondo faixa...");
+        m_jobStatusText = QStringLiteral("Compondo faixa instrumental (XL 4B)...");
         emit jobChanged();
         m_pollTimer.start();
     });
@@ -424,11 +606,28 @@ void StudioController::pollSdJob()
     if (m_activeJobId.isEmpty()) return;
     QNetworkRequest req((QUrl(m_activeEndpoint + QStringLiteral("/sdcpp/v1/jobs/") + m_activeJobId)));
     req.setTransferTimeout(10000);
-    auto* reply = m_nam.get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    m_activeReply = m_nam.get(req);
+    connect(m_activeReply, &QNetworkReply::finished, this, [this, reply = m_activeReply.data()]() {
+        if (!reply) return;
         reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) return;
-        const auto o = QJsonDocument::fromJson(reply->readAll()).object();
+        if (!m_busy) return;
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (reply->error() != QNetworkReply::NoError || httpCode >= 400) {
+            if (++m_pollFailures >= 3 || httpCode == 404 || httpCode == 410 || httpCode >= 500) {
+                finishJob(false, QStringLiteral("Erro ao consultar tarefa (HTTP %1)").arg(httpCode), reply->errorString());
+            }
+            return;
+        }
+        m_pollFailures = 0;
+        QJsonParseError perr;
+        const auto doc = QJsonDocument::fromJson(reply->readAll(), &perr);
+        if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
+            if (++m_pollFailures >= 3) {
+                finishJob(false, QStringLiteral("Resposta inválida do sd-server"), perr.errorString());
+            }
+            return;
+        }
+        const auto o = doc.object();
         const QString st = o.value(QStringLiteral("status")).toString();
         const auto prog = o.value(QStringLiteral("progress")).toObject();
         const QString stage = prog.value(QStringLiteral("stage")).toString();
@@ -447,7 +646,7 @@ void StudioController::pollSdJob()
             if (m_activeJobKind == QStringLiteral("video")) {
                 const QString b64 = res.value(QStringLiteral("b64_json")).toString();
                 const QString fmt = res.value(QStringLiteral("output_format")).toString(m_activeOutputExt);
-                const QString saved = saveBase64File(QStringLiteral("videos"), QStringLiteral("wan22"), fmt, b64);
+                const QString saved = saveBase64File(QStringLiteral("video"), QStringLiteral("wan22"), fmt, b64);
                 if (saved.isEmpty()) {
                     finishJob(false, QStringLiteral("Erro ao salvar vídeo"), QStringLiteral("Resposta vazia ou inválida."));
                     return;
@@ -467,7 +666,7 @@ void StudioController::pollSdJob()
                 QString lastSaved;
                 for (int i = 0; i < imgs.size(); ++i) {
                     const QString b64 = imgs.at(i).toObject().value(QStringLiteral("b64_json")).toString();
-                    const QString saved = saveBase64File(QStringLiteral("imagens"), QStringLiteral("img"), ext, b64);
+                    const QString saved = saveBase64File(QStringLiteral("image"), QStringLiteral("img"), ext, b64);
                     if (!saved.isEmpty()) lastSaved = saved;
                 }
                 if (lastSaved.isEmpty()) {
@@ -494,10 +693,19 @@ void StudioController::pollMusicJob()
     QNetworkRequest req((QUrl(m_activeEndpoint + QStringLiteral("/query_result"))));
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     req.setTransferTimeout(10000);
-    auto* reply = m_nam.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    m_activeReply = m_nam.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(m_activeReply, &QNetworkReply::finished, this, [this, reply = m_activeReply.data()]() {
+        if (!reply) return;
         reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) return;
+        if (!m_busy) return;
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (reply->error() != QNetworkReply::NoError || httpCode >= 400) {
+            if (++m_pollFailures >= 3 || httpCode >= 500) {
+                finishJob(false, QStringLiteral("Erro ao consultar ACE-Step (HTTP %1)").arg(httpCode), reply->errorString());
+            }
+            return;
+        }
+        m_pollFailures = 0;
         const auto root = QJsonDocument::fromJson(reply->readAll()).object();
         const auto arr = root.value(QStringLiteral("data")).toArray();
         if (arr.isEmpty()) return;
@@ -505,7 +713,7 @@ void StudioController::pollMusicJob()
         const int st = entry.value(QStringLiteral("status")).toInt(0);
         if (st == 0) {
             m_jobProgress = qMin(0.92, m_jobProgress + 0.04);
-            m_jobStatusText = QStringLiteral("Gerando áudio...");
+            m_jobStatusText = QStringLiteral("Gerando trilha instrumental (XL 4B)...");
             emit jobChanged();
             return;
         }
@@ -513,7 +721,6 @@ void StudioController::pollMusicJob()
             finishJob(false, QStringLiteral("Falha na geração"), entry.value(QStringLiteral("error")).toString(QStringLiteral("ACE-Step retornou erro.")));
             return;
         }
-        // Parse nested JSON string "result"
         const QJsonArray resArr = QJsonDocument::fromJson(entry.value(QStringLiteral("result")).toString().toUtf8()).array();
         if (resArr.isEmpty()) {
             finishJob(false, QStringLiteral("Falha ao ler faixa"), QStringLiteral("Resultado vazio."));
@@ -523,7 +730,7 @@ void StudioController::pollMusicJob()
         const QString fileUrl = item.value(QStringLiteral("file")).toString();
         const QString seedVal = item.value(QStringLiteral("seed_value")).toString();
         const auto metas = item.value(QStringLiteral("metas")).toObject();
-        const QString metaStr = QStringLiteral("%1 BPM · %2 · %3s")
+        const QString metaStr = QStringLiteral("%1 BPM · %2 · %3s · XL 4B")
             .arg(metas.value(QStringLiteral("bpm")).toInt())
             .arg(metas.value(QStringLiteral("keyscale")).toString())
             .arg(metas.value(QStringLiteral("duration")).toInt());
@@ -542,9 +749,11 @@ void StudioController::downloadMusicAudio(const QString& relOrAbsUrl, const QStr
 
     QNetworkRequest req((QUrl(fullUrl)));
     req.setTransferTimeout(60000);
-    auto* reply = m_nam.get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, format, metaSummary, seedStr]() {
+    m_activeReply = m_nam.get(req);
+    connect(m_activeReply, &QNetworkReply::finished, this, [this, reply = m_activeReply.data(), format, metaSummary, seedStr]() {
+        if (!reply) return;
         reply->deleteLater();
+        if (!m_busy) return;
         if (reply->error() != QNetworkReply::NoError) {
             finishJob(false, QStringLiteral("Falha no download"), reply->errorString());
             return;
@@ -554,9 +763,9 @@ void StudioController::downloadMusicAudio(const QString& relOrAbsUrl, const QStr
             finishJob(false, QStringLiteral("Áudio vazio"), QStringLiteral("Servidor devolveu 0 bytes."));
             return;
         }
-        const QString dir = exportsSubdir(QStringLiteral("musicas"));
+        const QString dir = outputDirFor(QStringLiteral("music"));
         const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));
-        const QString outPath = QStringLiteral("%1/acestep_%2.%3").arg(dir, stamp, format.isEmpty() ? QStringLiteral("wav") : format);
+        const QString outPath = QStringLiteral("%1/acestep_xl_%2.%3").arg(dir, stamp, format.isEmpty() ? QStringLiteral("wav") : format);
         QFile f(outPath);
         if (!f.open(QIODevice::WriteOnly)) {
             finishJob(false, QStringLiteral("Erro ao salvar"), outPath);
@@ -578,6 +787,13 @@ void StudioController::cancelActiveJob()
 {
     if (!m_busy) return;
     m_pollTimer.stop();
+    m_switchWaitTimer.stop();
+    m_timeoutTimer.stop();
+    m_waitingForSwitch = false;
+    if (m_activeReply) {
+        m_activeReply->abort();
+        m_activeReply.clear();
+    }
     if (!m_activeJobId.isEmpty() && m_activeJobKind != QStringLiteral("music")) {
         QNetworkRequest req((QUrl(m_activeEndpoint + QStringLiteral("/sdcpp/v1/jobs/") + m_activeJobId + QStringLiteral("/cancel"))));
         m_nam.post(req, QByteArray());
@@ -585,22 +801,32 @@ void StudioController::cancelActiveJob()
     finishJob(false, QStringLiteral("Cancelado pelo usuário"));
 }
 
+void StudioController::simulateJobErrorForTest(const QString& statusText, const QString& err)
+{
+    m_busy = true;
+    finishJob(false, statusText, err);
+}
+
 void StudioController::finishJob(bool ok, const QString& statusText, const QString& err)
 {
     m_pollTimer.stop();
+    m_switchWaitTimer.stop();
+    m_timeoutTimer.stop();
     m_elapsedTimerUi.stop();
+    m_waitingForSwitch = false;
     m_busy = false;
     m_activeJobId.clear();
+    m_activeReply.clear();
     m_elapsedMs = static_cast<int>(m_elapsed.isValid() ? m_elapsed.elapsed() : 0);
-    m_jobProgress = ok ? 1.0 : m_jobProgress;
+    m_jobProgress = ok ? 1.0 : 0.0;
     m_jobStatusText = statusText;
     m_lastError = err;
     emit jobChanged();
 }
 
-void StudioController::openExportsFolder(const QString& subdir) const
+void StudioController::openExportsFolder(const QString& kind) const
 {
-    QDesktopServices::openUrl(QUrl::fromLocalFile(exportsSubdir(subdir)));
+    QDesktopServices::openUrl(QUrl::fromLocalFile(outputDirFor(kind)));
 }
 
 QString StudioController::exportMusicForDaVinci(const QString& srcPath)
@@ -657,13 +883,13 @@ QString StudioController::defaultPrefsJson() const
     vid.insert(QStringLiteral("steps"), 16);
     vid.insert(QStringLiteral("cfgScale"), 5.0);
     vid.insert(QStringLiteral("flowShift"), 5.0);
+    vid.insert(QStringLiteral("sampler"), QStringLiteral("euler"));
+    vid.insert(QStringLiteral("scheduler"), QStringLiteral("discrete"));
     vid.insert(QStringLiteral("seed"), -1);
     vid.insert(QStringLiteral("outputFormat"), QStringLiteral("mp4"));
     vid.insert(QStringLiteral("negativePrompt"), QString());
 
     QJsonObject mus;
-    mus.insert(QStringLiteral("instrumental"), true);
-    mus.insert(QStringLiteral("profile"), QStringLiteral("acestep-turbo"));
     mus.insert(QStringLiteral("duration"), 30);
     mus.insert(QStringLiteral("bpm"), 118);
     mus.insert(QStringLiteral("keyScale"), QStringLiteral("Auto"));

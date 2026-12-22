@@ -1,0 +1,15 @@
+[Unit]
+Description=DFDX047 Multimodal Local/Remote Control Hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 "/mnt/jogos/IA Local/scripts/dfdx047_hub.py"
+Restart=always
+RestartSec=3
+Environment=DFDX_HUB_HOST=0.0.0.0
+Environment=DFDX_HUB_PORT=8079
+
+[Install]
+WantedBy=default.target

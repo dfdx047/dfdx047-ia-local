@@ -150,11 +150,21 @@ QJsonArray ToolRegistry::schemasFor(bool agentMode, bool webSearch, bool memoryA
             QStringLiteral("Export a real file (.html, .svg, .png, .md, .txt, .csv, .json, .zip, .pdf, .docx, .xlsx, or source code) to the chat exports folder."),
             {{QStringLiteral("filename"), propStr(QStringLiteral("Target filename with extension (e.g. layout.html, chart.png, report.pdf, bundle.zip)"))},
              {QStringLiteral("format"), propStr(QStringLiteral("Optional format override (html, svg, png, md, txt, csv, json, zip, pdf, docx, xlsx)"))},
-             {QStringLiteral("content"), propStr(QStringLiteral("File content (optional if artifact_id or files is provided)"))},
+             {QStringLiteral("content"), propStr(QStringLiteral("File content (optional if artifact_id, source_path or files is provided)"))},
+             {QStringLiteral("source_path"), propStr(QStringLiteral("Optional path to an existing file on disk (e.g. generated .png/.jpg/.webp) to attach/export directly"))},
              {QStringLiteral("artifact_id"), propStr(QStringLiteral("Optional existing artifact ID to export"))},
-             {QStringLiteral("title"), propStr(QStringLiteral("Optional document title (used for pdf/docx/xlsx)"))},
+             {QStringLiteral("title"), propStr(QStringLiteral("Optional document or image title"))},
              {QStringLiteral("files"), filesProp}},
             {QStringLiteral("filename")}));
+
+        if (agentMode) {
+            tools.append(makeToolSchema(
+                QStringLiteral("present_image"),
+                QStringLiteral("Display a generated or edited local image (.png, .jpg, .jpeg, .webp) inline inside the chat bubble with Save As controls."),
+                {{QStringLiteral("path"), propStr(QStringLiteral("Absolute or working-dir relative path to the image file on disk"))},
+                 {QStringLiteral("title"), propStr(QStringLiteral("Optional short caption/title for the image"))}},
+                {QStringLiteral("path")}));
+        }
     }
 
     return tools;
@@ -169,7 +179,8 @@ bool ToolRegistry::isReadOnlyTool(const QString& name)
         || name == QStringLiteral("fetch_webpage")
         || name == QStringLiteral("save_memory")
         || name == QStringLiteral("artifact")
-        || name == QStringLiteral("export_file");
+        || name == QStringLiteral("export_file")
+        || name == QStringLiteral("present_image");
 }
 
 bool ToolRegistry::isDestructiveShellCommand(const QString& command)
@@ -259,7 +270,8 @@ bool ToolRegistry::requiresApproval(const QString& toolName,
     if (toolName == QStringLiteral("web_search") || toolName == QStringLiteral("fetch_webpage")
         || toolName == QStringLiteral("save_memory")
         || toolName == QStringLiteral("artifact")
-        || toolName == QStringLiteral("export_file")) {
+        || toolName == QStringLiteral("export_file")
+        || toolName == QStringLiteral("present_image")) {
         return false;
     }
 

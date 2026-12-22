@@ -1,6 +1,6 @@
 # Maintainer: dfdx047
 pkgname=dfdx047-ai
-pkgver=1.1.0
+pkgver=1.1.1
 pkgrel=1
 pkgdesc="Native ultra-light desktop client and local AI agent for Basalt-Ada (Qwen4-35B-A3B)"
 arch=('x86_64')

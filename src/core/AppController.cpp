@@ -1098,7 +1098,65 @@ AppController::AppController(AppSettings* settings,
         recomputeContextEstimate(true);
     });
 
+    m_qwenSwitchTimer.setInterval(1200);
+    connect(&m_qwenSwitchTimer, &QTimer::timeout, this, &AppController::pollQwenSwitchReady);
+
     reloadAll();
+}
+
+void AppController::setHubClient(HubClient* hub)
+{
+    m_hub = hub;
+}
+
+void AppController::beginQwenAutoSwitch(int64_t pendingUserMessageId)
+{
+    m_switchingToQwen = true;
+    m_pendingSwitchUserMsgId = pendingUserMessageId;
+    m_qwenSwitchTicks = 0;
+    m_engineSwitchStatus = QStringLiteral("Trocando para o Qwen4 (Basalt-Ada)...");
+    emit engineSwitchChanged();
+    m_hub->switchEngine(QStringLiteral("qwen4"), QStringLiteral("qwen4-256k"));
+    m_qwenSwitchTimer.start();
+}
+
+void AppController::cancelQwenAutoSwitch()
+{
+    m_qwenSwitchTimer.stop();
+    if (m_switchingToQwen || !m_engineSwitchStatus.isEmpty()) {
+        m_switchingToQwen = false;
+        m_pendingSwitchUserMsgId = 0;
+        m_engineSwitchStatus.clear();
+        emit engineSwitchChanged();
+    }
+}
+
+void AppController::pollQwenSwitchReady()
+{
+    if (!m_switchingToQwen) {
+        m_qwenSwitchTimer.stop();
+        return;
+    }
+    ++m_qwenSwitchTicks;
+    if (!m_hub || !m_hub->reachable()) {
+        cancelQwenAutoSwitch();
+        m_lastError = QStringLiteral("Hub inacessível ao tentar iniciar o Qwen4.");
+        emit errorChanged();
+        return;
+    }
+    if (m_hub->activeEngine() == QStringLiteral("qwen4") && m_hub->activeHealthy()) {
+        const int64_t msgId = m_pendingSwitchUserMsgId;
+        cancelQwenAutoSwitch();
+        startLlmTurn(msgId);
+        return;
+    }
+    if (m_qwenSwitchTicks > 80) {
+        cancelQwenAutoSwitch();
+        m_lastError = QStringLiteral("Tempo limite aguardando o Qwen4 (Basalt-Ada) ficar pronto.");
+        emit errorChanged();
+        return;
+    }
+    m_hub->refreshStatus();
 }
 
 double AppController::contextFillRatio() const
@@ -2473,6 +2531,14 @@ void AppController::startLlmTurn(int64_t pendingUserMessageId)
     m_stopRequested.store(false, std::memory_order_release);
     m_midTurnCompactedSinceLastStep = false;
 
+    // Auto-switch to Qwen4 ONLY when actually sending a message in Chat to the Hub-managed port (8080)
+    if (m_hub && m_hub->reachable()
+        && m_settings && m_settings->serverPort() == 8080
+        && (m_hub->activeEngine() != QStringLiteral("qwen4") || !m_hub->activeHealthy())) {
+        beginQwenAutoSwitch(pendingUserMessageId);
+        return;
+    }
+
     // Pre-Flight Context Guard #1: before dispatching any user turn
     const int nextPayloadEst = qMax(m_usedContextTokens, estimateFullPayloadTokens());
     if (shouldCompactBeforeSend(nextPayloadEst)) {
@@ -3342,7 +3408,8 @@ QString AppController::buildSystemPrompt() const
         sysPrompt += QStringLiteral(
             "\nArtefatos: para criar ou iterar interfaces/protótipos (html, react, qml), SVGs, tabelas CSV ou documentos Markdown, "
             "use a ferramenta artifact (create/update/patch; prefira patch para ajustes incrementais). "
-            "Para entregar arquivos reais (.html, .svg, .png, .md, .csv, .zip, .pdf, .docx, .xlsx), use export_file.");
+            "Para entregar arquivos reais (.html, .svg, .png, .md, .csv, .zip, .pdf, .docx, .xlsx), use export_file. "
+            "Ao gerar ou editar uma imagem por código (ex.: Python/Pillow/SVG), chame present_image(path) para exibi-la diretamente no chat para o usuário.");
     }
 
     if (m_currentMarkdownSummaryEnabled) {
@@ -3535,6 +3602,10 @@ QJsonArray AppController::buildApiMessages(bool forTokenEstimation, int64_t excl
 
 void AppController::stopGeneration()
 {
+    if (m_switchingToQwen) {
+        cancelQwenAutoSwitch();
+        return;
+    }
     if (!m_isGenerating && !m_isCompacting && m_turnPhase == TurnPhase::Idle
         && !m_pendingContinuation.isActive() && m_streamingRow < 0
         && !m_llm->isStreaming() && !m_llm->isCompactionRequestActive() && !m_agent->isBusy()) {

@@ -2,6 +2,24 @@
 
 Todas as alterações notáveis do aplicativo **DFDX047** são registradas cronologicamente neste arquivo.
 
+## [1.1.1] — 2026-12-22 (Polimento do Estúdio, Player de Vídeo Embutido, Música XL 4B Instrumental, Imagens Inline no Chat & Auto-Switch)
+### Adicionado e Aprimorado
+- **Estúdio — Perfis por Capacidade & Auto-Troca (`StudioController` + `StudioView.qml`):**
+  - `Editar Thumbnail` lista apenas perfis compatíveis com edição (`flux-klein`), removendo `z-image-turbo` da edição e ajustando automaticamente perfil/banner ao alternar modos.
+  - Auto-troca automática de motor via `dfdx047-hub` ao clicar em **Gerar / Editar** (mostrando status claro até o motor subir e disparando a geração automaticamente).
+  - Fim de travamentos infinitos em *"estágio preparando"*: qualquer erro HTTP, rejeição de API, falha de polling ou timeout libera `busy` imediatamente; **Cancelar** aborta `QNetworkReply::abort()` na hora.
+- **Estúdio — Usabilidade, Drag & Drop & Seletor Nativo (`NativeFileDialog`):**
+  - Novo helper C++ nativo `NativeFileDialog` (`QFileDialog` nativo via portal KDE/Dolphin no Linux e Finder no macOS — nunca `DontUseNativeDialog`) para escolher imagens, pastas de saída e *"Salvar como..."*.
+  - Caixas de Prompt ampliadas (~5–6 linhas visíveis, rolagem interna `SmoothWheelHandler`, sem limite curto), **DropArea** (Arrastar e Soltar) em *Editar Thumbnail* e *Vídeo I2V*, **Pasta de Saída** configurável por sub-aba (persistida em `AppSettings`), presets de **Prompt Negativo** (*Padrão Qualidade*, *Sem cara de IA 3D*, *Limpar*) e rótulos claros em **Sampler** / **Scheduler** (`euler` + `discrete`).
+- **Player de Vídeo Nativo & Música Simplificada (100% Instrumental XL 4B):**
+  - Player de vídeo embutido na aba **Vídeo** (`QtMultimedia` `MediaPlayer` + `VideoOutput`) com Play/Pause, seek bar, tempo atual/total, Loop, mudo/volume, *Abrir no Player Externo* e *Abrir Pasta*.
+  - Aba **Música** simplificada para **100% instrumental** usando exclusivamente **`ACE-Step 1.5 XL (4B)`** (removido modelo 2B e toggle vocal/letra), mantendo *Tom / Escala*, *BPM*, *Duração* e novos chips **Jazz**, **DnB** e **House**.
+- **Chat — Imagens Inline Estilo Claude/Gemini & Auto-Switch p/ Qwen4:**
+  - Nova ferramenta `present_image(path, title?)` e suporte a `source_path` em `export_file` com persistência em SQLite; `MessageBubble.qml` exibe preview inline clicável (com lightbox fullscreen) + botões **`Salvar como...`**, **`Abrir`** e **`Pasta`**.
+  - Auto-troca automática para o `Qwen4` (`Basalt-Ada`) somente ao **enviar uma mensagem** no Chat (clicar na aba Chat não interrompe o motor atual).
+- **Operações & Sync Mac (`ops/`):**
+  - Espelho limpo dos scripts operacionais + `ops/MAC_SYNC.md` versionado no repositório privado (zero tokens/modelos/caches rastreados).
+
 ## [1.1.0] — 2026-12-22 (Ecossistema Multimodal & Hub Unificado)
 ### Adicionado
 - Estúdio Multimídia nativo (`StudioView.qml`): Imagem & Thumbnail (`Z-Image-Turbo` / `FLUX.2-klein-4B`), Vídeo (`Wan 2.2 TI2V-5B`) e Música (`ACE-Step 1.5`) com player nativo e Ajustes Avançados.

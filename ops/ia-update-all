@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Unified update checker & applier for Basalt-Ada, stable-diffusion.cpp, ACE-Step-1.5, and DFDX047."""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+BASE_DIR = Path("/mnt/jogos/IA Local")
+CONFIGS_DIR = BASE_DIR / "configs"
+STATE_PATH = CONFIGS_DIR / "updates_all_state.json"
+SCRIPTS_DIR = BASE_DIR / "scripts"
+
+ENGINES = [
+    {
+        "id": "basalt",
+        "name": "Basalt-Ada (Qwen4)",
+        "github": "KurrynDev13/Basalt-Ada",
+        "repo": BASE_DIR / "servidor" / "Basalt-Ada",
+        "branch": "main",
+        "arch": "sm_89",
+    },
+    {
+        "id": "sdcpp",
+        "name": "stable-diffusion.cpp (Imagem/Vídeo)",
+        "github": "leejet/stable-diffusion.cpp",
+        "repo": BASE_DIR / "imagem" / "servidor" / "stable-diffusion.cpp",
+        "branch": "master",
+        "arch": "sm_89",
+    },
+    {
+        "id": "acestep",
+        "name": "ACE-Step-1.5 (Música)",
+        "github": "ACE-Music/ACE-Step-1.5",
+        "repo": BASE_DIR / "musica" / "servidor" / "ACE-Step-1.5",
+        "branch": "main",
+        "arch": "CUDA",
+    },
+]
+
+APP_REPO = BASE_DIR / "app" / "dfdx047"
+
+
+def now_iso() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def run_cmd(cmd: list[str], cwd: Path | None = None, timeout: int = 15) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def git_head_info(repo: Path) -> dict:
+    if not (repo / ".git").exists():
+        return {"present": False, "sha": "", "short": "", "title": "Não instalado", "date": ""}
+    r = run_cmd(["git", "-C", str(repo), "log", "-1", "--format=%H|%h|%cI|%s"])
+    if r.returncode != 0 or not r.stdout.strip():
+        return {"present": True, "sha": "", "short": "", "title": "Erro ao ler git", "date": ""}
+    parts = r.stdout.strip().split("|", 3)
+    while len(parts) < 4:
+        parts.append("")
+    return {
+        "present": True,
+        "sha": parts[0],
+        "short": parts[1],
+        "date": parts[2],
+        "title": parts[3],
+    }
+
+
+def github_latest_commit(slug: str, branch: str) -> dict:
+    url = f"https://api.github.com/repos/{slug}/commits/{branch}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "DFDX047-UpdateChecker/1.1",
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    sha = data.get("sha", "")
+    commit = data.get("commit", {})
+    msg = (commit.get("message") or "").splitlines()[0] if commit.get("message") else ""
+    date = (commit.get("committer") or {}).get("date", "")
+    return {"sha": sha, "short": sha[:9], "title": msg, "date": date}
+
+
+def git_ls_remote_head(slug: str, branch: str) -> str:
+    r = run_cmd(["git", "ls-remote", f"https://github.com/{slug}.git", f"refs/heads/{branch}"], timeout=12)
+    if r.returncode != 0 or not r.stdout.strip():
+        return ""
+    return r.stdout.strip().split()[0]
+
+
+def check_all(write_state: bool = True) -> dict:
+    results = []
+    errors = []
+    updates_count = 0
+
+    for eng in ENGINES:
+        local = git_head_info(eng["repo"])
+        remote = {"sha": "", "short": "", "title": "", "date": ""}
+        err = ""
+        if local["present"]:
+            try:
+                remote = github_latest_commit(eng["github"], eng["branch"])
+            except Exception as exc:
+                sha = git_ls_remote_head(eng["github"], eng["branch"])
+                if sha:
+                    remote = {"sha": sha, "short": sha[:9], "title": "(HEAD via git ls-remote)", "date": ""}
+                else:
+                    err = f"{eng['id']}: {exc}"
+                    errors.append(err)
+
+        has_update = bool(local["present"] and local["sha"] and remote["sha"] and local["sha"] != remote["sha"])
+        if has_update:
+            updates_count += 1
+
+        results.append(
+            {
+                "id": eng["id"],
+                "name": eng["name"],
+                "github": eng["github"],
+                "arch": eng["arch"],
+                "present": local["present"],
+                "local_sha": local["sha"],
+                "local_short": local["short"],
+                "local_title": local["title"],
+                "local_date": local["date"],
+                "remote_sha": remote["sha"],
+                "remote_short": remote["short"],
+                "remote_title": remote["title"],
+                "remote_date": remote["date"],
+                "has_update": has_update,
+                "error": err,
+            }
+        )
+
+    app_local = git_head_info(APP_REPO)
+    payload = {
+        "checked_at": now_iso(),
+        "updates_count": updates_count,
+        "has_updates": updates_count > 0,
+        "engines": results,
+        "app": {
+            "id": "dfdx047",
+            "name": "DFDX047",
+            "repo": str(APP_REPO),
+            "local_sha": app_local["sha"],
+            "local_short": app_local["short"],
+            "local_title": app_local["title"],
+            "local_date": app_local["date"],
+        },
+        "errors": errors,
+    }
+
+    if write_state:
+        CONFIGS_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = STATE_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.replace(STATE_PATH)
+
+    return payload
+
+
+def apply_basalt() -> int:
+    print("[ia-update-all] Atualizando Basalt-Ada...")
+    subprocess.run([str(SCRIPTS_DIR / "ia-stop")], check=False)
+    r = subprocess.run([str(SCRIPTS_DIR / "ia-update"), "--engine-only"])
+    return r.returncode
+
+
+def apply_sdcpp() -> int:
+    repo = BASE_DIR / "imagem" / "servidor" / "stable-diffusion.cpp"
+    build_dir = repo / "build-ada"
+    print("[ia-update-all] Atualizando stable-diffusion.cpp (sm_89)...")
+    subprocess.run([str(SCRIPTS_DIR / "ia-stop")], check=False)
+    env = os.environ.copy()
+    env["TMPDIR"] = str(BASE_DIR / "imagem" / "cache" / "tmp")
+    Path(env["TMPDIR"]).mkdir(parents=True, exist_ok=True)
+
+    for cmd in [
+        ["git", "-C", str(repo), "pull", "--ff-only"],
+        ["git", "-C", str(repo), "submodule", "update", "--init", "--recursive"],
+        [
+            "cmake", "-S", str(repo), "-B", str(build_dir), "-G", "Ninja",
+            "-DSD_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=89",
+            "-DSD_BUILD_EXAMPLES=ON", "-DSD_BUILD_SERVER=ON",
+            "-DGGML_CUDA_FA=ON", "-DCMAKE_BUILD_TYPE=Release",
+        ],
+        ["cmake", "--build", str(build_dir), "--target", "sd-server", "sd-cli", "-j", "6"],
+    ]:
+        print("  $", " ".join(cmd), flush=True)
+        r = subprocess.run(cmd, env=env)
+        if r.returncode != 0:
+            return r.returncode
+
+    sd_bin = build_dir / "bin" / "sd-server"
+    if not sd_bin.exists():
+        print("[ia-update-all] ERRO: sd-server não encontrado após build.", file=sys.stderr)
+        return 1
+    vr = subprocess.run([str(sd_bin), "--version"], capture_output=True, text=True)
+    print("[ia-update-all] sd-server validado:", (vr.stdout or vr.stderr).strip())
+    return 0
+
+
+def apply_acestep() -> int:
+    repo = BASE_DIR / "musica" / "servidor" / "ACE-Step-1.5"
+    music_dir = BASE_DIR / "musica"
+    print("[ia-update-all] Atualizando ACE-Step-1.5...")
+    subprocess.run([str(SCRIPTS_DIR / "ia-stop")], check=False)
+
+    env = os.environ.copy()
+    env["UV_PROJECT_ENVIRONMENT"] = str(music_dir / ".venv")
+    env["UV_CACHE_DIR"] = str(music_dir / "cache" / "uv")
+    env["UV_PYTHON_INSTALL_DIR"] = str(music_dir / "cache" / "uv-python")
+    env["HF_HOME"] = str(music_dir / "cache" / "hf")
+    env["PIP_CACHE_DIR"] = str(music_dir / "cache" / "pip")
+    env["TORCH_HOME"] = str(music_dir / "cache" / "torch")
+    env["XDG_CACHE_HOME"] = str(music_dir / "cache" / "xdg")
+    env["TMPDIR"] = str(music_dir / "cache" / "tmp")
+
+    for cmd in [
+        ["git", "-C", str(repo), "pull", "--ff-only"],
+        ["uv", "sync", "--python", "3.12"],
+    ]:
+        print("  $", " ".join(cmd), flush=True)
+        r = subprocess.run(cmd, cwd=str(repo), env=env)
+        if r.returncode != 0:
+            return r.returncode
+
+    py = music_dir / ".venv" / "bin" / "python"
+    vr = subprocess.run(
+        [str(py), "-c", "import torch, acestep; print('torch', torch.__version__, 'cuda', torch.cuda.is_available())"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    print("[ia-update-all] ACE-Step validado:", (vr.stdout or vr.stderr).strip())
+    return vr.returncode
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Atualizador unificado dos motores IA locais (DFDX047)")
+    ap.add_argument("--check", action="store_true", help="Verifica atualizações nos 3 motores")
+    ap.add_argument("--json", action="store_true", help="Saída JSON (com --check)")
+    ap.add_argument("--apply", choices=["basalt", "sdcpp", "acestep", "all"], help="Aplica atualização")
+    args = ap.parse_args()
+
+    if args.check or not args.apply:
+        payload = check_all(write_state=True)
+        if args.json:
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        else:
+            print(f"[ia-update-all] Verificado em {payload['checked_at']} — {payload['updates_count']} atualização(ões).")
+            for e in payload["engines"]:
+                mark = "UPDATE" if e["has_update"] else ("ERR" if e["error"] else "OK")
+                print(f"  [{mark:6s}] {e['name']}: {e['local_short'] or '?'} -> {e['remote_short'] or '?'} ({e['remote_title'] or e['local_title']})")
+            if payload["errors"]:
+                print("  Erros:", "; ".join(payload["errors"]))
+        return 0 if not payload["errors"] else 1
+
+    target = args.apply
+    targets = ["basalt", "sdcpp", "acestep"] if target == "all" else [target]
+    rc = 0
+    for t in targets:
+        if t == "basalt":
+            rc = apply_basalt()
+        elif t == "sdcpp":
+            rc = apply_sdcpp()
+        elif t == "acestep":
+            rc = apply_acestep()
+        if rc != 0:
+            print(f"[ia-update-all] FALHA ao atualizar {t} (exit={rc})", file=sys.stderr)
+            break
+    check_all(write_state=True)
+    return rc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
