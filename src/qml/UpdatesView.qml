@@ -9,6 +9,12 @@ Item {
 
     readonly property bool narrow: root.width < 880
 
+    Component.onCompleted: {
+        if (hubClient.reachable) {
+            hubClient.refreshUnifiedUpdates();
+        }
+    }
+
     Flickable {
         id: pageScroll
         objectName: "updatesPageScroll"
@@ -223,6 +229,116 @@ Item {
                         ToolTip.visible: hovered
                         ToolTip.text: "./scripts/install-local.sh"
                         onClicked: updateManager.rebuildAndReinstallApp()
+                    }
+                }
+            }
+        }
+
+        // Unified Multimodal Engines Strip (stable-diffusion.cpp & ACE-Step-1.5 via dfdx047-hub)
+        GlassSurface {
+            variant: "card"
+            Layout.fillWidth: true
+            implicitHeight: mmCol.implicitHeight + 24
+
+            ColumnLayout {
+                id: mmCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 12
+                spacing: 8
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    AppIcon { name: "layers"; size: Theme.iconSm; color: Theme.accent }
+                    Label {
+                        text: "Motores Multimodais (Hub Unificado)"
+                        color: Theme.textPrimary
+                        font.weight: Font.DemiBold
+                        font.pixelSize: 14
+                        Layout.fillWidth: true
+                    }
+                    UiButton {
+                        compact: true
+                        variant: "secondary"
+                        iconName: "refresh"
+                        text: "Verificar Todos"
+                        enabled: hubClient.reachable && !hubClient.unifiedApplying
+                        onClicked: hubClient.checkUnifiedUpdates()
+                    }
+                    UiButton {
+                        compact: true
+                        variant: "primary"
+                        iconName: "download"
+                        text: "Atualizar Todos"
+                        enabled: hubClient.reachable && !hubClient.unifiedApplying
+                        onClicked: hubClient.applyUnifiedUpdate("all")
+                    }
+                }
+
+                Label {
+                    visible: !hubClient.reachable
+                    text: "dfdx047-hub offline (" + settings.hubUrl + "). Inicie dfdx047-hub.service para gerenciar atualizações de Imagem, Vídeo e Música."
+                    color: Theme.textMuted
+                    font.pixelSize: 11
+                }
+
+                GridLayout {
+                    visible: hubClient.reachable
+                    Layout.fillWidth: true
+                    columns: root.narrow ? 1 : 3
+                    columnSpacing: 10
+                    rowSpacing: 10
+
+                    Repeater {
+                        model: hubClient.unifiedEngines
+                        delegate: Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: 92
+                            radius: Theme.radiusSm
+                            color: Theme.bgElevated
+                            border.color: modelData.has_update ? Theme.accentBorder : Theme.borderSubtle
+                            border.width: 1
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                spacing: 4
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label {
+                                        text: modelData.name
+                                        color: Theme.textPrimary
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+                                    Rectangle {
+                                        width: 7; height: 7; radius: 3.5
+                                        color: modelData.has_update ? Theme.warning : Theme.success
+                                    }
+                                }
+                                Label {
+                                    text: (modelData.local_short || "?") + " → " + (modelData.remote_short || "?")
+                                    color: Theme.textSecondary
+                                    font.pixelSize: 11
+                                    font.family: Theme.fontMono
+                                }
+                                Item { Layout.fillHeight: true }
+                                UiButton {
+                                    Layout.fillWidth: true
+                                    compact: true
+                                    variant: modelData.has_update ? "accentOutline" : "secondary"
+                                    text: hubClient.unifiedApplying && hubClient.unifiedApplyTarget === modelData.id
+                                          ? "Atualizando..."
+                                          : (modelData.has_update ? "Atualizar" : "Recompilar")
+                                    enabled: !hubClient.unifiedApplying && !!modelData.present
+                                    onClicked: hubClient.applyUnifiedUpdate(modelData.id)
+                                }
+                            }
+                        }
                     }
                 }
             }

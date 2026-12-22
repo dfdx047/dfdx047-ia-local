@@ -44,6 +44,11 @@ class AppSettings : public QObject {
     Q_PROPERTY(QString modelAlias READ modelAlias WRITE setModelAlias NOTIFY settingsChanged)
     Q_PROPERTY(QString serverBaseUrl READ serverBaseUrl NOTIFY settingsChanged)
 
+    // Multimodal Hub (PC local or remote Mac mini M4) & Studio preferences
+    Q_PROPERTY(QString hubUrl READ hubUrl WRITE setHubUrl NOTIFY settingsChanged)
+    Q_PROPERTY(QString hubToken READ hubToken WRITE setHubToken NOTIFY settingsChanged)
+    Q_PROPERTY(QString studioPrefsJson READ studioPrefsJson WRITE setStudioPrefsJson NOTIFY settingsChanged)
+
     // Sampling & Chat defaults
     Q_PROPERTY(double temperature READ temperature WRITE setTemperature NOTIFY settingsChanged)
     Q_PROPERTY(double topP READ topP WRITE setTopP NOTIFY settingsChanged)
@@ -173,6 +178,15 @@ public:
     QString serverBaseUrl() const;
     bool isLocalHostConnection() const;
 
+    QString hubUrl() const { return m_hubUrl; }
+    void setHubUrl(const QString& v);
+
+    QString hubToken() const { return m_hubToken; }
+    void setHubToken(const QString& v);
+
+    QString studioPrefsJson() const { return m_studioPrefsJson; }
+    void setStudioPrefsJson(const QString& v);
+
     double temperature() const { return m_temperature; }
     void setTemperature(double v);
 
@@ -296,6 +310,9 @@ private:
     int m_serverPort = 8080;
     QString m_apiKey = QStringLiteral("sk-local");
     QString m_modelAlias = QStringLiteral("local");
+    QString m_hubUrl = QStringLiteral("http://127.0.0.1:8079");
+    QString m_hubToken;
+    QString m_studioPrefsJson;
 
     double m_temperature = 0.60;
     double m_topP = 0.90;

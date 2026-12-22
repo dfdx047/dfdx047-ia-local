@@ -8,8 +8,10 @@
 #include "core/MessageModel.h"
 #include "core/QmlSandboxBridge.h"
 #include "core/SvgIconProvider.h"
+#include "network/HubClient.h"
 #include "network/LlmClient.h"
 #include "network/WebTools.h"
+#include "studio/StudioController.h"
 #include "platform/PlatformBridge.h"
 #include "server/BackupManager.h"
 #include "server/BenchRunner.h"
@@ -62,6 +64,7 @@ int main(int argc, char* argv[])
     bool cliUiMultistepTest = false;
     bool cliUiCompactionTest = false;
     bool cliUiSamplingTest = false;
+    bool cliUiStudioShots = false;
     QString cliDataDir;
     QString cliScreenshotDir;
     QString cliThemeOverride;
@@ -96,6 +99,9 @@ int main(int argc, char* argv[])
         } else if (std::strcmp(argv[i], "--ui-sampling-test") == 0) {
             cliUiSamplingTest = true;
             cliSoftwareRender = true;
+        } else if (std::strcmp(argv[i], "--ui-studio-shots") == 0) {
+            cliUiStudioShots = true;
+            cliSoftwareRender = true;
         } else if (std::strcmp(argv[i], "--version") == 0) {
             std::printf("dfdx047-ai %s\n", DFDX047_VERSION);
             return 0;
@@ -118,7 +124,7 @@ int main(int argc, char* argv[])
         if (!cliScreenshotDir.isEmpty()
             && !cliUiScrollTest && !cliUiInspectorTest && !cliUiStressTest
             && !cliUiUsabilityTest && !cliUiMultistepTest && !cliUiCompactionTest
-            && !cliUiSamplingTest) {
+            && !cliUiSamplingTest && !cliUiStudioShots) {
             cliUiSmokeTest = true;
         }
     }
@@ -177,6 +183,8 @@ int main(int argc, char* argv[])
     }
 
     dfdx::LlmClient llm(&settings);
+    dfdx::HubClient hubClient(&settings);
+    dfdx::StudioController studio(&settings, &hubClient);
     dfdx::MessageModel messageModel;
     dfdx::MemoryManager memoryManager(&settings, &db);
     dfdx::WebTools webTools(&settings);
@@ -211,6 +219,8 @@ int main(int argc, char* argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("whisperWorker"), &whisperWorker);
     engine.rootContext()->setContextProperty(QStringLiteral("modelScanner"), &modelScanner);
     engine.rootContext()->setContextProperty(QStringLiteral("serverManager"), &serverManager);
+    engine.rootContext()->setContextProperty(QStringLiteral("hubClient"), &hubClient);
+    engine.rootContext()->setContextProperty(QStringLiteral("studio"), &studio);
     engine.rootContext()->setContextProperty(QStringLiteral("updateManager"), &updateManager);
     engine.rootContext()->setContextProperty(QStringLiteral("benchRunner"), &benchRunner);
     engine.rootContext()->setContextProperty(QStringLiteral("backupManager"), &backupManager);
@@ -923,6 +933,54 @@ int main(int argc, char* argv[])
             }
         });
         driver->start(120);
+    } else if (cliUiStudioShots && !cliScreenshotDir.isEmpty()) {
+        if (engine.rootObjects().isEmpty()) return 2;
+        QObject* rootObj = engine.rootObjects().first();
+        auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
+        if (quickWin) quickWin->resize(cliWinW >= 940 ? cliWinW : 1280, cliWinH >= 620 ? cliWinH : 820);
+        QDir().mkpath(cliScreenshotDir);
+        auto st = std::make_shared<int>(0);
+        auto* timer = new QTimer(&app);
+        QObject::connect(timer, &QTimer::timeout, &app, [st, rootObj, quickWin, timer, cliScreenshotDir]() {
+            const int s = (*st)++;
+            if (s == 2) {
+                if (auto* btn = rootObj->findChild<QObject*>(QStringLiteral("footerEngineSwitchBtn"))) {
+                    QMetaObject::invokeMethod(btn, "click");
+                }
+            } else if (s == 5) {
+                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/sidebar_engine_popover.png"));
+                if (auto* pop = rootObj->findChild<QObject*>(QStringLiteral("engineSwitcherPopover"))) {
+                    QMetaObject::invokeMethod(pop, "close");
+                }
+                rootObj->setProperty("currentTab", 5);
+            } else if (s == 8) {
+                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/studio_image.png"));
+                if (auto* v = rootObj->findChild<QObject*>(QStringLiteral("studioViewRoot"))) {
+                    v->setProperty("imgAdvOpen", true);
+                }
+            } else if (s == 10) {
+                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/studio_image_adv.png"));
+                if (auto* v = rootObj->findChild<QObject*>(QStringLiteral("studioViewRoot"))) {
+                    v->setProperty("imgAdvOpen", false);
+                    v->setProperty("subTab", 1);
+                }
+            } else if (s == 12) {
+                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/studio_video.png"));
+                if (auto* v = rootObj->findChild<QObject*>(QStringLiteral("studioViewRoot"))) {
+                    v->setProperty("subTab", 2);
+                }
+            } else if (s == 14) {
+                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/studio_music.png"));
+                if (auto* v = rootObj->findChild<QObject*>(QStringLiteral("studioViewRoot"))) {
+                    v->setProperty("musAdvOpen", true);
+                }
+            } else if (s == 16) {
+                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/studio_music_adv.png"));
+                timer->stop();
+                QCoreApplication::quit();
+            }
+        });
+        timer->start(180);
     } else if (cliUiSmokeTest) {
         if (engine.rootObjects().isEmpty()) {
             return 2;
@@ -946,7 +1004,8 @@ int main(int argc, char* argv[])
             {4, 1, "05_settings_temas"},
             {4, 2, "06_settings_memoria"},
             {4, 3, "07_settings_benchmarks"},
-            {4, 4, "08_settings_backup"}
+            {4, 4, "08_settings_backup"},
+            {5, 0, "09_studio_image"}
         };
         auto stepPtr = std::make_shared<int>(0);
         auto phasePtr = std::make_shared<int>(0);

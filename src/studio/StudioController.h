@@ -1,0 +1,148 @@
+#pragma once
+
+#include "core/AppSettings.h"
+#include "network/HubClient.h"
+
+#include <QElapsedTimer>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QObject>
+#include <QTimer>
+#include <QVariantList>
+
+namespace dfdx {
+
+/**
+ * @brief Native Qt6 controller for the Multimodal Studio (Image & Thumbnail, Video, Music).
+ * Connects directly to sd-server (/sdcpp/v1/...) and acestep-api (/release_task, /query_result, /v1/audio).
+ */
+class StudioController : public QObject {
+    Q_OBJECT
+
+    // Shared job telemetry
+    Q_PROPERTY(bool busy READ busy NOTIFY jobChanged)
+    Q_PROPERTY(QString activeJobKind READ activeJobKind NOTIFY jobChanged)
+    Q_PROPERTY(QString jobStatusText READ jobStatusText NOTIFY jobChanged)
+    Q_PROPERTY(double jobProgress READ jobProgress NOTIFY jobChanged)
+    Q_PROPERTY(int elapsedMs READ elapsedMs NOTIFY jobChanged)
+    Q_PROPERTY(QString lastError READ lastError NOTIFY jobChanged)
+    Q_PROPERTY(QString lastSeedUsed READ lastSeedUsed NOTIFY jobChanged)
+    Q_PROPERTY(QString lastMetaText READ lastMetaText NOTIFY jobChanged)
+
+    // Real capabilities discovered from sd-server
+    Q_PROPERTY(QStringList availableSamplers READ availableSamplers NOTIFY capabilitiesChanged)
+    Q_PROPERTY(QStringList availableSchedulers READ availableSchedulers NOTIFY capabilitiesChanged)
+
+    // Latest generated outputs & history
+    Q_PROPERTY(QString lastImagePath READ lastImagePath NOTIFY resultsChanged)
+    Q_PROPERTY(QString lastVideoPath READ lastVideoPath NOTIFY resultsChanged)
+    Q_PROPERTY(QString lastMusicPath READ lastMusicPath NOTIFY resultsChanged)
+    Q_PROPERTY(QVariantList imageHistory READ imageHistory NOTIFY resultsChanged)
+    Q_PROPERTY(QVariantList videoHistory READ videoHistory NOTIFY resultsChanged)
+    Q_PROPERTY(QVariantList musicHistory READ musicHistory NOTIFY resultsChanged)
+
+    // Persistent preferences JSON helper
+    Q_PROPERTY(QString prefsJson READ prefsJson NOTIFY prefsChanged)
+
+public:
+    explicit StudioController(AppSettings* settings, HubClient* hub, QObject* parent = nullptr);
+
+    Q_INVOKABLE void refreshCapabilities();
+    Q_INVOKABLE void refreshHistory();
+    Q_INVOKABLE void cancelActiveJob();
+
+    // Image & Thumbnail (sd-server /sdcpp/v1/img_gen)
+    Q_INVOKABLE void generateImage(const QVariantMap& params);
+    // Video (sd-server /sdcpp/v1/vid_gen)
+    Q_INVOKABLE void generateVideo(const QVariantMap& params);
+    // Music (acestep-api /release_task -> /query_result -> /v1/audio)
+    Q_INVOKABLE void generateMusic(const QVariantMap& params);
+
+    // Utilities
+    Q_INVOKABLE void openExportsFolder(const QString& subdir) const;
+    Q_INVOKABLE QString exportMusicForDaVinci(const QString& srcPath);
+    Q_INVOKABLE void savePrefsJson(const QString& json);
+    Q_INVOKABLE QString defaultPrefsJson() const;
+
+    // Pure payload builders exposed for unit testing
+    QJsonObject buildImagePayload(const QVariantMap& params) const;
+    QJsonObject buildVideoPayload(const QVariantMap& params) const;
+    QJsonObject buildMusicPayload(const QVariantMap& params) const;
+    static int alignWanFrames(int requested);
+
+    bool busy() const { return m_busy; }
+    QString activeJobKind() const { return m_activeJobKind; }
+    QString jobStatusText() const { return m_jobStatusText; }
+    double jobProgress() const { return m_jobProgress; }
+    int elapsedMs() const { return m_elapsedMs; }
+    QString lastError() const { return m_lastError; }
+    QString lastSeedUsed() const { return m_lastSeedUsed; }
+    QString lastMetaText() const { return m_lastMetaText; }
+
+    QStringList availableSamplers() const { return m_availableSamplers; }
+    QStringList availableSchedulers() const { return m_availableSchedulers; }
+
+    QString lastImagePath() const { return m_lastImagePath; }
+    QString lastVideoPath() const { return m_lastVideoPath; }
+    QString lastMusicPath() const { return m_lastMusicPath; }
+    QVariantList imageHistory() const { return m_imageHistory; }
+    QVariantList videoHistory() const { return m_videoHistory; }
+    QVariantList musicHistory() const { return m_musicHistory; }
+    QString prefsJson() const;
+
+signals:
+    void jobChanged();
+    void capabilitiesChanged();
+    void resultsChanged();
+    void prefsChanged();
+    void outputReady(const QString& kind, const QString& filePath);
+
+private:
+    QString exportsSubdir(const QString& name) const;
+    QString encodeFileToDataUrl(const QString& filePath) const;
+    QString saveBase64File(const QString& subdir, const QString& prefix, const QString& ext, const QString& b64) const;
+    QVariantList scanHistory(const QString& subdir, const QStringList& exts) const;
+    void pollSdJob();
+    void pollMusicJob();
+    void downloadMusicAudio(const QString& relOrAbsUrl, const QString& format, const QString& metaSummary, const QString& seedStr);
+    void finishJob(bool ok, const QString& statusText, const QString& err = QString());
+
+    AppSettings* m_settings = nullptr;
+    HubClient* m_hub = nullptr;
+    QNetworkAccessManager m_nam;
+    QTimer m_pollTimer;
+    QTimer m_elapsedTimerUi;
+    QElapsedTimer m_elapsed;
+
+    bool m_busy = false;
+    QString m_activeJobKind; // "image" | "video" | "music"
+    QString m_activeJobId;
+    QString m_activeOutputExt;
+    QString m_activeEndpoint;
+    QString m_jobStatusText;
+    double m_jobProgress = 0.0;
+    int m_elapsedMs = 0;
+    QString m_lastError;
+    QString m_lastSeedUsed;
+    QString m_lastMetaText;
+
+    QStringList m_availableSamplers = {
+        QStringLiteral("euler"), QStringLiteral("euler_a"), QStringLiteral("heun"),
+        QStringLiteral("dpm2"), QStringLiteral("dpm++2s_a"), QStringLiteral("dpm++2m"),
+        QStringLiteral("dpm++2mv2"), QStringLiteral("ipndm"), QStringLiteral("lcm")
+    };
+    QStringList m_availableSchedulers = {
+        QStringLiteral("discrete"), QStringLiteral("karras"), QStringLiteral("exponential"),
+        QStringLiteral("ays"), QStringLiteral("gits"), QStringLiteral("smoothstep"),
+        QStringLiteral("kl_optimal"), QStringLiteral("lcm")
+    };
+
+    QString m_lastImagePath;
+    QString m_lastVideoPath;
+    QString m_lastMusicPath;
+    QVariantList m_imageHistory;
+    QVariantList m_videoHistory;
+    QVariantList m_musicHistory;
+};
+
+} // namespace dfdx

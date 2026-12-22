@@ -514,6 +514,23 @@ Item {
                                     echoMode: TextInput.PasswordEchoOnEdit
                                     onEditingFinished: settings.apiKey = text
                                 }
+
+                                Label { text: "URL do Hub (PC/Mac):"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                UiTextField {
+                                    Layout.fillWidth: true
+                                    placeholderText: "http://127.0.0.1:8079 (Mac: http://192.168.1.76:8079)"
+                                    text: settings.hubUrl
+                                    onEditingFinished: settings.hubUrl = text
+                                }
+
+                                Label { text: "Token do Hub:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                UiTextField {
+                                    Layout.fillWidth: true
+                                    placeholderText: "Auto (local) ou cole de configs/hub_token"
+                                    text: settings.hubToken
+                                    echoMode: TextInput.PasswordEchoOnEdit
+                                    onEditingFinished: settings.hubToken = text
+                                }
                             }
                         }
                     }

@@ -151,7 +151,7 @@ GlassSurface {
             }
         }
 
-        // Ultra-Clean Main Navigation — ONLY 3 items: Chat, Projetos, Atualizações
+        // Ultra-Clean Main Navigation — Chat, Projetos, Estúdio, Atualizações
         ColumnLayout {
             objectName: "sidebarMainNav"
             Layout.fillWidth: true
@@ -161,6 +161,7 @@ GlassSurface {
                 model: [
                     { idx: 0, icon: "chat",    label: "Chat" },
                     { idx: 1, icon: "folder",  label: "Projetos" },
+                    { idx: 5, icon: "sparkles",label: "Estúdio" },
                     { idx: 2, icon: "refresh", label: "Atualizações" }
                 ]
 
@@ -445,8 +446,9 @@ GlassSurface {
             Layout.fillHeight: true
         }
 
-        // Refined Footer: Basalt Status Card + 2 Dedicated Primary Footer Buttons
+        // Refined Footer: Status Card (exact same height & closed look) + Floating Engine Switcher Popover
         GlassSurface {
+            id: footerCard
             variant: "card"
             Layout.fillWidth: true
             Layout.preferredHeight: root.collapsed ? 104 : 102
@@ -469,8 +471,11 @@ GlassSurface {
                         Layout.preferredWidth: 8
                         Layout.preferredHeight: 8
                         radius: 4
-                        color: serverManager.serverLoaded ? Theme.success
-                               : (serverManager.serverLoading ? Theme.warning : Theme.danger)
+                        color: hubClient.reachable
+                               ? (hubClient.activeHealthy ? Theme.success
+                                  : ((hubClient.activeLoading || hubClient.switching) ? Theme.warning : Theme.danger))
+                               : (serverManager.serverLoaded ? Theme.success
+                                  : (serverManager.serverLoading ? Theme.warning : Theme.danger))
                         Layout.alignment: Qt.AlignVCenter
                     }
 
@@ -481,8 +486,13 @@ GlassSurface {
                         clip: true
 
                         Label {
-                            text: serverManager.serverLoaded ? "Basalt Online"
-                                  : (serverManager.serverLoading ? ("Carregando " + serverManager.loadPercent + "%") : "Basalt Offline")
+                            text: hubClient.reachable
+                                  ? (hubClient.switching ? "Alternando..."
+                                     : (hubClient.activeLoading ? (hubClient.activeLabel + " carregando")
+                                     : (hubClient.activeHealthy ? (hubClient.activeLabel + " Online")
+                                     : "Motores Offline")))
+                                  : (serverManager.serverLoaded ? "Basalt Online"
+                                     : (serverManager.serverLoading ? ("Carregando " + serverManager.loadPercent + "%") : "Basalt Offline"))
                             color: Theme.textPrimary
                             font.pixelSize: 11
                             font.weight: Font.DemiBold
@@ -490,7 +500,7 @@ GlassSurface {
                             Layout.fillWidth: true
                         }
                         Label {
-                            text: "VRAM " + (serverManager.vramUsedMiB / 1024.0).toFixed(1) + "/" + (serverManager.vramTotalMiB / 1024.0).toFixed(1) + "G · " + serverManager.appRssMiB.toFixed(0) + "M"
+                            text: "VRAM " + (((hubClient.reachable ? hubClient.gpuUsedMiB : serverManager.vramUsedMiB)) / 1024.0).toFixed(1) + "/" + (((hubClient.reachable ? hubClient.gpuTotalMiB : serverManager.vramTotalMiB)) / 1024.0).toFixed(1) + "G · " + serverManager.appRssMiB.toFixed(0) + "M"
                             color: Theme.textMuted
                             font.pixelSize: 10
                             font.family: Theme.fontMono
@@ -499,31 +509,63 @@ GlassSurface {
                         }
                     }
 
-                    // Discreet quick power toggle for local Basalt server
+                    // Discreet floating Engine Switcher button
                     ToolButton {
-                        id: quickPowerBtn
-                        visible: !root.collapsed && !settings.isRemote
-                        Layout.preferredWidth: 26
+                        id: engineSwitchBtn
+                        objectName: "footerEngineSwitchBtn"
+                        visible: !root.collapsed
+                        Layout.preferredWidth: 22
                         Layout.preferredHeight: 26
                         hoverEnabled: true
-                        enabled: !serverManager.operationInProgress
                         ToolTip.visible: hovered
-                        ToolTip.text: (serverManager.serverLoaded || serverManager.serverLoading)
-                                      ? "Parar servidor Basalt-Ada"
-                                      : "Iniciar servidor Basalt-Ada"
+                        ToolTip.text: "Trocar motor (Qwen4 / Imagem / Vídeo / Música)"
                         onClicked: {
-                            if (serverManager.serverLoaded || serverManager.serverLoading) {
-                                serverManager.stopServer();
+                            hubClient.refreshCatalog();
+                            if (enginePopover.opened) enginePopover.close();
+                            else enginePopover.open();
+                        }
+                        contentItem: Item {
+                            AppIcon {
+                                anchors.centerIn: parent
+                                name: "chevron-down"
+                                rotation: 180
+                                size: 12
+                                color: engineSwitchBtn.hovered || enginePopover.opened ? Theme.accentText : Theme.textMuted
+                            }
+                        }
+                        background: Rectangle {
+                            radius: Theme.radiusXs
+                            color: engineSwitchBtn.hovered ? Theme.bgHover : "transparent"
+                        }
+                    }
+
+                    // Discreet quick power toggle
+                    ToolButton {
+                        id: quickPowerBtn
+                        visible: !root.collapsed && (!settings.isRemote || hubClient.reachable)
+                        Layout.preferredWidth: 24
+                        Layout.preferredHeight: 26
+                        hoverEnabled: true
+                        enabled: hubClient.reachable ? !hubClient.busy : !serverManager.operationInProgress
+                        ToolTip.visible: hovered
+                        ToolTip.text: (hubClient.reachable ? (hubClient.activeEngine !== "offline") : (serverManager.serverLoaded || serverManager.serverLoading))
+                                      ? "Parar motor ativo e liberar VRAM"
+                                      : "Iniciar motor Qwen4 (Basalt-Ada)"
+                        onClicked: {
+                            if (hubClient.reachable) {
+                                if (hubClient.activeEngine !== "offline") hubClient.stopAllEngines();
+                                else hubClient.switchEngine("qwen4", "qwen4-256k");
                             } else {
-                                serverManager.startServer();
+                                if (serverManager.serverLoaded || serverManager.serverLoading) serverManager.stopServer();
+                                else serverManager.startServer();
                             }
                         }
                         contentItem: Item {
                             AppIcon {
                                 anchors.centerIn: parent
-                                name: (serverManager.serverLoaded || serverManager.serverLoading) ? "stop" : "play"
+                                name: (hubClient.reachable ? (hubClient.activeEngine !== "offline") : (serverManager.serverLoaded || serverManager.serverLoading)) ? "stop" : "play"
                                 size: 12
-                                color: (serverManager.serverLoaded || serverManager.serverLoading)
+                                color: (hubClient.reachable ? (hubClient.activeEngine !== "offline") : (serverManager.serverLoaded || serverManager.serverLoading))
                                        ? (quickPowerBtn.hovered ? Theme.danger : Theme.textSecondary)
                                        : (quickPowerBtn.hovered ? Theme.success : Theme.accentText)
                             }
@@ -635,6 +677,13 @@ GlassSurface {
                 }
             }
         }
+    }
+
+    EngineSwitcherPopover {
+        id: enginePopover
+        parent: root
+        x: 12
+        y: Math.max(12, footerCard.y - height - 8)
     }
 
     // Rename Chat Dialog

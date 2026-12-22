@@ -156,6 +156,9 @@ void AppSettings::load()
     m_serverPort = o.value(QStringLiteral("serverPort")).toInt(m_serverPort);
     m_apiKey = o.value(QStringLiteral("apiKey")).toString(m_apiKey);
     m_modelAlias = o.value(QStringLiteral("modelAlias")).toString(m_modelAlias);
+    m_hubUrl = o.value(QStringLiteral("hubUrl")).toString(m_hubUrl);
+    m_hubToken = o.value(QStringLiteral("hubToken")).toString(m_hubToken);
+    m_studioPrefsJson = o.value(QStringLiteral("studioPrefsJson")).toString(m_studioPrefsJson);
 
     m_temperature = o.value(QStringLiteral("temperature")).toDouble(m_temperature);
     m_topP = o.value(QStringLiteral("topP")).toDouble(m_topP);
@@ -223,6 +226,9 @@ void AppSettings::save()
     o.insert(QStringLiteral("serverPort"), m_serverPort);
     o.insert(QStringLiteral("apiKey"), m_apiKey);
     o.insert(QStringLiteral("modelAlias"), m_modelAlias);
+    o.insert(QStringLiteral("hubUrl"), m_hubUrl);
+    o.insert(QStringLiteral("hubToken"), m_hubToken);
+    o.insert(QStringLiteral("studioPrefsJson"), m_studioPrefsJson);
     o.insert(QStringLiteral("temperature"), m_temperature);
     o.insert(QStringLiteral("topP"), m_topP);
     o.insert(QStringLiteral("topK"), m_topK);
@@ -347,6 +353,9 @@ void AppSettings::setServerHost(const QString& v) { SET_AND_SAVE(m_serverHost, v
 void AppSettings::setServerPort(int v) { SET_AND_SAVE(m_serverPort, v) }
 void AppSettings::setApiKey(const QString& v) { SET_AND_SAVE(m_apiKey, v) }
 void AppSettings::setModelAlias(const QString& v) { SET_AND_SAVE(m_modelAlias, v) }
+void AppSettings::setHubUrl(const QString& v) { SET_AND_SAVE(m_hubUrl, v.trimmed()) }
+void AppSettings::setHubToken(const QString& v) { SET_AND_SAVE(m_hubToken, v.trimmed()) }
+void AppSettings::setStudioPrefsJson(const QString& v) { SET_AND_SAVE(m_studioPrefsJson, v) }
 void AppSettings::setTemperature(double v)
 {
     const double clamped = qBound(0.0, v, 2.0);

@@ -13,7 +13,7 @@ ApplicationWindow {
     title: "DFDX047 — IA Local"
     color: win.windowBlurActive ? "transparent" : Theme.bgBase
 
-    // 0: Chat | 1: Projetos | 2: Atualizações | 3: Servidor & Modelos | 4: Configurações
+    // 0: Chat | 1: Projetos | 2: Atualizações | 3: Servidor & Modelos | 4: Configurações | 5: Estúdio
     property int currentTab: 0
     // 0: Geral | 1: Temas | 2: Memória | 3: Benchmarks | 4: Backup & Ideias
     property int settingsSubTab: 0
@@ -54,7 +54,9 @@ ApplicationWindow {
 
     // Pause 2s server/nvidia-smi telemetry polling when minimized/hidden
     onVisibilityChanged: function(vis) {
-        serverManager.setWindowActive(vis !== Window.Minimized && vis !== Window.Hidden);
+        const active = (vis !== Window.Minimized && vis !== Window.Hidden);
+        serverManager.setWindowActive(active);
+        hubClient.setWindowActive(active);
     }
 
     // Ultraleve atmospheric Liquid Glass / Solid base canvas (zero MultiEffect/FastBlur)
@@ -222,6 +224,17 @@ ApplicationWindow {
                         item.activeSubTab = win.settingsSubTab;
                     }
                 }
+            }
+
+            Loader {
+                id: studioLoader
+                objectName: "tabStudioLoader"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumWidth: 0
+                Layout.minimumHeight: 0
+                active: win.currentTab === 5
+                source: "qrc:/qt/qml/DFDX047/src/qml/StudioView.qml"
             }
         }
     }

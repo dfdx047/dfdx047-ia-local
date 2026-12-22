@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(dfdx047-ai VERSION 1.0.9 LANGUAGES CXX)
+project(dfdx047-ai VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -55,6 +55,10 @@ set(DFDX_CORE_SOURCES
     src/platform/LinuxPlatform.cpp
     src/platform/MacPlatform.h
     src/platform/MacPlatform.cpp
+    src/network/HubClient.h
+    src/network/HubClient.cpp
+    src/studio/StudioController.h
+    src/studio/StudioController.cpp
     src/network/SseParser.h
     src/network/SseParser.cpp
     src/network/LlmClient.h
@@ -137,6 +141,8 @@ qt_add_qml_module(dfdx047-ai
         src/qml/DarkSpinBox.qml
         src/qml/Main.qml
         src/qml/Sidebar.qml
+        src/qml/EngineSwitcherPopover.qml
+        src/qml/StudioView.qml
         src/qml/ChatView.qml
         src/qml/MarkdownBlocksView.qml
         src/qml/MessageBubble.qml
@@ -209,6 +215,7 @@ dfdx_add_test(test_ui_e2e tests/test_ui_e2e.cpp)
 target_sources(test_ui_e2e PRIVATE resources/resources.qrc)
 dfdx_add_test(test_responsiveness_and_recovery tests/test_responsiveness_and_recovery.cpp)
 dfdx_add_test(test_context_autocompact tests/test_context_autocompact.cpp)
+dfdx_add_test(test_multimodal_hub_studio tests/test_multimodal_hub_studio.cpp)
 
 add_executable(dfdx047_live_eval EXCLUDE_FROM_ALL tests/live_eval_tool.cpp)
 target_link_libraries(dfdx047_live_eval PRIVATE dfdx047_core)

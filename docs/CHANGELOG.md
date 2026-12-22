@@ -2,6 +2,12 @@
 
 Todas as alterações notáveis do aplicativo **DFDX047** são registradas cronologicamente neste arquivo.
 
+## [1.1.0] — 2026-12-22 (Ecossistema Multimodal & Hub Unificado)
+### Adicionado
+- Estúdio Multimídia nativo (`StudioView.qml`): Imagem & Thumbnail (`Z-Image-Turbo` / `FLUX.2-klein-4B`), Vídeo (`Wan 2.2 TI2V-5B`) e Música (`ACE-Step 1.5`) com player nativo e Ajustes Avançados.
+- Seletor expansível de motores no rodapé da sidebar (`EngineSwitcherPopover.qml`) integrado ao `dfdx047-hub` (PC e Mac).
+- Painel unificado de atualizações para `Basalt-Ada`, `stable-diffusion.cpp` e `ACE-Step-1.5`.
+
 ## [1.0.9] — 2026-12-17 (Correção Cirúrgica do Auto-Compact: Máquina de Estados com Continuação Garantida & Preservação de KV Cache)
 ### Corrigido e Refinado
 - **Máquina de Estados Explícita com Continuação Garantida (`AppController` + `LlmClient` + `Database`):**
