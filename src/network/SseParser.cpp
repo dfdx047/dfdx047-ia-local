@@ -71,6 +71,7 @@ void SseParser::processDataLine(const QByteArray& payload, QVector<DeltaEvent>& 
         return;
     }
 
+    bool sawUsageOrTimings = false;
     if (obj.contains(QStringLiteral("usage")) && obj.value(QStringLiteral("usage")).isObject()) {
         const QJsonObject u = obj.value(QStringLiteral("usage")).toObject();
         m_result.promptTokens = u.value(QStringLiteral("prompt_tokens")).toInt(m_result.promptTokens);
@@ -79,6 +80,7 @@ void SseParser::processDataLine(const QByteArray& payload, QVector<DeltaEvent>& 
         m_result.cachedTokens = pDet.value(QStringLiteral("cached_tokens")).toInt(m_result.cachedTokens);
         const QJsonObject cDet = u.value(QStringLiteral("completion_tokens_details")).toObject();
         m_result.reasoningTokens = cDet.value(QStringLiteral("reasoning_tokens")).toInt(m_result.reasoningTokens);
+        sawUsageOrTimings = true;
     }
 
     if (obj.contains(QStringLiteral("timings")) && obj.value(QStringLiteral("timings")).isObject()) {
@@ -87,6 +89,10 @@ void SseParser::processDataLine(const QByteArray& payload, QVector<DeltaEvent>& 
         if (pps > 0.0) {
             m_result.serverTokPerSec = pps;
         }
+        sawUsageOrTimings = true;
+    }
+
+    if (sawUsageOrTimings) {
         DeltaEvent ev;
         ev.type = DeltaEvent::UsageOrTimings;
         out.append(ev);

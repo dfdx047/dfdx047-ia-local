@@ -20,10 +20,6 @@ GlassSurface {
     signal tabSelected(int idx)
     signal toggleCollapse()
 
-    Behavior on Layout.preferredWidth {
-        NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
-    }
-
     // Build sectioned model with "FIXADOS" and "CHATS RECENTES"
     readonly property var sectionedChats: {
         var raw = app.currentProjectId > 0 ? app.projectChats : app.standaloneChats;

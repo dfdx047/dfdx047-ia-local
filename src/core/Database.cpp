@@ -3,6 +3,9 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 namespace dfdx {
 
@@ -67,12 +70,17 @@ bool Database::open(const QString& dbPath)
     }
 
     sqlite3_busy_timeout(m_db, 5000);
+    execSimple("PRAGMA busy_timeout = 5000;");
     execSimple("PRAGMA journal_mode = WAL;");
     execSimple("PRAGMA synchronous = NORMAL;");
     execSimple("PRAGMA foreign_keys = ON;");
     execSimple("PRAGMA cache_size = -2000;"); // Cap SQLite page cache to ~2 MiB
 
-    return initSchema();
+    if (!initSchema()) {
+        return false;
+    }
+    recoverInterruptedMessages();
+    return true;
 }
 
 void Database::close()
@@ -122,7 +130,16 @@ bool Database::initSchema()
             web_search_enabled INTEGER NOT NULL DEFAULT 0,
             agent_mode_enabled INTEGER NOT NULL DEFAULT 0,
             execution_mode TEXT NOT NULL DEFAULT '',
+            artifacts_enabled INTEGER NOT NULL DEFAULT -1,
+            md_summary_enabled INTEGER NOT NULL DEFAULT -1,
             context_limit INTEGER NOT NULL DEFAULT 262144,
+            last_prompt_tokens INTEGER NOT NULL DEFAULT 0,
+            last_completion_tokens INTEGER NOT NULL DEFAULT 0,
+            context_tokens_used INTEGER NOT NULL DEFAULT 0,
+            compacted_before_message_id INTEGER NOT NULL DEFAULT 0,
+            compaction_summary TEXT NOT NULL DEFAULT '',
+            compaction_count INTEGER NOT NULL DEFAULT 0,
+            last_compacted_at TEXT NOT NULL DEFAULT '',
             pinned INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
@@ -139,10 +156,12 @@ bool Database::initSchema()
             attachments_json TEXT NOT NULL DEFAULT '[]',
             tool_calls_json TEXT NOT NULL DEFAULT '[]',
             sources_json TEXT NOT NULL DEFAULT '[]',
+            segments_json TEXT NOT NULL DEFAULT '[]',
             prompt_tokens INTEGER NOT NULL DEFAULT 0,
             completion_tokens INTEGER NOT NULL DEFAULT 0,
             tok_per_sec REAL NOT NULL DEFAULT 0.0,
             elapsed_ms INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'done',
             created_at TEXT NOT NULL
         );
 
@@ -185,6 +204,42 @@ bool Database::initSchema()
             extra_args TEXT NOT NULL DEFAULT '',
             is_active INTEGER NOT NULL DEFAULT 0
         );
+
+        CREATE TABLE IF NOT EXISTS artifacts (
+            id TEXT PRIMARY KEY,
+            chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+            project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'code',
+            language TEXT NOT NULL DEFAULT '',
+            file_path TEXT NOT NULL DEFAULT '',
+            is_session_summary INTEGER NOT NULL DEFAULT 0,
+            current_version INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_artifacts_chat ON artifacts(chat_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_artifacts_project ON artifacts(project_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS artifact_versions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+            version INTEGER NOT NULL,
+            content TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(artifact_id, version)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_artifact_versions_art ON artifact_versions(artifact_id, version ASC);
+
+        CREATE TABLE IF NOT EXISTS chat_activities (
+            chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+            files_json TEXT NOT NULL DEFAULT '[]',
+            timeline_json TEXT NOT NULL DEFAULT '[]',
+            updated_at TEXT NOT NULL
+        );
     )SQL";
 
     if (!execSimple(ddl)) {
@@ -192,7 +247,20 @@ bool Database::initSchema()
     }
     // Non-destructive migrations for existing DBs
     sqlite3_exec(m_db, "ALTER TABLE chats ADD COLUMN execution_mode TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE chats ADD COLUMN artifacts_enabled INTEGER NOT NULL DEFAULT -1;", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE chats ADD COLUMN md_summary_enabled INTEGER NOT NULL DEFAULT -1;", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE artifacts ADD COLUMN file_path TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE artifacts ADD COLUMN is_session_summary INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
     sqlite3_exec(m_db, "ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE chats ADD COLUMN last_prompt_tokens INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE chats ADD COLUMN last_completion_tokens INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE chats ADD COLUMN context_tokens_used INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE chats ADD COLUMN compacted_before_message_id INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE chats ADD COLUMN compaction_summary TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE chats ADD COLUMN compaction_count INTEGER NOT NULL DEFAULT 0;", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE chats ADD COLUMN last_compacted_at TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE messages ADD COLUMN status TEXT NOT NULL DEFAULT 'done';", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE messages ADD COLUMN segments_json TEXT NOT NULL DEFAULT '[]';", nullptr, nullptr, nullptr);
     sqlite3_exec(m_db, "ALTER TABLE projects ADD COLUMN instructions TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
     sqlite3_exec(m_db, "ALTER TABLE projects ADD COLUMN context_files_json TEXT NOT NULL DEFAULT '[]';", nullptr, nullptr, nullptr);
     sqlite3_exec(m_db, "ALTER TABLE projects ADD COLUMN default_execution_mode TEXT NOT NULL DEFAULT '';", nullptr, nullptr, nullptr);
@@ -308,8 +376,8 @@ int64_t Database::createChat(const ChatRecord& c)
 {
     const QString now = utcNowIso();
     StmtGuard g;
-    const char* sql = "INSERT INTO chats(project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, pinned, created_at, updated_at) "
-                      "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+    const char* sql = "INSERT INTO chats(project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, artifacts_enabled, md_summary_enabled, context_limit, last_prompt_tokens, last_completion_tokens, context_tokens_used, compacted_before_message_id, compaction_summary, compaction_count, last_compacted_at, pinned, created_at, updated_at) "
+                      "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return 0;
     bindOptInt64(g.stmt, 1, c.projectId);
     bindText(g.stmt, 2, c.title.isEmpty() ? QStringLiteral("Novo Chat") : c.title);
@@ -318,10 +386,19 @@ int64_t Database::createChat(const ChatRecord& c)
     sqlite3_bind_int(g.stmt, 5, c.webSearchEnabled ? 1 : 0);
     sqlite3_bind_int(g.stmt, 6, c.agentModeEnabled ? 1 : 0);
     bindText(g.stmt, 7, c.executionMode);
-    sqlite3_bind_int(g.stmt, 8, c.contextLimit > 0 ? c.contextLimit : 262144);
-    sqlite3_bind_int(g.stmt, 9, c.pinned ? 1 : 0);
-    bindText(g.stmt, 10, now);
-    bindText(g.stmt, 11, now);
+    sqlite3_bind_int(g.stmt, 8, c.artifactsEnabledOverride);
+    sqlite3_bind_int(g.stmt, 9, c.mdSummaryEnabledOverride);
+    sqlite3_bind_int(g.stmt, 10, c.contextLimit > 0 ? c.contextLimit : 262144);
+    sqlite3_bind_int(g.stmt, 11, qMax(0, c.lastPromptTokens));
+    sqlite3_bind_int(g.stmt, 12, qMax(0, c.lastCompletionTokens));
+    sqlite3_bind_int(g.stmt, 13, qMax(0, c.contextTokensUsed));
+    sqlite3_bind_int64(g.stmt, 14, qMax<int64_t>(0, c.compactedBeforeMessageId));
+    bindText(g.stmt, 15, c.compactionSummary);
+    sqlite3_bind_int(g.stmt, 16, qMax(0, c.compactionCount));
+    bindText(g.stmt, 17, c.lastCompactedAt);
+    sqlite3_bind_int(g.stmt, 18, c.pinned ? 1 : 0);
+    bindText(g.stmt, 19, now);
+    bindText(g.stmt, 20, now);
     if (sqlite3_step(g.stmt) != SQLITE_DONE) return 0;
     return sqlite3_last_insert_rowid(m_db);
 }
@@ -329,7 +406,7 @@ int64_t Database::createChat(const ChatRecord& c)
 bool Database::updateChat(const ChatRecord& c)
 {
     StmtGuard g;
-    const char* sql = "UPDATE chats SET project_id=?, title=?, memory_mode_override=?, reasoning_effort=?, web_search_enabled=?, agent_mode_enabled=?, execution_mode=?, context_limit=?, pinned=?, updated_at=? WHERE id=?;";
+    const char* sql = "UPDATE chats SET project_id=?, title=?, memory_mode_override=?, reasoning_effort=?, web_search_enabled=?, agent_mode_enabled=?, execution_mode=?, artifacts_enabled=?, md_summary_enabled=?, context_limit=?, last_prompt_tokens=?, last_completion_tokens=?, context_tokens_used=?, compacted_before_message_id=?, compaction_summary=?, compaction_count=?, last_compacted_at=?, pinned=?, updated_at=? WHERE id=?;";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
     bindOptInt64(g.stmt, 1, c.projectId);
     bindText(g.stmt, 2, c.title);
@@ -338,11 +415,126 @@ bool Database::updateChat(const ChatRecord& c)
     sqlite3_bind_int(g.stmt, 5, c.webSearchEnabled ? 1 : 0);
     sqlite3_bind_int(g.stmt, 6, c.agentModeEnabled ? 1 : 0);
     bindText(g.stmt, 7, c.executionMode);
-    sqlite3_bind_int(g.stmt, 8, c.contextLimit);
-    sqlite3_bind_int(g.stmt, 9, c.pinned ? 1 : 0);
-    bindText(g.stmt, 10, utcNowIso());
-    sqlite3_bind_int64(g.stmt, 11, c.id);
+    sqlite3_bind_int(g.stmt, 8, c.artifactsEnabledOverride);
+    sqlite3_bind_int(g.stmt, 9, c.mdSummaryEnabledOverride);
+    sqlite3_bind_int(g.stmt, 10, c.contextLimit);
+    sqlite3_bind_int(g.stmt, 11, qMax(0, c.lastPromptTokens));
+    sqlite3_bind_int(g.stmt, 12, qMax(0, c.lastCompletionTokens));
+    sqlite3_bind_int(g.stmt, 13, qMax(0, c.contextTokensUsed));
+    sqlite3_bind_int64(g.stmt, 14, qMax<int64_t>(0, c.compactedBeforeMessageId));
+    bindText(g.stmt, 15, c.compactionSummary);
+    sqlite3_bind_int(g.stmt, 16, qMax(0, c.compactionCount));
+    bindText(g.stmt, 17, c.lastCompactedAt);
+    sqlite3_bind_int(g.stmt, 18, c.pinned ? 1 : 0);
+    bindText(g.stmt, 19, utcNowIso());
+    sqlite3_bind_int64(g.stmt, 20, c.id);
     return sqlite3_step(g.stmt) == SQLITE_DONE;
+}
+
+bool Database::updateChatContextUsage(int64_t chatId, int promptTokens, int completionTokens, int contextTokensUsed)
+{
+    if (!m_db || chatId <= 0) return false;
+    StmtGuard g;
+    const char* sql = "UPDATE chats SET last_prompt_tokens=?, last_completion_tokens=?, context_tokens_used=? WHERE id=?;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int(g.stmt, 1, qMax(0, promptTokens));
+    sqlite3_bind_int(g.stmt, 2, qMax(0, completionTokens));
+    sqlite3_bind_int(g.stmt, 3, qMax(0, contextTokensUsed));
+    sqlite3_bind_int64(g.stmt, 4, chatId);
+    return sqlite3_step(g.stmt) == SQLITE_DONE;
+}
+
+bool Database::updateChatCompaction(int64_t chatId, int64_t compactedBeforeMessageId, const QString& summary, int compactionCount)
+{
+    if (!m_db || chatId <= 0) return false;
+    StmtGuard g;
+    const char* sql = "UPDATE chats SET compacted_before_message_id=?, compaction_summary=?, compaction_count=?, last_compacted_at=? WHERE id=?;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int64(g.stmt, 1, qMax<int64_t>(0, compactedBeforeMessageId));
+    bindText(g.stmt, 2, summary);
+    sqlite3_bind_int(g.stmt, 3, qMax(0, compactionCount));
+    bindText(g.stmt, 4, compactedBeforeMessageId > 0 ? utcNowIso() : QString());
+    sqlite3_bind_int64(g.stmt, 5, chatId);
+    return sqlite3_step(g.stmt) == SQLITE_DONE;
+}
+
+int64_t Database::commitCompactionAtomic(int64_t chatId,
+                                         int64_t compactedBeforeMessageId,
+                                         const QString& summary,
+                                         int compactionCount,
+                                         int contextTokensUsed,
+                                         const MessageRecord& dividerMsg)
+{
+    if (!m_db || chatId <= 0) return 0;
+    const QString now = dividerMsg.createdAt.isEmpty() ? utcNowIso() : dividerMsg.createdAt;
+    const QString st = dividerMsg.status.isEmpty() ? QStringLiteral("done") : dividerMsg.status;
+
+    if (!execSimple("BEGIN IMMEDIATE;")) {
+        return 0;
+    }
+
+    bool ok = true;
+    int64_t dividerId = 0;
+
+    {
+        StmtGuard g;
+        const char* sql =
+            "UPDATE chats SET compacted_before_message_id=?, compaction_summary=?, compaction_count=?, "
+            "last_compacted_at=?, last_prompt_tokens=0, last_completion_tokens=0, context_tokens_used=?, updated_at=? "
+            "WHERE id=?;";
+        if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) {
+            ok = false;
+        } else {
+            sqlite3_bind_int64(g.stmt, 1, qMax<int64_t>(0, compactedBeforeMessageId));
+            bindText(g.stmt, 2, summary);
+            sqlite3_bind_int(g.stmt, 3, qMax(0, compactionCount));
+            bindText(g.stmt, 4, now);
+            sqlite3_bind_int(g.stmt, 5, qMax(0, contextTokensUsed));
+            bindText(g.stmt, 6, now);
+            sqlite3_bind_int64(g.stmt, 7, chatId);
+            if (sqlite3_step(g.stmt) != SQLITE_DONE) {
+                ok = false;
+            }
+        }
+    }
+
+    if (ok) {
+        StmtGuard g;
+        const char* sql =
+            "INSERT INTO messages(chat_id, role, content, reasoning_content, attachments_json, tool_calls_json, "
+            "sources_json, segments_json, prompt_tokens, completion_tokens, tok_per_sec, elapsed_ms, status, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+        if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) {
+            ok = false;
+        } else {
+            sqlite3_bind_int64(g.stmt, 1, chatId);
+            bindText(g.stmt, 2, dividerMsg.role.isEmpty() ? QStringLiteral("compaction") : dividerMsg.role);
+            bindText(g.stmt, 3, dividerMsg.content);
+            bindText(g.stmt, 4, dividerMsg.reasoningContent);
+            bindText(g.stmt, 5, dividerMsg.attachmentsJson.isEmpty() ? QStringLiteral("[]") : dividerMsg.attachmentsJson);
+            bindText(g.stmt, 6, dividerMsg.toolCallsJson.isEmpty() ? QStringLiteral("[]") : dividerMsg.toolCallsJson);
+            bindText(g.stmt, 7, dividerMsg.sourcesJson.isEmpty() ? QStringLiteral("[]") : dividerMsg.sourcesJson);
+            bindText(g.stmt, 8, dividerMsg.segmentsJson.isEmpty() ? QStringLiteral("[]") : dividerMsg.segmentsJson);
+            sqlite3_bind_int(g.stmt, 9, dividerMsg.promptTokens);
+            sqlite3_bind_int(g.stmt, 10, dividerMsg.completionTokens);
+            sqlite3_bind_double(g.stmt, 11, dividerMsg.tokPerSec);
+            sqlite3_bind_int64(g.stmt, 12, dividerMsg.elapsedMs);
+            bindText(g.stmt, 13, st);
+            bindText(g.stmt, 14, now);
+            if (sqlite3_step(g.stmt) != SQLITE_DONE) {
+                ok = false;
+            } else {
+                dividerId = sqlite3_last_insert_rowid(m_db);
+            }
+        }
+    }
+
+    if (!ok || !execSimple("COMMIT;")) {
+        m_lastError = QString::fromUtf8(sqlite3_errmsg(m_db));
+        execSimple("ROLLBACK;");
+        return 0;
+    }
+    return dividerId;
 }
 
 bool Database::deleteChat(int64_t chatId)
@@ -360,13 +552,13 @@ QVector<ChatRecord> Database::listChats(std::optional<int64_t> projectId, bool o
     StmtGuard g;
     const char* sql = nullptr;
     if (onlyStandalone) {
-        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, pinned, created_at, updated_at "
+        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, artifacts_enabled, md_summary_enabled, context_limit, last_prompt_tokens, last_completion_tokens, context_tokens_used, compacted_before_message_id, compaction_summary, compaction_count, last_compacted_at, pinned, created_at, updated_at "
               "FROM chats WHERE project_id IS NULL ORDER BY pinned DESC, updated_at DESC, id DESC;";
     } else if (projectId.has_value()) {
-        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, pinned, created_at, updated_at "
+        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, artifacts_enabled, md_summary_enabled, context_limit, last_prompt_tokens, last_completion_tokens, context_tokens_used, compacted_before_message_id, compaction_summary, compaction_count, last_compacted_at, pinned, created_at, updated_at "
               "FROM chats WHERE project_id=? ORDER BY pinned DESC, updated_at DESC, id DESC;";
     } else {
-        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, pinned, created_at, updated_at "
+        sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, artifacts_enabled, md_summary_enabled, context_limit, last_prompt_tokens, last_completion_tokens, context_tokens_used, compacted_before_message_id, compaction_summary, compaction_count, last_compacted_at, pinned, created_at, updated_at "
               "FROM chats ORDER BY pinned DESC, updated_at DESC, id DESC;";
     }
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return out;
@@ -383,10 +575,19 @@ QVector<ChatRecord> Database::listChats(std::optional<int64_t> projectId, bool o
         c.webSearchEnabled = sqlite3_column_int(g.stmt, 5) != 0;
         c.agentModeEnabled = sqlite3_column_int(g.stmt, 6) != 0;
         c.executionMode = colText(g.stmt, 7);
-        c.contextLimit = sqlite3_column_int(g.stmt, 8);
-        c.pinned = sqlite3_column_int(g.stmt, 9) != 0;
-        c.createdAt = colText(g.stmt, 10);
-        c.updatedAt = colText(g.stmt, 11);
+        c.artifactsEnabledOverride = sqlite3_column_int(g.stmt, 8);
+        c.mdSummaryEnabledOverride = sqlite3_column_int(g.stmt, 9);
+        c.contextLimit = sqlite3_column_int(g.stmt, 10);
+        c.lastPromptTokens = sqlite3_column_int(g.stmt, 11);
+        c.lastCompletionTokens = sqlite3_column_int(g.stmt, 12);
+        c.contextTokensUsed = sqlite3_column_int(g.stmt, 13);
+        c.compactedBeforeMessageId = sqlite3_column_int64(g.stmt, 14);
+        c.compactionSummary = colText(g.stmt, 15);
+        c.compactionCount = sqlite3_column_int(g.stmt, 16);
+        c.lastCompactedAt = colText(g.stmt, 17);
+        c.pinned = sqlite3_column_int(g.stmt, 18) != 0;
+        c.createdAt = colText(g.stmt, 19);
+        c.updatedAt = colText(g.stmt, 20);
         out.append(c);
     }
     return out;
@@ -395,7 +596,7 @@ QVector<ChatRecord> Database::listChats(std::optional<int64_t> projectId, bool o
 std::optional<ChatRecord> Database::getChat(int64_t chatId)
 {
     StmtGuard g;
-    const char* sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, context_limit, pinned, created_at, updated_at "
+    const char* sql = "SELECT id, project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, agent_mode_enabled, execution_mode, artifacts_enabled, md_summary_enabled, context_limit, last_prompt_tokens, last_completion_tokens, context_tokens_used, compacted_before_message_id, compaction_summary, compaction_count, last_compacted_at, pinned, created_at, updated_at "
                       "FROM chats WHERE id=?;";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return std::nullopt;
     sqlite3_bind_int64(g.stmt, 1, chatId);
@@ -409,19 +610,29 @@ std::optional<ChatRecord> Database::getChat(int64_t chatId)
     c.webSearchEnabled = sqlite3_column_int(g.stmt, 5) != 0;
     c.agentModeEnabled = sqlite3_column_int(g.stmt, 6) != 0;
     c.executionMode = colText(g.stmt, 7);
-    c.contextLimit = sqlite3_column_int(g.stmt, 8);
-    c.pinned = sqlite3_column_int(g.stmt, 9) != 0;
-    c.createdAt = colText(g.stmt, 10);
-    c.updatedAt = colText(g.stmt, 11);
+    c.artifactsEnabledOverride = sqlite3_column_int(g.stmt, 8);
+    c.mdSummaryEnabledOverride = sqlite3_column_int(g.stmt, 9);
+    c.contextLimit = sqlite3_column_int(g.stmt, 10);
+    c.lastPromptTokens = sqlite3_column_int(g.stmt, 11);
+    c.lastCompletionTokens = sqlite3_column_int(g.stmt, 12);
+    c.contextTokensUsed = sqlite3_column_int(g.stmt, 13);
+    c.compactedBeforeMessageId = sqlite3_column_int64(g.stmt, 14);
+    c.compactionSummary = colText(g.stmt, 15);
+    c.compactionCount = sqlite3_column_int(g.stmt, 16);
+    c.lastCompactedAt = colText(g.stmt, 17);
+    c.pinned = sqlite3_column_int(g.stmt, 18) != 0;
+    c.createdAt = colText(g.stmt, 19);
+    c.updatedAt = colText(g.stmt, 20);
     return c;
 }
 
 int64_t Database::insertMessage(const MessageRecord& m)
 {
     const QString now = m.createdAt.isEmpty() ? utcNowIso() : m.createdAt;
+    const QString st = m.status.isEmpty() ? QStringLiteral("done") : m.status;
     StmtGuard g;
-    const char* sql = "INSERT INTO messages(chat_id, role, content, reasoning_content, attachments_json, tool_calls_json, sources_json, prompt_tokens, completion_tokens, tok_per_sec, elapsed_ms, created_at) "
-                      "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+    const char* sql = "INSERT INTO messages(chat_id, role, content, reasoning_content, attachments_json, tool_calls_json, sources_json, segments_json, prompt_tokens, completion_tokens, tok_per_sec, elapsed_ms, status, created_at) "
+                      "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return 0;
     sqlite3_bind_int64(g.stmt, 1, m.chatId);
     bindText(g.stmt, 2, m.role);
@@ -430,11 +641,13 @@ int64_t Database::insertMessage(const MessageRecord& m)
     bindText(g.stmt, 5, m.attachmentsJson.isEmpty() ? QStringLiteral("[]") : m.attachmentsJson);
     bindText(g.stmt, 6, m.toolCallsJson.isEmpty() ? QStringLiteral("[]") : m.toolCallsJson);
     bindText(g.stmt, 7, m.sourcesJson.isEmpty() ? QStringLiteral("[]") : m.sourcesJson);
-    sqlite3_bind_int(g.stmt, 8, m.promptTokens);
-    sqlite3_bind_int(g.stmt, 9, m.completionTokens);
-    sqlite3_bind_double(g.stmt, 10, m.tokPerSec);
-    sqlite3_bind_int64(g.stmt, 11, m.elapsedMs);
-    bindText(g.stmt, 12, now);
+    bindText(g.stmt, 8, m.segmentsJson.isEmpty() ? QStringLiteral("[]") : m.segmentsJson);
+    sqlite3_bind_int(g.stmt, 9, m.promptTokens);
+    sqlite3_bind_int(g.stmt, 10, m.completionTokens);
+    sqlite3_bind_double(g.stmt, 11, m.tokPerSec);
+    sqlite3_bind_int64(g.stmt, 12, m.elapsedMs);
+    bindText(g.stmt, 13, st);
+    bindText(g.stmt, 14, now);
     if (sqlite3_step(g.stmt) != SQLITE_DONE) return 0;
     const int64_t id = sqlite3_last_insert_rowid(m_db);
 
@@ -449,20 +662,86 @@ int64_t Database::insertMessage(const MessageRecord& m)
 
 bool Database::updateMessage(const MessageRecord& m)
 {
+    const QString st = m.status.isEmpty() ? QStringLiteral("done") : m.status;
     StmtGuard g;
-    const char* sql = "UPDATE messages SET content=?, reasoning_content=?, attachments_json=?, tool_calls_json=?, sources_json=?, prompt_tokens=?, completion_tokens=?, tok_per_sec=?, elapsed_ms=? WHERE id=?;";
+    const char* sql = "UPDATE messages SET content=?, reasoning_content=?, attachments_json=?, tool_calls_json=?, sources_json=?, segments_json=?, prompt_tokens=?, completion_tokens=?, tok_per_sec=?, elapsed_ms=?, status=? WHERE id=?;";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
     bindText(g.stmt, 1, m.content);
     bindText(g.stmt, 2, m.reasoningContent);
     bindText(g.stmt, 3, m.attachmentsJson.isEmpty() ? QStringLiteral("[]") : m.attachmentsJson);
     bindText(g.stmt, 4, m.toolCallsJson.isEmpty() ? QStringLiteral("[]") : m.toolCallsJson);
     bindText(g.stmt, 5, m.sourcesJson.isEmpty() ? QStringLiteral("[]") : m.sourcesJson);
-    sqlite3_bind_int(g.stmt, 6, m.promptTokens);
-    sqlite3_bind_int(g.stmt, 7, m.completionTokens);
-    sqlite3_bind_double(g.stmt, 8, m.tokPerSec);
-    sqlite3_bind_int64(g.stmt, 9, m.elapsedMs);
-    sqlite3_bind_int64(g.stmt, 10, m.id);
-    return sqlite3_step(g.stmt) == SQLITE_DONE;
+    bindText(g.stmt, 6, m.segmentsJson.isEmpty() ? QStringLiteral("[]") : m.segmentsJson);
+    sqlite3_bind_int(g.stmt, 7, m.promptTokens);
+    sqlite3_bind_int(g.stmt, 8, m.completionTokens);
+    sqlite3_bind_double(g.stmt, 9, m.tokPerSec);
+    sqlite3_bind_int64(g.stmt, 10, m.elapsedMs);
+    bindText(g.stmt, 11, st);
+    sqlite3_bind_int64(g.stmt, 12, m.id);
+    if (sqlite3_step(g.stmt) != SQLITE_DONE) return false;
+
+    if (m.chatId > 0) {
+        StmtGuard u;
+        if (sqlite3_prepare_v2(m_db, "UPDATE chats SET updated_at=? WHERE id=?;", -1, &u.stmt, nullptr) == SQLITE_OK) {
+            bindText(u.stmt, 1, utcNowIso());
+            sqlite3_bind_int64(u.stmt, 2, m.chatId);
+            sqlite3_step(u.stmt);
+        }
+    }
+    return true;
+}
+
+int Database::recoverInterruptedMessages()
+{
+    if (!m_db) return 0;
+
+    // Collect any messages left in 'streaming' status (e.g. crash / force-quit / power loss)
+    struct Orphan {
+        int64_t id = 0;
+        QString toolCallsJson;
+    };
+    QVector<Orphan> orphans;
+    {
+        StmtGuard g;
+        const char* sql = "SELECT id, tool_calls_json FROM messages WHERE status='streaming';";
+        if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(g.stmt) == SQLITE_ROW) {
+                orphans.append({sqlite3_column_int64(g.stmt, 0), colText(g.stmt, 1)});
+            }
+        }
+    }
+    if (orphans.isEmpty()) return 0;
+
+    for (const auto& o : orphans) {
+        QString fixedTcJson = o.toolCallsJson;
+        if (!fixedTcJson.isEmpty() && fixedTcJson != QStringLiteral("[]")) {
+            const QJsonArray arr = QJsonDocument::fromJson(fixedTcJson.toUtf8()).array();
+            QJsonArray next;
+            bool modified = false;
+            for (const auto& item : arr) {
+                QJsonObject obj = item.toObject();
+                const QString st = obj.value(QStringLiteral("status")).toString();
+                if (st == QStringLiteral("running") || st == QStringLiteral("awaiting_approval")) {
+                    obj.insert(QStringLiteral("status"), QStringLiteral("interrupted"));
+                    obj.insert(QStringLiteral("summary"), QStringLiteral("Interrompido (recuperado após fechamento)"));
+                    modified = true;
+                }
+                next.append(obj);
+            }
+            if (modified) {
+                fixedTcJson = QString::fromUtf8(QJsonDocument(next).toJson(QJsonDocument::Compact));
+            }
+        }
+
+        StmtGuard u;
+        const char* upd = "UPDATE messages SET status='interrupted', tool_calls_json=? WHERE id=?;";
+        if (sqlite3_prepare_v2(m_db, upd, -1, &u.stmt, nullptr) == SQLITE_OK) {
+            bindText(u.stmt, 1, fixedTcJson.isEmpty() ? QStringLiteral("[]") : fixedTcJson);
+            sqlite3_bind_int64(u.stmt, 2, o.id);
+            sqlite3_step(u.stmt);
+        }
+    }
+    return orphans.size();
 }
 
 bool Database::deleteMessagesAfter(int64_t chatId, int64_t messageId)
@@ -488,7 +767,7 @@ QVector<MessageRecord> Database::listMessages(int64_t chatId)
 {
     QVector<MessageRecord> out;
     StmtGuard g;
-    const char* sql = "SELECT id, chat_id, role, content, reasoning_content, attachments_json, tool_calls_json, sources_json, prompt_tokens, completion_tokens, tok_per_sec, elapsed_ms, created_at "
+    const char* sql = "SELECT id, chat_id, role, content, reasoning_content, attachments_json, tool_calls_json, sources_json, segments_json, prompt_tokens, completion_tokens, tok_per_sec, elapsed_ms, status, created_at "
                       "FROM messages WHERE chat_id=? ORDER BY id ASC;";
     if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return out;
     sqlite3_bind_int64(g.stmt, 1, chatId);
@@ -502,11 +781,14 @@ QVector<MessageRecord> Database::listMessages(int64_t chatId)
         m.attachmentsJson = colText(g.stmt, 5);
         m.toolCallsJson = colText(g.stmt, 6);
         m.sourcesJson = colText(g.stmt, 7);
-        m.promptTokens = sqlite3_column_int(g.stmt, 8);
-        m.completionTokens = sqlite3_column_int(g.stmt, 9);
-        m.tokPerSec = sqlite3_column_double(g.stmt, 10);
-        m.elapsedMs = sqlite3_column_int64(g.stmt, 11);
-        m.createdAt = colText(g.stmt, 12);
+        m.segmentsJson = colText(g.stmt, 8);
+        m.promptTokens = sqlite3_column_int(g.stmt, 9);
+        m.completionTokens = sqlite3_column_int(g.stmt, 10);
+        m.tokPerSec = sqlite3_column_double(g.stmt, 11);
+        m.elapsedMs = sqlite3_column_int64(g.stmt, 12);
+        m.status = colText(g.stmt, 13);
+        if (m.status.isEmpty()) m.status = QStringLiteral("done");
+        m.createdAt = colText(g.stmt, 14);
         out.append(m);
     }
     return out;
@@ -748,6 +1030,352 @@ std::optional<ServerProfileRecord> Database::getActiveServerProfile()
     }
     if (!list.isEmpty()) return list.first();
     return std::nullopt;
+}
+
+bool Database::createArtifact(const ArtifactRecord& a, const QString& initialContent, const QString& summary)
+{
+    const QString now = utcNowIso();
+    if (!execSimple("BEGIN IMMEDIATE;")) return false;
+
+    {
+        StmtGuard g;
+        const char* sql = "INSERT INTO artifacts(id, chat_id, project_id, title, kind, language, file_path, is_session_summary, current_version, created_at, updated_at) "
+                          "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+        if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) {
+            execSimple("ROLLBACK;");
+            return false;
+        }
+        bindText(g.stmt, 1, a.id);
+        sqlite3_bind_int64(g.stmt, 2, a.chatId);
+        bindOptInt64(g.stmt, 3, a.projectId);
+        bindText(g.stmt, 4, a.title);
+        bindText(g.stmt, 5, a.kind.isEmpty() ? QStringLiteral("code") : a.kind);
+        bindText(g.stmt, 6, a.language);
+        bindText(g.stmt, 7, a.filePath);
+        sqlite3_bind_int(g.stmt, 8, a.isSessionSummary ? 1 : 0);
+        sqlite3_bind_int(g.stmt, 9, 1);
+        bindText(g.stmt, 10, now);
+        bindText(g.stmt, 11, now);
+        if (sqlite3_step(g.stmt) != SQLITE_DONE) {
+            m_lastError = QString::fromUtf8(sqlite3_errmsg(m_db));
+            execSimple("ROLLBACK;");
+            return false;
+        }
+    }
+
+    {
+        StmtGuard g;
+        const char* sql = "INSERT INTO artifact_versions(artifact_id, version, content, summary, created_at) "
+                          "VALUES(?, ?, ?, ?, ?);";
+        if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) {
+            execSimple("ROLLBACK;");
+            return false;
+        }
+        bindText(g.stmt, 1, a.id);
+        sqlite3_bind_int(g.stmt, 2, 1);
+        bindText(g.stmt, 3, initialContent);
+        bindText(g.stmt, 4, summary);
+        bindText(g.stmt, 5, now);
+        if (sqlite3_step(g.stmt) != SQLITE_DONE) {
+            m_lastError = QString::fromUtf8(sqlite3_errmsg(m_db));
+            execSimple("ROLLBACK;");
+            return false;
+        }
+    }
+
+    return execSimple("COMMIT;");
+}
+
+bool Database::addArtifactVersion(const QString& artifactId, int version, const QString& content, const QString& summary,
+                                  const QString& newTitle, const QString& newKind, const QString& newLang)
+{
+    const QString now = utcNowIso();
+    if (!execSimple("BEGIN IMMEDIATE;")) return false;
+
+    {
+        StmtGuard g;
+        const char* sql = "INSERT INTO artifact_versions(artifact_id, version, content, summary, created_at) "
+                          "VALUES(?, ?, ?, ?, ?);";
+        if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) {
+            execSimple("ROLLBACK;");
+            return false;
+        }
+        bindText(g.stmt, 1, artifactId);
+        sqlite3_bind_int(g.stmt, 2, version);
+        bindText(g.stmt, 3, content);
+        bindText(g.stmt, 4, summary);
+        bindText(g.stmt, 5, now);
+        if (sqlite3_step(g.stmt) != SQLITE_DONE) {
+            m_lastError = QString::fromUtf8(sqlite3_errmsg(m_db));
+            execSimple("ROLLBACK;");
+            return false;
+        }
+    }
+
+    {
+        StmtGuard g;
+        const char* sql = "UPDATE artifacts SET current_version=?, updated_at=?, "
+                          "title=CASE WHEN ?!='' THEN ? ELSE title END, "
+                          "kind=CASE WHEN ?!='' THEN ? ELSE kind END, "
+                          "language=CASE WHEN ?!='' THEN ? ELSE language END "
+                          "WHERE id=?;";
+        if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) {
+            execSimple("ROLLBACK;");
+            return false;
+        }
+        sqlite3_bind_int(g.stmt, 1, version);
+        bindText(g.stmt, 2, now);
+        bindText(g.stmt, 3, newTitle);
+        bindText(g.stmt, 4, newTitle);
+        bindText(g.stmt, 5, newKind);
+        bindText(g.stmt, 6, newKind);
+        bindText(g.stmt, 7, newLang);
+        bindText(g.stmt, 8, newLang);
+        bindText(g.stmt, 9, artifactId);
+        if (sqlite3_step(g.stmt) != SQLITE_DONE) {
+            m_lastError = QString::fromUtf8(sqlite3_errmsg(m_db));
+            execSimple("ROLLBACK;");
+            return false;
+        }
+    }
+
+    return execSimple("COMMIT;");
+}
+
+bool Database::updateArtifactFileLink(const QString& artifactId, const QString& filePath, bool isSessionSummary)
+{
+    StmtGuard g;
+    const char* sql = "UPDATE artifacts SET file_path=?, is_session_summary=?, updated_at=? WHERE id=?;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
+    bindText(g.stmt, 1, filePath);
+    sqlite3_bind_int(g.stmt, 2, isSessionSummary ? 1 : 0);
+    bindText(g.stmt, 3, utcNowIso());
+    bindText(g.stmt, 4, artifactId);
+    return sqlite3_step(g.stmt) == SQLITE_DONE;
+}
+
+bool Database::renameArtifact(const QString& artifactId, const QString& newTitle)
+{
+    StmtGuard g;
+    const char* sql = "UPDATE artifacts SET title=?, updated_at=? WHERE id=?;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
+    bindText(g.stmt, 1, newTitle.trimmed());
+    bindText(g.stmt, 2, utcNowIso());
+    bindText(g.stmt, 3, artifactId);
+    return sqlite3_step(g.stmt) == SQLITE_DONE;
+}
+
+bool Database::deleteArtifact(const QString& artifactId)
+{
+    StmtGuard g;
+    const char* sql = "DELETE FROM artifacts WHERE id=?;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
+    bindText(g.stmt, 1, artifactId);
+    return sqlite3_step(g.stmt) == SQLITE_DONE;
+}
+
+QVector<ArtifactRecord> Database::listArtifactsForChat(int64_t chatId)
+{
+    QVector<ArtifactRecord> out;
+    StmtGuard g;
+    const char* sql = "SELECT id, chat_id, project_id, title, kind, language, file_path, is_session_summary, current_version, created_at, updated_at "
+                      "FROM artifacts WHERE chat_id=? ORDER BY updated_at DESC, rowid DESC;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return out;
+    sqlite3_bind_int64(g.stmt, 1, chatId);
+    while (sqlite3_step(g.stmt) == SQLITE_ROW) {
+        ArtifactRecord a;
+        a.id = colText(g.stmt, 0);
+        a.chatId = sqlite3_column_int64(g.stmt, 1);
+        a.projectId = colOptInt64(g.stmt, 2);
+        a.title = colText(g.stmt, 3);
+        a.kind = colText(g.stmt, 4);
+        a.language = colText(g.stmt, 5);
+        a.filePath = colText(g.stmt, 6);
+        a.isSessionSummary = sqlite3_column_int(g.stmt, 7) != 0;
+        a.currentVersion = sqlite3_column_int(g.stmt, 8);
+        a.createdAt = colText(g.stmt, 9);
+        a.updatedAt = colText(g.stmt, 10);
+        out.append(a);
+    }
+    return out;
+}
+
+QVector<ArtifactRecord> Database::listArtifactsForProject(int64_t projectId)
+{
+    QVector<ArtifactRecord> out;
+    StmtGuard g;
+    const char* sql = "SELECT id, chat_id, project_id, title, kind, language, file_path, is_session_summary, current_version, created_at, updated_at "
+                      "FROM artifacts WHERE project_id=? ORDER BY updated_at DESC, rowid DESC;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return out;
+    sqlite3_bind_int64(g.stmt, 1, projectId);
+    while (sqlite3_step(g.stmt) == SQLITE_ROW) {
+        ArtifactRecord a;
+        a.id = colText(g.stmt, 0);
+        a.chatId = sqlite3_column_int64(g.stmt, 1);
+        a.projectId = colOptInt64(g.stmt, 2);
+        a.title = colText(g.stmt, 3);
+        a.kind = colText(g.stmt, 4);
+        a.language = colText(g.stmt, 5);
+        a.filePath = colText(g.stmt, 6);
+        a.isSessionSummary = sqlite3_column_int(g.stmt, 7) != 0;
+        a.currentVersion = sqlite3_column_int(g.stmt, 8);
+        a.createdAt = colText(g.stmt, 9);
+        a.updatedAt = colText(g.stmt, 10);
+        out.append(a);
+    }
+    return out;
+}
+
+std::optional<ArtifactRecord> Database::getArtifact(const QString& artifactId)
+{
+    StmtGuard g;
+    const char* sql = "SELECT id, chat_id, project_id, title, kind, language, file_path, is_session_summary, current_version, created_at, updated_at "
+                      "FROM artifacts WHERE id=?;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return std::nullopt;
+    bindText(g.stmt, 1, artifactId);
+    if (sqlite3_step(g.stmt) != SQLITE_ROW) return std::nullopt;
+    ArtifactRecord a;
+    a.id = colText(g.stmt, 0);
+    a.chatId = sqlite3_column_int64(g.stmt, 1);
+    a.projectId = colOptInt64(g.stmt, 2);
+    a.title = colText(g.stmt, 3);
+    a.kind = colText(g.stmt, 4);
+    a.language = colText(g.stmt, 5);
+    a.filePath = colText(g.stmt, 6);
+    a.isSessionSummary = sqlite3_column_int(g.stmt, 7) != 0;
+    a.currentVersion = sqlite3_column_int(g.stmt, 8);
+    a.createdAt = colText(g.stmt, 9);
+    a.updatedAt = colText(g.stmt, 10);
+    return a;
+}
+
+std::optional<ArtifactRecord> Database::findArtifactByFilePath(int64_t chatId, const QString& filePath)
+{
+    if (chatId <= 0 || filePath.trimmed().isEmpty()) return std::nullopt;
+    StmtGuard g;
+    const char* sql = "SELECT id, chat_id, project_id, title, kind, language, file_path, is_session_summary, current_version, created_at, updated_at "
+                      "FROM artifacts WHERE chat_id=? AND file_path=? ORDER BY updated_at DESC LIMIT 1;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return std::nullopt;
+    sqlite3_bind_int64(g.stmt, 1, chatId);
+    bindText(g.stmt, 2, filePath);
+    if (sqlite3_step(g.stmt) != SQLITE_ROW) return std::nullopt;
+    ArtifactRecord a;
+    a.id = colText(g.stmt, 0);
+    a.chatId = sqlite3_column_int64(g.stmt, 1);
+    a.projectId = colOptInt64(g.stmt, 2);
+    a.title = colText(g.stmt, 3);
+    a.kind = colText(g.stmt, 4);
+    a.language = colText(g.stmt, 5);
+    a.filePath = colText(g.stmt, 6);
+    a.isSessionSummary = sqlite3_column_int(g.stmt, 7) != 0;
+    a.currentVersion = sqlite3_column_int(g.stmt, 8);
+    a.createdAt = colText(g.stmt, 9);
+    a.updatedAt = colText(g.stmt, 10);
+    return a;
+}
+
+std::optional<ArtifactRecord> Database::findSessionSummaryArtifact(int64_t chatId)
+{
+    if (chatId <= 0) return std::nullopt;
+    StmtGuard g;
+    const char* sql = "SELECT id, chat_id, project_id, title, kind, language, file_path, is_session_summary, current_version, created_at, updated_at "
+                      "FROM artifacts WHERE chat_id=? AND is_session_summary=1 ORDER BY updated_at DESC LIMIT 1;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return std::nullopt;
+    sqlite3_bind_int64(g.stmt, 1, chatId);
+    if (sqlite3_step(g.stmt) != SQLITE_ROW) return std::nullopt;
+    ArtifactRecord a;
+    a.id = colText(g.stmt, 0);
+    a.chatId = sqlite3_column_int64(g.stmt, 1);
+    a.projectId = colOptInt64(g.stmt, 2);
+    a.title = colText(g.stmt, 3);
+    a.kind = colText(g.stmt, 4);
+    a.language = colText(g.stmt, 5);
+    a.filePath = colText(g.stmt, 6);
+    a.isSessionSummary = sqlite3_column_int(g.stmt, 7) != 0;
+    a.currentVersion = sqlite3_column_int(g.stmt, 8);
+    a.createdAt = colText(g.stmt, 9);
+    a.updatedAt = colText(g.stmt, 10);
+    return a;
+}
+
+QVector<ArtifactVersionRecord> Database::listArtifactVersions(const QString& artifactId)
+{
+    QVector<ArtifactVersionRecord> out;
+    StmtGuard g;
+    const char* sql = "SELECT id, artifact_id, version, content, summary, created_at "
+                      "FROM artifact_versions WHERE artifact_id=? ORDER BY version ASC;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return out;
+    bindText(g.stmt, 1, artifactId);
+    while (sqlite3_step(g.stmt) == SQLITE_ROW) {
+        ArtifactVersionRecord v;
+        v.id = sqlite3_column_int64(g.stmt, 0);
+        v.artifactId = colText(g.stmt, 1);
+        v.version = sqlite3_column_int(g.stmt, 2);
+        v.content = colText(g.stmt, 3);
+        v.summary = colText(g.stmt, 4);
+        v.createdAt = colText(g.stmt, 5);
+        out.append(v);
+    }
+    return out;
+}
+
+std::optional<ArtifactVersionRecord> Database::getArtifactVersion(const QString& artifactId, int version)
+{
+    StmtGuard g;
+    const char* sql = "SELECT id, artifact_id, version, content, summary, created_at "
+                      "FROM artifact_versions WHERE artifact_id=? AND version=?;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return std::nullopt;
+    bindText(g.stmt, 1, artifactId);
+    sqlite3_bind_int(g.stmt, 2, version);
+    if (sqlite3_step(g.stmt) != SQLITE_ROW) return std::nullopt;
+    ArtifactVersionRecord v;
+    v.id = sqlite3_column_int64(g.stmt, 0);
+    v.artifactId = colText(g.stmt, 1);
+    v.version = sqlite3_column_int(g.stmt, 2);
+    v.content = colText(g.stmt, 3);
+    v.summary = colText(g.stmt, 4);
+    v.createdAt = colText(g.stmt, 5);
+    return v;
+}
+
+bool Database::saveChatActivity(const ChatActivityRecord& rec)
+{
+    if (rec.chatId <= 0) return false;
+    StmtGuard g;
+    const char* sql = "INSERT INTO chat_activities(chat_id, files_json, timeline_json, updated_at) "
+                      "VALUES(?, ?, ?, ?) "
+                      "ON CONFLICT(chat_id) DO UPDATE SET files_json=excluded.files_json, "
+                      "timeline_json=excluded.timeline_json, updated_at=excluded.updated_at;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int64(g.stmt, 1, rec.chatId);
+    bindText(g.stmt, 2, rec.filesJson.isEmpty() ? QStringLiteral("[]") : rec.filesJson);
+    bindText(g.stmt, 3, rec.timelineJson.isEmpty() ? QStringLiteral("[]") : rec.timelineJson);
+    bindText(g.stmt, 4, utcNowIso());
+    return sqlite3_step(g.stmt) == SQLITE_DONE;
+}
+
+std::optional<ChatActivityRecord> Database::getChatActivity(int64_t chatId)
+{
+    StmtGuard g;
+    const char* sql = "SELECT chat_id, files_json, timeline_json, updated_at FROM chat_activities WHERE chat_id=?;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return std::nullopt;
+    sqlite3_bind_int64(g.stmt, 1, chatId);
+    if (sqlite3_step(g.stmt) != SQLITE_ROW) return std::nullopt;
+    ChatActivityRecord r;
+    r.chatId = sqlite3_column_int64(g.stmt, 0);
+    r.filesJson = colText(g.stmt, 1);
+    r.timelineJson = colText(g.stmt, 2);
+    r.updatedAt = colText(g.stmt, 3);
+    return r;
+}
+
+bool Database::clearChatActivity(int64_t chatId)
+{
+    StmtGuard g;
+    const char* sql = "DELETE FROM chat_activities WHERE chat_id=?;";
+    if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int64(g.stmt, 1, chatId);
+    return sqlite3_step(g.stmt) == SQLITE_DONE;
 }
 
 bool Database::backupToFile(const QString& destPath)

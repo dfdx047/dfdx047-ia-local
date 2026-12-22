@@ -69,7 +69,8 @@ Item {
                             Layout.fillWidth: true
                         }
                         UiCheckBox {
-                            text: "Auto-check (6h)"
+                            objectName: "autoCheckUpdatesBox"
+                            text: "Auto-check (início + 6h)"
                             checked: settings.autoCheckUpdates
                             onToggled: settings.autoCheckUpdates = checked
                         }
@@ -90,9 +91,12 @@ Item {
                         Layout.fillWidth: true
                     }
                     Label {
+                        objectName: "updateSummaryLabel"
                         visible: updateManager.updateSummary.length > 0
                         text: updateManager.updateSummary
-                        color: updateManager.hasUpdates ? Theme.accentHover : Theme.success
+                        color: updateManager.checkFailed
+                               ? Theme.danger
+                               : (updateManager.hasUpdates ? Theme.accentHover : Theme.success)
                         font.pixelSize: 12
                         font.weight: Font.DemiBold
                         elide: Text.ElideRight
@@ -126,7 +130,8 @@ Item {
                         Layout.fillWidth: true
                         spacing: 8
                         UiButton {
-                            text: "Verificar Atualizações"
+                            objectName: "checkUpdatesBtn"
+                            text: updateManager.busy ? "Verificando..." : "Verificar Atualizações"
                             iconName: "refresh"
                             variant: "secondary"
                             compact: true
@@ -134,6 +139,7 @@ Item {
                             onClicked: updateManager.checkBasaltUpdates()
                         }
                         UiButton {
+                            objectName: "applyBasaltUpdateBtn"
                             text: "Atualizar Basalt-Ada"
                             iconName: "download"
                             variant: "primary"

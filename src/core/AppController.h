@@ -1,7 +1,9 @@
 #pragma once
 
 #include "agent/AgentRunner.h"
+#include "core/ActivityTracker.h"
 #include "core/AppSettings.h"
+#include "core/ArtifactManager.h"
 #include "core/Database.h"
 #include "core/MemoryManager.h"
 #include "core/MessageModel.h"
@@ -10,7 +12,9 @@
 
 #include <QJsonArray>
 #include <QObject>
+#include <QTimer>
 #include <QVariantList>
+#include <atomic>
 
 namespace dfdx {
 
@@ -30,15 +34,43 @@ class AppController : public QObject {
     Q_PROPERTY(bool currentWebSearch READ currentWebSearch WRITE setCurrentWebSearch NOTIFY chatSettingsChanged)
     Q_PROPERTY(bool currentAgentMode READ currentAgentMode WRITE setCurrentAgentMode NOTIFY chatSettingsChanged)
     Q_PROPERTY(QString currentExecutionMode READ currentExecutionMode WRITE setCurrentExecutionMode NOTIFY chatSettingsChanged)
+    Q_PROPERTY(bool currentArtifactsEnabled READ currentArtifactsEnabled WRITE setCurrentArtifactsEnabled NOTIFY chatSettingsChanged)
+    Q_PROPERTY(bool currentMarkdownSummaryEnabled READ currentMarkdownSummaryEnabled WRITE setCurrentMarkdownSummaryEnabled NOTIFY chatSettingsChanged)
+    Q_PROPERTY(QString currentWorkingDir READ currentWorkingDir NOTIFY currentContextChanged)
     Q_PROPERTY(int currentContextLimit READ currentContextLimit WRITE setCurrentContextLimit NOTIFY chatSettingsChanged)
     Q_PROPERTY(QString currentMemoryMode READ currentMemoryMode WRITE setCurrentMemoryMode NOTIFY chatSettingsChanged)
-    Q_PROPERTY(int estimatedContextTokens READ estimatedContextTokens NOTIFY contextUsageChanged)
+
+    // Context usage (exact server-calibrated + real-time streaming/draft estimates)
+    Q_PROPERTY(int usedContextTokens READ usedContextTokens NOTIFY contextUsageChanged)
+    Q_PROPERTY(int estimatedContextTokens READ usedContextTokens NOTIFY contextUsageChanged)
+    Q_PROPERTY(int lastPromptTokens READ lastPromptTokens NOTIFY contextUsageChanged)
+    Q_PROPERTY(int lastCompletionTokens READ lastCompletionTokens NOTIFY contextUsageChanged)
+    Q_PROPERTY(bool contextUsageIsExact READ contextUsageIsExact NOTIFY contextUsageChanged)
+    Q_PROPERTY(double contextFillRatio READ contextFillRatio NOTIFY contextUsageChanged)
+    Q_PROPERTY(int compactTriggerTokens READ compactTriggerTokens NOTIFY contextUsageChanged)
+    Q_PROPERTY(int hardContextLimit READ hardContextLimit NOTIFY contextUsageChanged)
+
+    // Auto-Compact & Memory Checkpoint state
+    Q_PROPERTY(bool isCompacting READ isCompacting NOTIFY compactionStateChanged)
+    Q_PROPERTY(QString compactionStatusText READ compactionStatusText NOTIFY compactionStateChanged)
+    Q_PROPERTY(int compactionCount READ compactionCount NOTIFY compactionStateChanged)
+    Q_PROPERTY(QString turnPhase READ turnPhaseName NOTIFY turnPhaseChanged)
 
     Q_PROPERTY(bool isGenerating READ isGenerating NOTIFY generatingChanged)
     Q_PROPERTY(double liveTokPerSec READ liveTokPerSec NOTIFY liveMetricsChanged)
     Q_PROPERTY(qint64 liveElapsedMs READ liveElapsedMs NOTIFY liveMetricsChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY errorChanged)
     Q_PROPERTY(QString platformName READ platformName CONSTANT)
+
+    // Agent circuit breaker pause state
+    Q_PROPERTY(bool agentPaused READ agentPaused NOTIFY agentPauseChanged)
+    Q_PROPERTY(QString agentPauseReason READ agentPauseReason NOTIFY agentPauseChanged)
+    Q_PROPERTY(bool agentPauseCanContinue READ agentPauseCanContinue NOTIFY agentPauseChanged)
+    Q_PROPERTY(int agentStepCount READ agentStepCount NOTIFY agentPauseChanged)
+
+    // Per-chat queued messages ("Mensagens em espera")
+    Q_PROPERTY(QVariantList queuedMessages READ queuedMessages NOTIFY queuedMessagesChanged)
+    Q_PROPERTY(int queuedMessageCount READ queuedMessageCount NOTIFY queuedMessagesChanged)
 
 public:
     explicit AppController(AppSettings* settings,
@@ -48,7 +80,11 @@ public:
                            MessageModel* messageModel,
                            MemoryManager* memory,
                            AgentRunner* agent,
+                           ArtifactManager* artifacts = nullptr,
+                           ActivityTracker* activity = nullptr,
                            QObject* parent = nullptr);
+
+    QString buildSystemPrompt() const;
 
     QVariantList projects() const { return m_projects; }
     QVariantList standaloneChats() const { return m_standaloneChats; }
@@ -71,19 +107,48 @@ public:
     QString currentExecutionMode() const { return m_currentExecutionMode; }
     void setCurrentExecutionMode(const QString& mode);
 
+    bool currentArtifactsEnabled() const { return m_currentArtifactsEnabled; }
+    void setCurrentArtifactsEnabled(bool enabled);
+
+    bool currentMarkdownSummaryEnabled() const { return m_currentMarkdownSummaryEnabled; }
+    void setCurrentMarkdownSummaryEnabled(bool enabled);
+
+    QString currentWorkingDir() const { return m_currentWorkingDir; }
+
     int currentContextLimit() const { return m_currentContextLimit; }
     void setCurrentContextLimit(int limit);
 
     QString currentMemoryMode() const { return m_currentMemoryMode; }
     void setCurrentMemoryMode(const QString& mode);
 
-    int estimatedContextTokens() const { return m_estimatedContextTokens; }
+    int usedContextTokens() const { return m_usedContextTokens; }
+    int estimatedContextTokens() const { return m_usedContextTokens; }
+    int lastPromptTokens() const { return m_lastPromptTokens; }
+    int lastCompletionTokens() const { return m_lastCompletionTokens; }
+    bool contextUsageIsExact() const { return m_contextUsageIsExact; }
+    double contextFillRatio() const;
+    int effectiveOutputReserve() const;
+    int hardContextLimit() const;
+    int compactTriggerTokens() const;
+
+    bool isCompacting() const { return m_isCompacting; }
+    QString compactionStatusText() const { return m_compactionStatusText; }
+    int compactionCount() const { return m_compactionCount; }
+    QString turnPhaseName() const;
 
     bool isGenerating() const { return m_isGenerating; }
     double liveTokPerSec() const { return m_liveTokPerSec; }
     qint64 liveElapsedMs() const { return m_liveElapsedMs; }
     QString lastError() const { return m_lastError; }
     QString platformName() const { return m_platform->platformName(); }
+
+    bool agentPaused() const { return m_agentPaused; }
+    QString agentPauseReason() const { return m_agentPauseReason; }
+    bool agentPauseCanContinue() const { return m_agentPauseCanContinue; }
+    int agentStepCount() const { return m_agentStepCount; }
+
+    QVariantList queuedMessages() const;
+    int queuedMessageCount() const;
 
     Q_INVOKABLE void reloadAll();
     Q_INVOKABLE void selectProject(qint64 projectId);
@@ -116,15 +181,34 @@ public:
     Q_INVOKABLE void deleteProject(qint64 projectId);
 
     Q_INVOKABLE QVariantMap prepareAttachmentFromPath(const QString& filePathOrUrl);
+    Q_INVOKABLE void prepareAttachmentsAsync(const QStringList& pathsOrUrls);
+    Q_INVOKABLE QVariantMap toggleAttachmentMode(const QVariantMap& attachment);
     Q_INVOKABLE QVariantMap captureClipboardImage();
+    Q_INVOKABLE void setPendingAttachmentsCount(int imageCount, int videoCount);
+    Q_INVOKABLE void setPendingAttachments(const QVariantList& attachments);
 
     Q_INVOKABLE void sendUserMessage(const QString& text, const QVariantList& attachments = {});
+    Q_INVOKABLE qint64 enqueueMessage(const QString& text, const QVariantList& attachments = {});
+    Q_INVOKABLE void forceSendMessage(const QString& text, const QVariantList& attachments = {});
+    Q_INVOKABLE void forceSendQueuedMessage(qint64 queueId);
+    Q_INVOKABLE void removeQueuedMessage(qint64 queueId);
+    Q_INVOKABLE void updateQueuedMessage(qint64 queueId, const QString& newText);
+    Q_INVOKABLE void clearQueuedMessages();
+    Q_INVOKABLE void compactContextNow();
     Q_INVOKABLE void stopGeneration();
+    Q_INVOKABLE void continueAgentSteps(int extraSteps = 15);
+    Q_INVOKABLE void dismissAgentPause();
     Q_INVOKABLE void regenerateLast();
     Q_INVOKABLE void editAndResend(qint64 messageId, const QString& newText);
     Q_INVOKABLE void copyToClipboard(const QString& text);
     Q_INVOKABLE void openUrl(const QString& url);
     Q_INVOKABLE void clearError();
+
+    // Flush any queued streaming deltas immediately (also useful in tests)
+    void flushStreamingNow();
+    void setCompactionSummaryTimeoutMs(int ms);
+    int64_t compactedBeforeMessageId() const { return m_compactedBeforeMessageId; }
+    QString compactionSummary() const { return m_compactionSummary; }
 
 signals:
     void projectsChanged();
@@ -132,19 +216,100 @@ signals:
     void currentContextChanged();
     void chatSettingsChanged();
     void contextUsageChanged();
+    void compactionStateChanged();
+    void turnPhaseChanged();
+    void contextCompacted(int beforeTokens, int afterTokens, bool savedToMemory, bool forcedFallback);
     void generatingChanged();
     void liveMetricsChanged();
     void errorChanged();
+    void agentPauseChanged();
+    void queuedMessagesChanged();
     void scrollToBottomRequested();
+    void attachmentsPrepared(const QVariantList& attachments);
 
 private:
+    struct MessageSegment {
+        QString type;       // "reasoning" | "text" | "tool"
+        QString text;       // for "reasoning" | "text"
+        QString toolCallId; // for "tool"
+    };
+
+    struct QueuedMessage {
+        qint64 id = 0;
+        QString text;
+        QVariantList attachments;
+        qint64 createdAtMs = 0;
+    };
+
+    enum class TurnPhase {
+        Idle,
+        Compacting,
+        Streaming,
+        ExecutingTools
+    };
+
+    enum class CompactionOrigin {
+        Manual,
+        PreUserSend,
+        MidAgentStep
+    };
+
+    struct PendingContinuation {
+        enum class Kind {
+            None,
+            ResumeUserTurn,
+            ResumeAgentStep
+        };
+        Kind kind = Kind::None;
+        int64_t chatId = 0;
+        int64_t userMessageId = 0;
+        int stepIndex = 0;
+        uint64_t generation = 0;
+
+        bool isActive() const { return kind != Kind::None; }
+        void clear() { *this = PendingContinuation{}; }
+    };
+
+    void setTurnPhase(TurnPhase phase);
     void loadChatsForContext();
     void loadMessagesForCurrentChat();
-    void startLlmTurn();
+    void startLlmTurn(int64_t pendingUserMessageId = 0);
+    void dispatchLlmTurnAfterPreflight();
     void sendAgentFollowUp();
-    QJsonArray buildApiMessages() const;
-    void recomputeContextEstimate();
+    QJsonArray buildApiMessages(bool forTokenEstimation = false, int64_t excludeFromMessageId = 0) const;
+    bool shouldCompactBeforeSend(int nextPayloadTokens) const;
+    void beginCompaction(CompactionOrigin origin, bool manual, int64_t pendingUserMessageId, uint64_t gen);
+    void finalizeCompaction(CompactionOrigin origin,
+                            bool manual,
+                            bool forcedFallback,
+                            int beforeTokens,
+                            int64_t cutoffMessageId,
+                            int64_t pendingUserMessageId,
+                            uint64_t gen,
+                            const QString& summary,
+                            const QJsonArray& keptActiveTurnTail);
+    void resumePendingContinuation(uint64_t gen);
+    QString buildDeterministicCompactionSummary(const QVector<MessageRecord>& msgsToCompact,
+                                                const QJsonArray& turnItemsToCompact) const;
+    QJsonArray buildCompactionSummaryPrompt(CompactionOrigin origin,
+                                            int64_t excludeFromMessageId) const;
+    static QJsonArray sanitizeToolSequence(const QJsonArray& seq);
+    static QString formatCompactTokenCount(int tokens);
+    void recomputeContextEstimate(bool persistToDb = false);
+    int estimateFullPayloadTokens() const;
+    int estimateAttachmentListTokens(const QJsonArray& attachments) const;
+    void calibrateFromServerUsage(int promptTokens, int completionTokens);
     void persistActiveChatSettings();
+    void flushStreamingBuffers(bool emitScroll = true);
+    void checkpointStreamingMessage();
+    QString serializeActiveSegments() const;
+    void hydrateActiveSegmentsFromJson(const QString& json);
+    void closeOpenTextAndReasoningSegments();
+    void pauseAgentTurn(const QString& reason, bool canContinue);
+    void clearAgentPauseState();
+    bool checkStreamingRepetitionLoop();
+    void scheduleDrainQueuedMessage();
+    void drainNextQueuedMessage(int64_t expectedChatId);
 
     AppSettings* m_settings = nullptr;
     Database* m_db = nullptr;
@@ -153,6 +318,8 @@ private:
     MessageModel* m_messageModel = nullptr;
     MemoryManager* m_memory = nullptr;
     AgentRunner* m_agent = nullptr;
+    ArtifactManager* m_artifacts = nullptr;
+    ActivityTracker* m_activity = nullptr;
 
     QVariantList m_projects;
     QVariantList m_standaloneChats;
@@ -167,16 +334,89 @@ private:
     bool m_currentWebSearch = false;
     bool m_currentAgentMode = false;
     QString m_currentExecutionMode = QStringLiteral("chat");
+    bool m_currentArtifactsEnabled = true;
+    bool m_currentMarkdownSummaryEnabled = false;
+    int m_currentArtifactsOverride = -1;
+    int m_currentMdSummaryOverride = -1;
+    QString m_currentWorkingDir;
     int m_currentContextLimit = 262144;
     QString m_currentMemoryMode = QStringLiteral("global_only");
-    int m_estimatedContextTokens = 0;
+
+    // Real + live context tracking
+    int m_usedContextTokens = 0;
+    int m_lastPromptTokens = 0;
+    int m_lastCompletionTokens = 0;
+    int m_serverBaseContextTokens = 0;
+    int m_unmeasuredDeltaTokens = 0;
+    int m_turnBaseTokens = 0;
+    int m_pendingAttachmentTokens = 0;
+    qint64 m_streamedTurnChars = 0;
+    bool m_contextUsageIsExact = false;
+
+    // Auto-Compact & checkpoint state
+    int64_t m_compactedBeforeMessageId = 0;
+    QString m_compactionSummary;
+    int m_compactionCount = 0;
+    bool m_isCompacting = false;
+    QString m_compactionStatusText;
+    int m_compactionSummaryTimeoutMs = 35000;
+    bool m_midTurnCompactedSinceLastStep = false;
+    int m_hardCapPayloadTokens = 0;
+    TurnPhase m_turnPhase = TurnPhase::Idle;
+    PendingContinuation m_pendingContinuation;
+    uint64_t m_compactionGeneration = 0;
 
     bool m_isGenerating = false;
+    std::atomic<bool> m_stopRequested{false};
     int m_streamingRow = -1;
     int m_agentStepCount = 0;
+    int m_currentTurnStepLimit = 25;
     QJsonArray m_activeTurnConversation; // tracks assistant tool_calls + tool results within one user turn
+    QString m_turnArtifactNotices;
+    bool m_turnMdSummaryUpdated = false;
+    bool m_mdSummaryToggledDuringTurn = false;
+    bool m_turnMdSummaryAtDispatch = false;
     QVector<ToolCallState> m_accumulatedToolStates;
     QVector<QPair<QString, QString>> m_accumulatedSources;
+    QVector<MessageSegment> m_activeSegments;
+    int m_openReasoningSegmentIdx = -1;
+    int m_openTextSegmentIdx = -1;
+    bool m_needContentStepBreak = false;
+    bool m_needReasoningStepBreak = false;
+
+    // Stuck-loop & truncation circuit breaker
+    QString m_lastErrorToolSignature;
+    int m_consecutiveIdenticalErrors = 0;
+    QString m_lastToolCallSignature;
+    int m_consecutiveIdenticalCalls = 0;
+    QString m_lastStepContent;
+    QString m_lastStepReasoning;
+    int m_consecutiveRepetitiveSteps = 0;
+    int m_lastRepetitionCheckChars = 0;
+
+    // Per-chat queued messages ("Mensagens em espera")
+    QHash<int64_t, QVector<QueuedMessage>> m_queuedByChat;
+    qint64 m_nextQueueId = 1;
+
+    // Pause / resume state
+    bool m_agentPaused = false;
+    bool m_agentPauseCanContinue = false;
+    QString m_agentPauseReason;
+    int m_pausedStreamingRow = -1;
+    int64_t m_pausedChatId = 0;
+    bool m_pausedFromLength = false;
+    bool m_pausedFromLoop = false;
+    QString m_pausedPartialContent;
+
+    // Streaming coalescing (~22 Hz = 45ms) & SQLite incremental checkpoint (2s)
+    QTimer m_streamFlushTimer;
+    QTimer m_dbCheckpointTimer;
+    QString m_pendingReasoningDelta;
+    QString m_pendingContentDelta;
+    double m_pendingLiveTps = 0.0;
+    qint64 m_pendingLiveElapsedMs = 0;
+    bool m_metricsDirty = false;
+    bool m_checkpointDirty = false;
 
     double m_liveTokPerSec = 0.0;
     qint64 m_liveElapsedMs = 0;

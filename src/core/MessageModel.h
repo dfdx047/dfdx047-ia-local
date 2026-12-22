@@ -18,11 +18,13 @@ public:
         AttachmentsRole,
         ToolCallsRole,
         SourcesRole,
+        SegmentsRole,
         PromptTokensRole,
         CompletionTokensRole,
         TokPerSecRole,
         ElapsedMsRole,
-        IsStreamingRole
+        IsStreamingRole,
+        StatusRole
     };
 
     explicit MessageModel(QObject* parent = nullptr);
@@ -35,9 +37,16 @@ public:
     int appendMessage(const MessageRecord& msg, bool streaming = false);
     void appendReasoningDelta(int row, const QString& delta);
     void appendContentDelta(int row, const QString& delta);
+    void appendStreamDeltas(int row,
+                            const QString& reasoningDelta,
+                            const QString& contentDelta,
+                            const QString& segmentsJson = QString());
     void setToolCallsJson(int row, const QString& json);
     void setSourcesJson(int row, const QString& json);
-    void finishStreaming(int row, int promptTokens, int completionTokens, double tokPerSec, qint64 elapsedMs);
+    void setSegmentsJson(int row, const QString& json);
+    void setStreamingState(int row, bool streaming, const QString& status = QString());
+    void finishStreaming(int row, int promptTokens, int completionTokens, double tokPerSec, qint64 elapsedMs,
+                         const QString& status = QStringLiteral("done"));
     void updateMessageRecord(int row, const MessageRecord& rec);
     void removeFromRow(int startRow);
     void clear();

@@ -121,10 +121,13 @@ Item {
         }
 
         // KPI Delta Bar (Antes x Depois com variação verde/vermelha)
-        RowLayout {
+        GridLayout {
             visible: root.afterRunObj !== null
             Layout.fillWidth: true
-            spacing: 10
+            Layout.minimumWidth: 0
+            columns: root.width < 680 ? 2 : 4
+            columnSpacing: 10
+            rowSpacing: 10
 
             Repeater {
                 model: {
@@ -142,8 +145,10 @@ Item {
                 delegate: GlassSurface {
                     variant: "card"
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.preferredHeight: 58
                     radius: Theme.radiusSm
+                    clip: true
 
                     ColumnLayout {
                         anchors.fill: parent

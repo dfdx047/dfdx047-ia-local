@@ -103,6 +103,12 @@ QString AppSettings::benchmarksDir() const { return m_baseDir + QStringLiteral("
 QString AppSettings::cacheDir() const { return m_baseDir + QStringLiteral("/cache"); }
 QString AppSettings::sttDir() const { return m_baseDir + QStringLiteral("/cache/stt"); }
 QString AppSettings::backupsDir() const { return m_baseDir + QStringLiteral("/backups/dfdx047"); }
+QString AppSettings::exportsDir() const
+{
+    return m_exportsDir.trimmed().isEmpty()
+        ? (m_baseDir + QStringLiteral("/exports"))
+        : m_exportsDir.trimmed();
+}
 
 QString AppSettings::serverBaseUrl() const
 {
@@ -134,6 +140,7 @@ void AppSettings::load()
     if (o.contains(QStringLiteral("baseDir"))) m_baseDir = o.value(QStringLiteral("baseDir")).toString(m_baseDir);
     if (o.contains(QStringLiteral("repoDir"))) m_repoDir = o.value(QStringLiteral("repoDir")).toString(m_repoDir);
     m_backupMirrorDir = o.value(QStringLiteral("backupMirrorDir")).toString();
+    m_exportsDir = o.value(QStringLiteral("exportsDir")).toString();
 
     m_softwareRender = o.value(QStringLiteral("softwareRender")).toBool(m_softwareRender);
     const QString loadedTheme = o.value(QStringLiteral("themeMode")).toString(m_themeMode).trimmed().toLower();
@@ -158,6 +165,30 @@ void AppSettings::load()
     m_defaultContextLimit = o.value(QStringLiteral("defaultContextLimit")).toInt(m_defaultContextLimit);
     m_defaultExecutionMode = o.value(QStringLiteral("defaultExecutionMode")).toString(m_defaultExecutionMode);
     m_defaultWebSearch = o.value(QStringLiteral("defaultWebSearch")).toBool(m_defaultWebSearch);
+    m_directStyleNoEmoji = o.value(QStringLiteral("directStyleNoEmoji")).toBool(m_directStyleNoEmoji);
+    m_autoOpenInspector = o.value(QStringLiteral("autoOpenInspector")).toBool(m_autoOpenInspector);
+    m_artifactsEnabled = o.value(QStringLiteral("artifactsEnabled")).toBool(m_artifactsEnabled);
+    m_defaultMarkdownSummary = o.value(QStringLiteral("defaultMarkdownSummary")).toBool(m_defaultMarkdownSummary);
+    m_agentStepLimitEnabled = o.value(QStringLiteral("agentStepLimitEnabled")).toBool(m_agentStepLimitEnabled);
+    m_agentMaxSteps = qBound(0, o.value(QStringLiteral("agentMaxSteps")).toInt(m_agentMaxSteps), 500);
+    m_agentShellTimeoutSec = qBound(0, o.value(QStringLiteral("agentShellTimeoutSec")).toInt(m_agentShellTimeoutSec), 3600);
+    m_inlineFileMaxKb = qBound(1, o.value(QStringLiteral("inlineFileMaxKb")).toInt(m_inlineFileMaxKb), 4096);
+    m_autoCompactEnabled = o.value(QStringLiteral("autoCompactEnabled")).toBool(m_autoCompactEnabled);
+    m_autoCompactThresholdPercent = qBound(50, o.value(QStringLiteral("autoCompactThresholdPercent")).toInt(m_autoCompactThresholdPercent), 95);
+    m_autoCompactFixedTokens = qBound(0, o.value(QStringLiteral("autoCompactFixedTokens")).toInt(m_autoCompactFixedTokens), 245760);
+    m_autoCompactSaveToMemory = o.value(QStringLiteral("autoCompactSaveToMemory")).toBool(m_autoCompactSaveToMemory);
+    m_autoCompactKeepRecentMessages = qBound(1, o.value(QStringLiteral("autoCompactKeepRecentMessages")).toInt(m_autoCompactKeepRecentMessages), 20);
+
+    // Smooth v1.0.4 migration: only upgrade untouched legacy defaults (1.0 / 0.95 / 20) to (0.60 / 0.90 / 20)
+    const bool alreadyMigrated = o.value(QStringLiteral("samplingMigratedV104")).toBool(false);
+    m_samplingMigratedV104 = true;
+    if (!alreadyMigrated
+        && qAbs(m_temperature - 1.0) < 0.001
+        && qAbs(m_topP - 0.95) < 0.001
+        && m_topK == 20) {
+        m_temperature = 0.60;
+        m_topP = 0.90;
+    }
 
     m_sttModel = o.value(QStringLiteral("sttModel")).toString(m_sttModel);
     m_sttLanguage = o.value(QStringLiteral("sttLanguage")).toString(m_sttLanguage);
@@ -181,6 +212,7 @@ void AppSettings::save()
     o.insert(QStringLiteral("baseDir"), m_baseDir);
     o.insert(QStringLiteral("repoDir"), m_repoDir);
     o.insert(QStringLiteral("backupMirrorDir"), m_backupMirrorDir);
+    o.insert(QStringLiteral("exportsDir"), m_exportsDir);
     o.insert(QStringLiteral("softwareRender"), m_softwareRender);
     o.insert(QStringLiteral("themeMode"), m_themeMode);
     o.insert(QStringLiteral("accentColor"), m_accentColor);
@@ -199,6 +231,20 @@ void AppSettings::save()
     o.insert(QStringLiteral("defaultContextLimit"), m_defaultContextLimit);
     o.insert(QStringLiteral("defaultExecutionMode"), m_defaultExecutionMode);
     o.insert(QStringLiteral("defaultWebSearch"), m_defaultWebSearch);
+    o.insert(QStringLiteral("directStyleNoEmoji"), m_directStyleNoEmoji);
+    o.insert(QStringLiteral("autoOpenInspector"), m_autoOpenInspector);
+    o.insert(QStringLiteral("artifactsEnabled"), m_artifactsEnabled);
+    o.insert(QStringLiteral("defaultMarkdownSummary"), m_defaultMarkdownSummary);
+    o.insert(QStringLiteral("agentStepLimitEnabled"), m_agentStepLimitEnabled);
+    o.insert(QStringLiteral("agentMaxSteps"), m_agentMaxSteps);
+    o.insert(QStringLiteral("agentShellTimeoutSec"), m_agentShellTimeoutSec);
+    o.insert(QStringLiteral("inlineFileMaxKb"), m_inlineFileMaxKb);
+    o.insert(QStringLiteral("autoCompactEnabled"), m_autoCompactEnabled);
+    o.insert(QStringLiteral("autoCompactThresholdPercent"), m_autoCompactThresholdPercent);
+    o.insert(QStringLiteral("autoCompactFixedTokens"), m_autoCompactFixedTokens);
+    o.insert(QStringLiteral("autoCompactSaveToMemory"), m_autoCompactSaveToMemory);
+    o.insert(QStringLiteral("autoCompactKeepRecentMessages"), m_autoCompactKeepRecentMessages);
+    o.insert(QStringLiteral("samplingMigratedV104"), m_samplingMigratedV104);
     o.insert(QStringLiteral("sttModel"), m_sttModel);
     o.insert(QStringLiteral("sttLanguage"), m_sttLanguage);
     o.insert(QStringLiteral("sttDeviceId"), m_sttDeviceId);
@@ -229,6 +275,7 @@ void AppSettings::setBaseDir(const QString& v) { SET_AND_SAVE(m_baseDir, v) }
 void AppSettings::setDataDir(const QString& v) { SET_AND_SAVE(m_dataDir, v) }
 void AppSettings::setRepoDir(const QString& v) { SET_AND_SAVE(m_repoDir, v) }
 void AppSettings::setBackupMirrorDir(const QString& v) { SET_AND_SAVE(m_backupMirrorDir, v) }
+void AppSettings::setExportsDir(const QString& v) { SET_AND_SAVE(m_exportsDir, v.trimmed()) }
 void AppSettings::setSoftwareRender(bool v) { SET_AND_SAVE(m_softwareRender, v) }
 
 void AppSettings::setSoftwareRenderActive(bool v)
@@ -284,19 +331,59 @@ void AppSettings::resetThemeDefaults()
     save();
     emit settingsChanged();
 }
+
+void AppSettings::resetSamplingDefaults()
+{
+    m_temperature = 0.60;
+    m_topP = 0.90;
+    m_topK = 20;
+    m_maxTokens = 0;
+    m_samplingMigratedV104 = true;
+    save();
+    emit settingsChanged();
+}
 void AppSettings::setIsRemote(bool v) { SET_AND_SAVE(m_isRemote, v) }
 void AppSettings::setServerHost(const QString& v) { SET_AND_SAVE(m_serverHost, v) }
 void AppSettings::setServerPort(int v) { SET_AND_SAVE(m_serverPort, v) }
 void AppSettings::setApiKey(const QString& v) { SET_AND_SAVE(m_apiKey, v) }
 void AppSettings::setModelAlias(const QString& v) { SET_AND_SAVE(m_modelAlias, v) }
-void AppSettings::setTemperature(double v) { SET_AND_SAVE(m_temperature, v) }
-void AppSettings::setTopP(double v) { SET_AND_SAVE(m_topP, v) }
-void AppSettings::setTopK(int v) { SET_AND_SAVE(m_topK, v) }
-void AppSettings::setMaxTokens(int v) { SET_AND_SAVE(m_maxTokens, v) }
+void AppSettings::setTemperature(double v)
+{
+    const double clamped = qBound(0.0, v, 2.0);
+    if (qAbs(m_temperature - clamped) < 0.0005) return;
+    m_temperature = clamped;
+    save();
+    emit settingsChanged();
+}
+
+void AppSettings::setTopP(double v)
+{
+    const double clamped = qBound(0.1, v, 1.0);
+    if (qAbs(m_topP - clamped) < 0.0005) return;
+    m_topP = clamped;
+    save();
+    emit settingsChanged();
+}
+
+void AppSettings::setTopK(int v) { SET_AND_SAVE(m_topK, qBound(0, v, 200)) }
+void AppSettings::setMaxTokens(int v) { SET_AND_SAVE(m_maxTokens, qBound(0, v, 262144)) }
 void AppSettings::setDefaultEffort(const QString& v) { SET_AND_SAVE(m_defaultEffort, v) }
 void AppSettings::setDefaultContextLimit(int v) { SET_AND_SAVE(m_defaultContextLimit, v) }
 void AppSettings::setDefaultExecutionMode(const QString& v) { SET_AND_SAVE(m_defaultExecutionMode, v) }
 void AppSettings::setDefaultWebSearch(bool v) { SET_AND_SAVE(m_defaultWebSearch, v) }
+void AppSettings::setDirectStyleNoEmoji(bool v) { SET_AND_SAVE(m_directStyleNoEmoji, v) }
+void AppSettings::setAutoOpenInspector(bool v) { SET_AND_SAVE(m_autoOpenInspector, v) }
+void AppSettings::setArtifactsEnabled(bool v) { SET_AND_SAVE(m_artifactsEnabled, v) }
+void AppSettings::setDefaultMarkdownSummary(bool v) { SET_AND_SAVE(m_defaultMarkdownSummary, v) }
+void AppSettings::setAgentStepLimitEnabled(bool v) { SET_AND_SAVE(m_agentStepLimitEnabled, v) }
+void AppSettings::setAgentMaxSteps(int v) { SET_AND_SAVE(m_agentMaxSteps, qBound(0, v, 500)) }
+void AppSettings::setAgentShellTimeoutSec(int v) { SET_AND_SAVE(m_agentShellTimeoutSec, qBound(0, v, 3600)) }
+void AppSettings::setInlineFileMaxKb(int v) { SET_AND_SAVE(m_inlineFileMaxKb, qBound(1, v, 4096)) }
+void AppSettings::setAutoCompactEnabled(bool v) { SET_AND_SAVE(m_autoCompactEnabled, v) }
+void AppSettings::setAutoCompactThresholdPercent(int v) { SET_AND_SAVE(m_autoCompactThresholdPercent, qBound(50, v, 95)) }
+void AppSettings::setAutoCompactFixedTokens(int v) { SET_AND_SAVE(m_autoCompactFixedTokens, qBound(0, v, 245760)) }
+void AppSettings::setAutoCompactSaveToMemory(bool v) { SET_AND_SAVE(m_autoCompactSaveToMemory, v) }
+void AppSettings::setAutoCompactKeepRecentMessages(int v) { SET_AND_SAVE(m_autoCompactKeepRecentMessages, qBound(1, v, 20)) }
 void AppSettings::setSttModel(const QString& v) { SET_AND_SAVE(m_sttModel, v) }
 void AppSettings::setSttLanguage(const QString& v) { SET_AND_SAVE(m_sttLanguage, v) }
 void AppSettings::setSttDeviceId(const QString& v) { SET_AND_SAVE(m_sttDeviceId, v) }

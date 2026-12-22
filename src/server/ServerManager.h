@@ -35,6 +35,8 @@ class ServerManager : public QObject {
 
     Q_PROPERTY(QString logText READ logText NOTIFY logChanged)
     Q_PROPERTY(QString statusBanner READ statusBanner NOTIFY statusBannerChanged)
+    Q_PROPERTY(QString lastTrimStatus READ lastTrimStatus NOTIFY trimStatusChanged)
+    Q_PROPERTY(bool lastTrimOk READ lastTrimOk NOTIFY trimStatusChanged)
     Q_PROPERTY(bool operationInProgress READ operationInProgress NOTIFY operationChanged)
 
 public:
@@ -71,12 +73,15 @@ public:
 
     QString logText() const;
     QString statusBanner() const { return m_statusBanner; }
+    QString lastTrimStatus() const { return m_lastTrimStatus; }
+    bool lastTrimOk() const { return m_lastTrimOk; }
     bool operationInProgress() const { return m_operationInProgress; }
 
 signals:
     void telemetryChanged();
     void logChanged();
     void statusBannerChanged();
+    void trimStatusChanged();
     void operationChanged();
 
 private slots:
@@ -114,6 +119,8 @@ private:
     double m_appRssMiB = 0.0;
 
     QString m_statusBanner;
+    QString m_lastTrimStatus;
+    bool m_lastTrimOk = false;
     qint64 m_logOffset = 0;
     QStringList m_logLines;
     static constexpr int MaxLogLines = 400;

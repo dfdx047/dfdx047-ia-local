@@ -1,6 +1,6 @@
 # Maintainer: dfdx047
 pkgname=dfdx047-ai
-pkgver=1.0.4
+pkgver=1.0.9
 pkgrel=1
 pkgdesc="Native ultra-light desktop client and local AI agent for Basalt-Ada (Qwen4-35B-A3B)"
 arch=('x86_64')
@@ -21,6 +21,7 @@ optdepends=(
     'kwindowsystem: KDE Plasma Wayland real window blur behind in Liquid Glass GPU mode'
     'nvidia-utils: GPU VRAM telemetry via nvidia-smi'
     'ffmpeg: video attachment metadata and conversion'
+    'python: on-demand Office/PDF file export worker (docx/xlsx/pdf)'
 )
 
 _repo_root="${DFDX047_REPO_ROOT:-/mnt/jogos/IA Local/app/dfdx047}"

@@ -16,8 +16,14 @@ class UpdateManager : public QObject {
     Q_PROPERTY(QString basaltCommitTitle READ basaltCommitTitle NOTIFY stateChanged)
     Q_PROPERTY(QString lastCheckedAt READ lastCheckedAt NOTIFY stateChanged)
     Q_PROPERTY(bool hasUpdates READ hasUpdates NOTIFY updatesChanged)
+    Q_PROPERTY(bool checkFailed READ checkFailed NOTIFY updatesChanged)
+    Q_PROPERTY(QString lastError READ lastError NOTIFY updatesChanged)
     Q_PROPERTY(QVariantList availableUpdates READ availableUpdates NOTIFY updatesChanged)
     Q_PROPERTY(QString updateSummary READ updateSummary NOTIFY updatesChanged)
+
+    Q_PROPERTY(bool notificationVisible READ notificationVisible NOTIFY notificationChanged)
+    Q_PROPERTY(QString notificationTitle READ notificationTitle NOTIFY notificationChanged)
+    Q_PROPERTY(QString notificationBody READ notificationBody NOTIFY notificationChanged)
 
     Q_PROPERTY(QString appCommit READ appCommit NOTIFY stateChanged)
     Q_PROPERTY(QString changelogText READ changelogText NOTIFY stateChanged)
@@ -32,8 +38,14 @@ public:
     QString basaltCommitTitle() const { return m_basaltCommitTitle; }
     QString lastCheckedAt() const { return m_lastCheckedAt; }
     bool hasUpdates() const { return m_hasUpdates; }
+    bool checkFailed() const { return m_checkFailed; }
+    QString lastError() const { return m_lastError; }
     QVariantList availableUpdates() const { return m_availableUpdates; }
     QString updateSummary() const { return m_updateSummary; }
+
+    bool notificationVisible() const { return m_notificationVisible; }
+    QString notificationTitle() const { return m_notificationTitle; }
+    QString notificationBody() const { return m_notificationBody; }
 
     QString appCommit() const { return m_appCommit; }
     QString changelogText() const { return m_changelogText; }
@@ -45,28 +57,46 @@ public:
     Q_INVOKABLE void applyBasaltUpdate();
     Q_INVOKABLE void rebuildAndReinstallApp();
     Q_INVOKABLE void clearLog();
+    Q_INVOKABLE void dismissNotification();
+
+    // Parses JSON output from basalt_watch_updates.py --once --json (also used in unit/UI E2E tests)
+    bool applyCheckResultJson(const QByteArray& jsonBytes, bool manualTrigger = false, bool allowDesktopNotify = true);
 
 signals:
     void stateChanged();
     void updatesChanged();
+    void notificationChanged();
+    void updatesDetected(const QString& title, const QString& body);
     void busyChanged();
     void logChanged();
 
 private:
     void syncAutoCheckTimer();
+    void scheduleStartupCheck();
+    void runCheckInternal(bool manualTrigger);
+    void sendDesktopNotification(const QString& title, const QString& body);
     void appendLog(const QString& text);
     QString readGitHead(const QString& repoPath) const;
 
     AppSettings* m_settings = nullptr;
     QTimer m_periodicTimer;
+    QTimer m_startupTimer;
     QProcess* m_proc = nullptr;
+    bool m_startupCheckDone = false;
 
     QString m_basaltCommit;
     QString m_basaltCommitTitle;
     QString m_lastCheckedAt;
     bool m_hasUpdates = false;
+    bool m_checkFailed = false;
+    QString m_lastError;
     QVariantList m_availableUpdates;
     QString m_updateSummary;
+
+    bool m_notificationVisible = false;
+    QString m_notificationTitle;
+    QString m_notificationBody;
+    QString m_lastNotifiedSignature;
 
     QString m_appCommit;
     QString m_changelogText;

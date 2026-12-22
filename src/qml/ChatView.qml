@@ -10,16 +10,102 @@ Item {
 
     signal openServerRequested()
 
-    // Smart auto-scroll: follows streaming only when user stays at bottom
+    // Unified collapsible right inspector panel state
+    property bool inspectorOpen: false
+    property int inspectorTab: 0 // 0: Atividade | 1: Artefatos
+    property bool userDismissedInspector: false
+    property int inspectorPreferredWidth: 440
+    property real inspectorWidthRatio: 0.38
+    property bool inspectorCustomSized: false
+
+    // Adaptive width bounds so both chat and inspector scale smoothly with window size
+    readonly property int minChatPaneWidth: root.width >= 760 ? 440 : Math.max(300, Math.round(root.width * 0.52))
+    readonly property int maxInspectorWidth: Math.max(280, Math.min(Math.round(root.width * 0.62), root.width - minChatPaneWidth - 5))
+    readonly property int targetInspectorWidth: {
+        if (!root.inspectorOpen || root.width <= 0) return 0;
+        var desired = root.inspectorCustomSized
+            ? Math.round(root.width * root.inspectorWidthRatio)
+            : Math.max(340, Math.min(Math.round(root.width * root.inspectorWidthRatio), 760));
+        var minW = Math.min(280, root.maxInspectorWidth);
+        return Math.max(minW, Math.min(desired, root.maxInspectorWidth));
+    }
+    readonly property real contentMaxWidth: {
+        var avail = chatMainPane.width;
+        var margin = avail < 560 ? 20 : 36;
+        var usable = Math.max(260, avail - margin);
+        var fluidCap = Math.max(820, Math.min(1260, Math.round(avail * 0.92)));
+        return Math.min(usable, fluidCap);
+    }
+
+    function toggleInspectorManual() {
+        if (root.inspectorOpen) {
+            root.inspectorOpen = false;
+            root.userDismissedInspector = true;
+        } else {
+            root.userDismissedInspector = false;
+            root.inspectorOpen = true;
+        }
+    }
+
+    function openInspectorToTab(tabIdx, forceUserOpen) {
+        if (forceUserOpen) {
+            root.userDismissedInspector = false;
+            root.inspectorTab = tabIdx;
+            root.inspectorOpen = true;
+            return;
+        }
+        if (settings.autoOpenInspector) {
+            if (!root.userDismissedInspector) {
+                root.inspectorTab = tabIdx;
+                root.inspectorOpen = true;
+            } else if (root.inspectorOpen) {
+                root.inspectorTab = tabIdx;
+            }
+        }
+    }
+
+    Shortcut {
+        sequence: "Ctrl+\\"
+        onActivated: root.toggleInspectorManual()
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+B"
+        onActivated: root.toggleInspectorManual()
+    }
+    Shortcut {
+        sequence: "Escape"
+        enabled: (app.isGenerating || app.isCompacting) && !ctxPopup.opened
+        onActivated: app.stopGeneration()
+    }
+
+    function formatContextTokens(n) {
+        var v = Math.max(0, Math.round(n || 0));
+        if (v === 0) return "0";
+        if (v < 1000) return String(v);
+        if (v < 100000) return (v / 1000.0).toFixed(1) + "k";
+        return Math.round(v / 1000.0) + "k";
+    }
+
+    Connections {
+        target: activityTracker
+        function onLiveCodeActivityOccurred() {
+            root.openInspectorToTab(0, false);
+        }
+    }
+
+    Connections {
+        target: artifactManager
+        function onArtifactActivityOccurred() {
+            root.openInspectorToTab(1, false);
+        }
+    }
+
+    // Smart auto-scroll: follows streaming ONLY when autoFollow is true.
+    // Never auto-re-enables on contentHeight changes or upward scrolling.
     property bool autoFollow: true
     readonly property bool nearBottom: {
         var maxY = chatWheel.maxContentY(msgList);
-        return (maxY <= chatWheel.minContentY(msgList) + 2) || (msgList.contentY >= maxY - 56);
-    }
-    onNearBottomChanged: {
-        if (nearBottom) {
-            autoFollow = true;
-        }
+        return (maxY <= chatWheel.minContentY(msgList) + 2) || (msgList.contentY >= maxY - 36);
     }
 
     function scrollToBottomSmooth(immediate) {
@@ -45,7 +131,19 @@ Item {
         easing.type: Easing.OutCubic
     }
 
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
+
+    Item {
+        id: chatMainPane
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        Layout.minimumWidth: 0
+        clip: true
+
     ColumnLayout {
+        id: chatMainCol
         anchors.fill: parent
         spacing: 0
 
@@ -53,7 +151,9 @@ Item {
         GlassSurface {
             variant: "panel"
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             Layout.preferredHeight: 52
+            clip: true
             z: 5
 
             Rectangle {
@@ -66,15 +166,17 @@ Item {
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 20
-                anchors.rightMargin: 20
-                spacing: 10
+                anchors.leftMargin: chatMainCol.width < 520 ? 12 : 20
+                anchors.rightMargin: chatMainCol.width < 520 ? 12 : 20
+                spacing: chatMainCol.width < 520 ? 6 : 10
 
                 // Project badge (when inside a project)
                 Rectangle {
                     visible: app.currentProjectId > 0
                     Layout.preferredHeight: 24
-                    Layout.preferredWidth: Math.min(180, projBadgeRow.implicitWidth + 16)
+                    Layout.minimumWidth: 0
+                    Layout.maximumWidth: chatMainCol.width < 520 ? 104 : 180
+                    Layout.preferredWidth: Math.min(Layout.maximumWidth, projBadgeRow.implicitWidth + 16)
                     radius: Theme.radiusXs
                     color: Theme.accentMuted
                     border.color: Theme.accentBorder
@@ -93,6 +195,7 @@ Item {
                             font.weight: Font.Medium
                             elide: Text.ElideRight
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                         }
                     }
                 }
@@ -105,14 +208,16 @@ Item {
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 80
+                    Layout.minimumWidth: 36
                 }
 
                 // Memory scope selector (per-chat override)
                 DarkComboBox {
                     id: memModeCombo
                     Layout.preferredHeight: 30
-                    Layout.preferredWidth: 164
+                    Layout.minimumWidth: 92
+                    Layout.preferredWidth: chatMainCol.width < 480 ? 104 : (chatMainCol.width < 620 ? 128 : 164)
+                    Layout.maximumWidth: 164
                     readonly property var modeKeys: ["project_only", "global_and_project", "global_only", "off"]
                     model: ["Memória: Projeto", "Memória: Global+Proj", "Memória: Global", "Memória: Off"]
                     currentIndex: Math.max(0, modeKeys.indexOf(app.currentMemoryMode))
@@ -124,59 +229,112 @@ Item {
                 // Context & Sampling Popover Button
                 Button {
                     id: ctxBtn
+                    objectName: "contextUsageBtn"
                     Layout.preferredHeight: 30
                     hoverEnabled: true
-                    leftPadding: 10
-                    rightPadding: 10
+                    leftPadding: chatMainCol.width < 520 ? 7 : 10
+                    rightPadding: chatMainCol.width < 520 ? 7 : 10
                     onClicked: ctxPopup.open()
+
+                    readonly property real fillRatio: app.contextFillRatio
+                    readonly property color barColor: fillRatio >= 0.90 ? Theme.danger
+                                                    : (fillRatio >= 0.70 ? Theme.warning : Theme.accent)
 
                     background: Rectangle {
                         radius: Theme.radiusSm
                         color: ctxPopup.opened ? Theme.bgActive : (ctxBtn.hovered ? Theme.bgHover : Theme.bgSurface)
-                        border.color: ctxPopup.opened ? Theme.borderFocus : Theme.borderSubtle
+                        border.color: ctxPopup.opened ? Theme.borderFocus
+                                      : (ctxBtn.fillRatio >= 0.90 ? Theme.danger : Theme.borderSubtle)
                         border.width: 1
                     }
 
                     contentItem: RowLayout {
-                        spacing: 8
+                        spacing: chatMainCol.width < 520 ? 5 : 8
                         AppIcon {
                             name: "sliders"
                             size: Theme.iconXs
-                            color: Theme.textSecondary
+                            color: ctxBtn.fillRatio >= 0.70 ? ctxBtn.barColor : Theme.textSecondary
                             Layout.alignment: Qt.AlignVCenter
                         }
                         Label {
-                            text: Math.round(app.estimatedContextTokens / 1000) + "k / " + Math.round(app.currentContextLimit / 1024) + "k"
-                            color: Theme.textSecondary
+                            id: ctxUsageLabel
+                            objectName: "contextUsageLabel"
+                            text: root.formatContextTokens(app.usedContextTokens)
+                                  + (chatMainCol.width < 480 ? "/" : " / ")
+                                  + Math.round(app.currentContextLimit / 1024) + "k"
+                            color: ctxBtn.fillRatio >= 0.90 ? Theme.danger : Theme.textSecondary
                             font.pixelSize: 11
                             font.family: Theme.fontMono
                             verticalAlignment: Text.AlignVCenter
                         }
                         Rectangle {
-                            Layout.preferredWidth: 42
-                            Layout.preferredHeight: 5
-                            radius: 2.5
+                            id: ctxBarTrack
+                            visible: chatMainCol.width >= 580
+                            Layout.preferredWidth: 52
+                            Layout.preferredHeight: 6
+                            radius: 3
                             color: Theme.bgElevated
+                            clip: true
                             Layout.alignment: Qt.AlignVCenter
                             Rectangle {
-                                width: Math.min(parent.width, parent.width * (app.estimatedContextTokens / Math.max(1, app.currentContextLimit)))
+                                id: ctxBarFill
+                                objectName: "contextUsageBarFill"
+                                property real fillRatio: app.contextFillRatio
+                                width: app.usedContextTokens > 0
+                                       ? Math.max(3, Math.min(parent.width, Math.round(parent.width * fillRatio)))
+                                       : 0
                                 height: parent.height
-                                radius: 2.5
-                                color: (app.estimatedContextTokens / Math.max(1, app.currentContextLimit)) > 0.85 ? Theme.warning : Theme.accent
+                                radius: 3
+                                color: ctxBtn.barColor
+                                Behavior on width { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+                                Behavior on color { ColorAnimation { duration: 160 } }
                             }
                         }
                     }
 
                     Popup {
                         id: ctxPopup
-                        x: Math.max(-ctxBtn.x + 12, ctxBtn.width - width)
+                        objectName: "contextSamplingPopup"
+                        width: Math.min(328, Math.max(260, chatMainCol.width - 24))
+                        x: Math.max(-ctxBtn.x + 12, Math.min(ctxBtn.width - width, chatMainCol.width - ctxBtn.x - width - 12))
                         y: ctxBtn.height + 6
-                        width: 304
                         padding: 16
                         background: GlassSurface {
                             variant: "popup"
                             radius: Theme.radiusMd
                             focused: true
+                        }
+
+                        // Keep controls visually synced even after manual drags/edits when Reset or external updates occur
+                        Connections {
+                            target: settings
+                            function onSettingsChanged() {
+                                if (!tempSlider.pressed) tempSlider.value = settings.temperature;
+                                if (!topPSlider.pressed) topPSlider.value = settings.topP;
+                                topKSpin.value = settings.topK;
+                                maxTokSpin.value = settings.maxTokens;
+                            }
+                        }
+                        Connections {
+                            target: app
+                            function onChatSettingsChanged() {
+                                var maxCtx = Math.max(8192, serverManager.serverMaxContext);
+                                if (!ctxLimitSlider.pressed) {
+                                    ctxLimitSlider.value = Math.min(app.currentContextLimit, maxCtx);
+                                }
+                            }
+                        }
+                        Connections {
+                            target: serverManager
+                            function onTelemetryChanged() {
+                                var maxCtx = Math.max(8192, serverManager.serverMaxContext);
+                                if (app.currentContextLimit > maxCtx) {
+                                    app.currentContextLimit = maxCtx;
+                                }
+                                if (!ctxLimitSlider.pressed) {
+                                    ctxLimitSlider.value = Math.min(app.currentContextLimit, maxCtx);
+                                }
+                            }
                         }
 
                         ColumnLayout {
@@ -189,50 +347,302 @@ Item {
                                 font.bold: true
                                 font.pixelSize: 13
                             }
+
+                            // Detailed Context Usage Breakdown Card
+                            Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: ctxStatCol.implicitHeight + 16
+                                radius: Theme.radiusSm
+                                color: Theme.bgSurface
+                                border.color: Theme.borderSubtle
+
+                                ColumnLayout {
+                                    id: ctxStatCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 8
+                                    spacing: 6
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 6
+                                        radius: 3
+                                        color: Theme.bgElevated
+                                        clip: true
+                                        Rectangle {
+                                            width: app.usedContextTokens > 0
+                                                   ? Math.max(4, Math.min(parent.width, Math.round(parent.width * app.contextFillRatio)))
+                                                   : 0
+                                            height: parent.height
+                                            radius: 3
+                                            color: ctxBtn.barColor
+                                            Behavior on width { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+                                            Behavior on color { ColorAnimation { duration: 160 } }
+                                        }
+                                    }
+
+                                    GridLayout {
+                                        Layout.fillWidth: true
+                                        columns: 2
+                                        rowSpacing: 3
+                                        columnSpacing: 8
+
+                                        Label { text: "Usado:"; color: Theme.textMuted; font.pixelSize: 11 }
+                                        Label {
+                                            objectName: "popupUsedTokensLabel"
+                                            text: app.usedContextTokens + " tok (" + (app.contextUsageIsExact ? "real" : "estimado") + ")"
+                                            color: Theme.textPrimary
+                                            font.pixelSize: 11
+                                            font.family: Theme.fontMono
+                                            horizontalAlignment: Text.AlignRight
+                                            Layout.fillWidth: true
+                                        }
+
+                                        Label { text: "Limite efetivo:"; color: Theme.textMuted; font.pixelSize: 11 }
+                                        Label {
+                                            objectName: "popupEffectiveLimitLabel"
+                                            text: app.currentContextLimit + " tok (" + Math.round(app.currentContextLimit / 1024) + "k)"
+                                            color: Theme.textSecondary
+                                            font.pixelSize: 11
+                                            font.family: Theme.fontMono
+                                            horizontalAlignment: Text.AlignRight
+                                            Layout.fillWidth: true
+                                        }
+
+                                        Label { text: "Ocupação:"; color: Theme.textMuted; font.pixelSize: 11 }
+                                        Label {
+                                            objectName: "popupOccupationLabel"
+                                            text: (app.contextFillRatio * 100.0).toFixed(1) + "%"
+                                            color: ctxBtn.fillRatio >= 0.70 ? ctxBtn.barColor : Theme.textPrimary
+                                            font.pixelSize: 11
+                                            font.family: Theme.fontMono
+                                            font.bold: true
+                                            horizontalAlignment: Text.AlignRight
+                                            Layout.fillWidth: true
+                                        }
+
+                                        Label { text: "Restante:"; color: Theme.textMuted; font.pixelSize: 11 }
+                                        Label {
+                                            objectName: "popupRemainingTokensLabel"
+                                            text: Math.max(0, app.currentContextLimit - app.usedContextTokens) + " tok"
+                                            color: Theme.textSecondary
+                                            font.pixelSize: 11
+                                            font.family: Theme.fontMono
+                                            horizontalAlignment: Text.AlignRight
+                                            Layout.fillWidth: true
+                                        }
+
+                                        Label { text: "Auto-compact:"; color: Theme.textMuted; font.pixelSize: 11 }
+                                        Label {
+                                            id: autoCompactTriggerLbl
+                                            objectName: "autoCompactStatusLabel"
+                                            text: settings.autoCompactEnabled
+                                                  ? ("em " + root.formatContextTokens(app.compactTriggerTokens)
+                                                     + " (" + (settings.autoCompactFixedTokens > 0
+                                                               ? "fixo"
+                                                               : (settings.autoCompactThresholdPercent + "%")) + ")")
+                                                  : ("Off · trava " + root.formatContextTokens(app.hardContextLimit))
+                                            color: settings.autoCompactEnabled ? Theme.accentHover : Theme.textMuted
+                                            font.pixelSize: 11
+                                            font.family: Theme.fontMono
+                                            horizontalAlignment: Text.AlignRight
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+
+                                    UiButton {
+                                        id: compactNowBtn
+                                        objectName: "compactContextNowBtn"
+                                        Layout.fillWidth: true
+                                        Layout.topMargin: 2
+                                        text: app.isCompacting ? "Compactando..." : "Compactar agora"
+                                        iconName: "layers"
+                                        variant: "accentOutline"
+                                        compact: true
+                                        enabled: !app.isCompacting && !app.isGenerating && msgList.count > 0
+                                        onClicked: {
+                                            ctxPopup.close();
+                                            app.compactContextNow();
+                                        }
+                                    }
+                                }
+                            }
+
                             Label {
+                                objectName: "popupContextWindowLabel"
                                 text: "Janela efetiva: " + Math.round(app.currentContextLimit / 1024) + "k (máx " + Math.round(serverManager.serverMaxContext / 1024) + "k)"
                                 color: Theme.textSecondary
                                 font.pixelSize: 11
                             }
                             Slider {
+                                id: ctxLimitSlider
+                                objectName: "contextLimitSlider"
                                 Layout.fillWidth: true
+                                implicitHeight: 22
                                 from: 8192
                                 to: Math.max(8192, serverManager.serverMaxContext)
                                 stepSize: 8192
-                                value: app.currentContextLimit
+                                value: Math.min(app.currentContextLimit, Math.max(8192, serverManager.serverMaxContext))
                                 onMoved: app.currentContextLimit = Math.round(value)
+                                background: Rectangle {
+                                    x: ctxLimitSlider.leftPadding
+                                    y: ctxLimitSlider.topPadding + ctxLimitSlider.availableHeight / 2 - height / 2
+                                    width: ctxLimitSlider.availableWidth
+                                    height: 5
+                                    radius: 2.5
+                                    color: Theme.bgElevated
+                                    border.color: Theme.borderSubtle
+                                    border.width: 1
+                                    Rectangle {
+                                        width: ctxLimitSlider.visualPosition * parent.width
+                                        height: parent.height
+                                        radius: 2.5
+                                        color: Theme.accent
+                                    }
+                                }
+                                handle: Rectangle {
+                                    x: ctxLimitSlider.leftPadding + ctxLimitSlider.visualPosition * (ctxLimitSlider.availableWidth - width)
+                                    y: ctxLimitSlider.topPadding + ctxLimitSlider.availableHeight / 2 - height / 2
+                                    width: 15
+                                    height: 15
+                                    radius: 8
+                                    color: ctxLimitSlider.pressed ? Theme.accentHover : Theme.textPrimary
+                                    border.color: Theme.accent
+                                    border.width: 2
+                                }
                             }
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 8
                                 Label { text: "Temp:"; color: Theme.textSecondary; font.pixelSize: 11; Layout.preferredWidth: 58 }
-                                Slider { Layout.fillWidth: true; from: 0.0; to: 1.5; stepSize: 0.05; value: settings.temperature; onMoved: settings.temperature = Number(value.toFixed(2)) }
-                                Label { text: settings.temperature.toFixed(2); color: Theme.textPrimary; font.family: Theme.fontMono; font.pixelSize: 11; Layout.preferredWidth: 34; horizontalAlignment: Text.AlignRight }
+                                Slider {
+                                    id: tempSlider
+                                    objectName: "samplingTempSlider"
+                                    Layout.fillWidth: true
+                                    implicitHeight: 22
+                                    from: 0.0
+                                    to: 1.5
+                                    stepSize: 0.05
+                                    value: settings.temperature
+                                    onMoved: settings.temperature = Number(value.toFixed(2))
+                                    background: Rectangle {
+                                        x: tempSlider.leftPadding
+                                        y: tempSlider.topPadding + tempSlider.availableHeight / 2 - height / 2
+                                        width: tempSlider.availableWidth
+                                        height: 5
+                                        radius: 2.5
+                                        color: Theme.bgElevated
+                                        border.color: Theme.borderSubtle
+                                        border.width: 1
+                                        Rectangle {
+                                            width: tempSlider.visualPosition * parent.width
+                                            height: parent.height
+                                            radius: 2.5
+                                            color: Theme.accent
+                                        }
+                                    }
+                                    handle: Rectangle {
+                                        x: tempSlider.leftPadding + tempSlider.visualPosition * (tempSlider.availableWidth - width)
+                                        y: tempSlider.topPadding + tempSlider.availableHeight / 2 - height / 2
+                                        width: 15
+                                        height: 15
+                                        radius: 8
+                                        color: tempSlider.pressed ? Theme.accentHover : Theme.textPrimary
+                                        border.color: Theme.accent
+                                        border.width: 2
+                                    }
+                                }
+                                Label {
+                                    objectName: "samplingTempLabel"
+                                    text: settings.temperature.toFixed(2)
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                    Layout.preferredWidth: 34
+                                    horizontalAlignment: Text.AlignRight
+                                }
                             }
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 8
                                 Label { text: "Top-P:"; color: Theme.textSecondary; font.pixelSize: 11; Layout.preferredWidth: 58 }
-                                Slider { Layout.fillWidth: true; from: 0.1; to: 1.0; stepSize: 0.05; value: settings.topP; onMoved: settings.topP = Number(value.toFixed(2)) }
-                                Label { text: settings.topP.toFixed(2); color: Theme.textPrimary; font.family: Theme.fontMono; font.pixelSize: 11; Layout.preferredWidth: 34; horizontalAlignment: Text.AlignRight }
+                                Slider {
+                                    id: topPSlider
+                                    objectName: "samplingTopPSlider"
+                                    Layout.fillWidth: true
+                                    implicitHeight: 22
+                                    from: 0.1
+                                    to: 1.0
+                                    stepSize: 0.05
+                                    value: settings.topP
+                                    onMoved: settings.topP = Number(value.toFixed(2))
+                                    background: Rectangle {
+                                        x: topPSlider.leftPadding
+                                        y: topPSlider.topPadding + topPSlider.availableHeight / 2 - height / 2
+                                        width: topPSlider.availableWidth
+                                        height: 5
+                                        radius: 2.5
+                                        color: Theme.bgElevated
+                                        border.color: Theme.borderSubtle
+                                        border.width: 1
+                                        Rectangle {
+                                            width: topPSlider.visualPosition * parent.width
+                                            height: parent.height
+                                            radius: 2.5
+                                            color: Theme.accent
+                                        }
+                                    }
+                                    handle: Rectangle {
+                                        x: topPSlider.leftPadding + topPSlider.visualPosition * (topPSlider.availableWidth - width)
+                                        y: topPSlider.topPadding + topPSlider.availableHeight / 2 - height / 2
+                                        width: 15
+                                        height: 15
+                                        radius: 8
+                                        color: topPSlider.pressed ? Theme.accentHover : Theme.textPrimary
+                                        border.color: Theme.accent
+                                        border.width: 2
+                                    }
+                                }
+                                Label {
+                                    objectName: "samplingTopPLabel"
+                                    text: settings.topP.toFixed(2)
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                    Layout.preferredWidth: 34
+                                    horizontalAlignment: Text.AlignRight
+                                }
                             }
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 8
                                 Label { text: "Top-K:"; color: Theme.textSecondary; font.pixelSize: 11; Layout.preferredWidth: 58 }
-                                DarkSpinBox { Layout.fillWidth: true; from: 0; to: 200; editable: true; value: settings.topK; onValueModified: settings.topK = value }
+                                DarkSpinBox {
+                                    id: topKSpin
+                                    objectName: "samplingTopKSpinBox"
+                                    Layout.fillWidth: true
+                                    from: 0
+                                    to: 200
+                                    editable: true
+                                    value: settings.topK
+                                    onValueModified: settings.topK = value
+                                }
                             }
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 8
                                 Label { text: "Max Tok:"; color: Theme.textSecondary; font.pixelSize: 11; Layout.preferredWidth: 58 }
                                 DarkSpinBox {
+                                    id: maxTokSpin
+                                    objectName: "samplingMaxTokensSpinBox"
                                     Layout.fillWidth: true
                                     from: 0
                                     to: 262144
                                     stepSize: 1024
                                     editable: true
                                     value: settings.maxTokens
+                                    validator: RegularExpressionValidator { regularExpression: /^\s*([0-9]{0,6}|[Ii]limitado)\s*$/ }
                                     textFromValue: function(value, locale) { return value <= 0 ? "Ilimitado" : String(value); }
                                     valueFromText: function(text, locale) {
                                         var t = text.trim().toLowerCase();
@@ -244,22 +654,155 @@ Item {
                                 }
                             }
                             Label {
-                                text: "0 = Ilimitado (usa 100% da janela restante para pensamento xhigh + resposta)."
+                                text: "0 = Ilimitado (usa 100% da janela restante; limites fixos reservam margem automática para a resposta)."
                                 color: Theme.textMuted
                                 font.pixelSize: 10
                                 wrapMode: Text.Wrap
                                 Layout.fillWidth: true
                             }
-                            UiButton {
+                            RowLayout {
                                 Layout.fillWidth: true
-                                text: "Liberar KV / Trim VRAM"
-                                iconName: "zap"
-                                variant: "secondary"
-                                compact: true
-                                onClicked: serverManager.trimVram()
+                                spacing: 6
+                                UiButton {
+                                    id: resetSamplingBtn
+                                    objectName: "resetSamplingDefaultsBtn"
+                                    Layout.fillWidth: true
+                                    text: "Restaurar Padrão"
+                                    iconName: "rotate-ccw"
+                                    variant: "secondary"
+                                    compact: true
+                                    onClicked: settings.resetSamplingDefaults()
+                                }
+                                UiButton {
+                                    id: popupTrimBtn
+                                    objectName: "popupTrimVramBtn"
+                                    Layout.fillWidth: true
+                                    text: "Trim VRAM"
+                                    iconName: "zap"
+                                    variant: "secondary"
+                                    compact: true
+                                    onClicked: serverManager.trimVram()
+                                }
+                            }
+                            Label {
+                                objectName: "popupTrimStatusLabel"
+                                visible: serverManager.lastTrimStatus.length > 0
+                                text: serverManager.lastTrimStatus
+                                color: serverManager.lastTrimOk ? Theme.success : Theme.warning
+                                font.pixelSize: 10
+                                font.family: Theme.fontMono
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
                             }
                         }
                     }
+                }
+
+                // Right Inspector Panel Toggle Button + Discreet Activity/Artifact Badge
+                Button {
+                    id: inspectorBtn
+                    objectName: "inspectorToggleBtn"
+                    Layout.preferredHeight: 30
+                    Layout.minimumWidth: 34
+                    hoverEnabled: true
+                    leftPadding: chatMainCol.width < 520 ? 7 : 9
+                    rightPadding: chatMainCol.width < 520 ? 7 : 9
+                    ToolTip.visible: hovered
+                    ToolTip.text: (root.inspectorOpen ? "Esconder painel lateral" : "Mostrar painel lateral") + " (Ctrl+\\)"
+                    onClicked: root.toggleInspectorManual()
+
+                    readonly property int badgeCount: activityTracker.touchedFileCount + artifactManager.artifactCount
+
+                    background: Rectangle {
+                        radius: Theme.radiusSm
+                        color: root.inspectorOpen ? Theme.accentMuted : (inspectorBtn.hovered ? Theme.bgHover : Theme.bgSurface)
+                        border.color: root.inspectorOpen ? Theme.accentBorder : Theme.borderSubtle
+                        border.width: 1
+                        Behavior on color { ColorAnimation { duration: Theme.animFast; easing.type: Easing.OutCubic } }
+                    }
+
+                    contentItem: RowLayout {
+                        spacing: 6
+                        AppIcon {
+                            name: "panel-right"
+                            size: Theme.iconXs
+                            color: root.inspectorOpen ? Theme.accentText : Theme.textSecondary
+                        }
+                        Rectangle {
+                            visible: activityTracker.isRunning || inspectorBtn.badgeCount > 0
+                            Layout.preferredHeight: 16
+                            Layout.preferredWidth: activityTracker.isRunning ? 8 : Math.max(16, badgeCountTxt.implicitWidth + 8)
+                            radius: 8
+                            color: activityTracker.isRunning ? Theme.accent : (root.inspectorOpen ? Theme.bgSurface : Theme.accentMuted)
+                            Label {
+                                id: badgeCountTxt
+                                visible: !activityTracker.isRunning
+                                anchors.centerIn: parent
+                                text: String(inspectorBtn.badgeCount)
+                                color: Theme.accentText
+                                font.pixelSize: 10
+                                font.family: Theme.fontMono
+                                font.bold: true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Discreet Async Compaction Status Banner
+        Rectangle {
+            objectName: "compactingStatusBanner"
+            visible: app.isCompacting
+            Layout.fillWidth: true
+            Layout.preferredHeight: 34
+            color: Theme.accentMuted
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: Theme.accentBorder
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 20
+                anchors.rightMargin: 16
+                spacing: 8
+
+                Rectangle {
+                    Layout.preferredWidth: 8
+                    Layout.preferredHeight: 8
+                    radius: 4
+                    color: Theme.accentHover
+                    SequentialAnimation on opacity {
+                        running: app.isCompacting
+                        loops: Animation.Infinite
+                        NumberAnimation { from: 1.0; to: 0.3; duration: 650; easing.type: Easing.InOutQuad }
+                        NumberAnimation { from: 0.3; to: 1.0; duration: 650; easing.type: Easing.InOutQuad }
+                    }
+                }
+
+                AppIcon { name: "layers"; size: Theme.iconXs; color: Theme.accentHover }
+                Label {
+                    objectName: "compactingStatusLabel"
+                    text: app.compactionStatusText.length > 0
+                          ? app.compactionStatusText
+                          : "Compactando contexto e salvando na memória..."
+                    color: Theme.accentHover
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+
+                Label {
+                    text: "Esc para parar"
+                    color: Theme.textMuted
+                    font.pixelSize: 11
+                    visible: chatMainCol.width >= 520
                 }
             }
         }
@@ -380,18 +923,8 @@ Item {
                 }
 
                 onMovementEnded: {
-                    if (root.nearBottom) {
+                    if (root.nearBottom && !chatWheel.tracking) {
                         root.autoFollow = true;
-                    }
-                }
-
-                onContentHeightChanged: {
-                    if (root.autoFollow && !chatWheel.tracking && !dragging && !flicking && !chatScrollBar.pressed && count > 0) {
-                        Qt.callLater(function() {
-                            if (root.autoFollow && !chatWheel.tracking && !msgList.dragging && !msgList.flicking && !chatScrollBar.pressed && msgList.count > 0) {
-                                msgList.positionViewAtEnd();
-                            }
-                        });
                     }
                 }
 
@@ -411,11 +944,16 @@ Item {
                     attachmentsJson: model.attachmentsJson
                     toolCallsJson: model.toolCallsJson
                     sourcesJson: model.sourcesJson
+                    segmentsJson: model.segmentsJson || "[]"
                     promptTokens: model.promptTokens
                     completionTokens: model.completionTokens
                     tokPerSec: model.tokPerSec
                     elapsedMs: model.elapsedMs
                     isStreaming: model.isStreaming
+                    msgStatus: model.msgStatus || "done"
+                    onOpenArtifactRequested: function(artId) {
+                        root.openInspectorToTab(1, true);
+                    }
                 }
 
                 // Clean Claude-style Empty State
@@ -469,14 +1007,25 @@ Item {
                 Connections {
                     target: app
                     function onScrollToBottomRequested() {
-                        if (root.autoFollow && msgList.count > 0) {
-                            msgList.positionViewAtEnd();
+                        if (root.autoFollow
+                            && !chatWheel.tracking
+                            && !msgList.dragging
+                            && !msgList.flicking
+                            && !chatScrollBar.pressed
+                            && !jumpAnim.running
+                            && msgList.count > 0) {
+                            var maxY = chatWheel.maxContentY(msgList);
+                            if (msgList.contentY >= maxY - 240) {
+                                msgList.contentY = maxY;
+                            } else {
+                                msgList.positionViewAtEnd();
+                            }
                         }
                     }
                     function onCurrentContextChanged() {
                         root.autoFollow = true;
                         Qt.callLater(function() {
-                            if (msgList.count > 0) msgList.positionViewAtEnd();
+                            if (root.autoFollow && msgList.count > 0) msgList.positionViewAtEnd();
                         });
                     }
                 }
@@ -518,20 +1067,502 @@ Item {
             }
         }
 
+        // Agent Circuit Breaker Inline Pause Banner ("Continuar (+15 passos)")
+        Item {
+            visible: app.agentPaused
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.preferredHeight: visible ? (pauseCard.implicitHeight + 8) : 0
+            clip: true
+
+            GlassSurface {
+                id: pauseCard
+                objectName: "agentPauseBanner"
+                variant: "elevated"
+                width: root.contentMaxWidth
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.top: parent.top
+                anchors.topMargin: 4
+                implicitHeight: pauseRow.implicitHeight + 18
+                radius: Theme.radiusSm
+                border.color: Theme.warning
+
+                RowLayout {
+                    id: pauseRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 10
+                    spacing: 10
+
+                    AppIcon {
+                        name: "alert"
+                        size: Theme.iconSm
+                        color: Theme.warning
+                    }
+
+                    Label {
+                        text: app.agentPauseReason
+                        color: Theme.textPrimary
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+
+                    UiButton {
+                        objectName: "continueAgentBtn"
+                        visible: app.agentPauseCanContinue && !app.isGenerating
+                        text: settings.agentStepLimitEnabled ? "Continuar (+15 passos)" : "Continuar"
+                        iconName: "play"
+                        variant: "primary"
+                        compact: true
+                        onClicked: app.continueAgentSteps(15)
+                    }
+
+                    ToolButton {
+                        Layout.preferredWidth: 24
+                        Layout.preferredHeight: 24
+                        onClicked: app.dismissAgentPause()
+                        contentItem: Item { AppIcon { anchors.centerIn: parent; name: "close"; size: 12; color: Theme.textMuted } }
+                        background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                    }
+                }
+            }
+        }
+
+        // Queued Messages Panel ("Mensagens em espera")
+        Item {
+            visible: app.queuedMessageCount > 0
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.preferredHeight: visible ? (queueCard.implicitHeight + 8) : 0
+            clip: true
+
+            GlassSurface {
+                id: queueCard
+                objectName: "queuedMessagesPanel"
+                variant: "elevated"
+                accentBordered: true
+                width: root.contentMaxWidth
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.top: parent.top
+                anchors.topMargin: 4
+                implicitHeight: queueOuterCol.implicitHeight + 16
+                radius: Theme.radiusSm
+
+                ColumnLayout {
+                    id: queueOuterCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 8
+                    spacing: 6
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 7
+
+                        AppIcon {
+                            name: "layers"
+                            size: Theme.iconXs
+                            color: Theme.accentText
+                        }
+
+                        Label {
+                            objectName: "queuedMessagesHeader"
+                            text: "Mensagens em espera (" + app.queuedMessageCount + ")"
+                            color: Theme.textPrimary
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
+
+                        Label {
+                            text: (app.isGenerating || app.isCompacting)
+                                  ? "· Enviadas ao concluir (ou clique Forçar)"
+                                  : "· Prontas para envio"
+                            color: Theme.textMuted
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+
+                        UiButton {
+                            objectName: "clearQueueBtn"
+                            visible: app.queuedMessageCount > 1
+                            compact: true
+                            variant: "ghost"
+                            iconName: "trash"
+                            text: "Limpar"
+                            onClicked: app.clearQueuedMessages()
+                        }
+                    }
+
+                    Flickable {
+                        id: queueFlick
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(168, queueItemsCol.implicitHeight)
+                        clip: true
+                        contentWidth: width
+                        contentHeight: queueItemsCol.implicitHeight
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: StyledScrollBar {}
+                        SmoothWheelHandler { flickable: queueFlick; stepPx: 80 }
+
+                        ColumnLayout {
+                            id: queueItemsCol
+                            width: queueFlick.width
+                            spacing: 5
+
+                            Repeater {
+                                model: app.queuedMessages
+                                delegate: Rectangle {
+                                    id: queuedRow
+                                    required property var modelData
+                                    required property int index
+                                    objectName: "queuedMessageRow_" + index
+                                    property bool editingItem: false
+
+                                    Layout.fillWidth: true
+                                    implicitHeight: queuedRowContent.implicitHeight + 10
+                                    radius: Theme.radiusXs
+                                    color: Theme.bgSurface
+                                    border.color: editingItem ? Theme.accentBorder : Theme.borderSubtle
+                                    border.width: 1
+
+                                    RowLayout {
+                                        id: queuedRowContent
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.leftMargin: 8
+                                        anchors.rightMargin: 6
+                                        spacing: 7
+
+                                        Rectangle {
+                                            Layout.preferredHeight: 18
+                                            Layout.preferredWidth: Math.max(22, idxLbl.implicitWidth + 8)
+                                            radius: 9
+                                            color: Theme.accentMuted
+                                            border.color: Theme.accentBorder
+                                            Label {
+                                                id: idxLbl
+                                                anchors.centerIn: parent
+                                                text: "#" + (queuedRow.index + 1)
+                                                color: Theme.accentText
+                                                font.pixelSize: 10
+                                                font.family: Theme.fontMono
+                                                font.bold: true
+                                            }
+                                        }
+
+                                        // Preview mode
+                                        Label {
+                                            visible: !queuedRow.editingItem
+                                            text: queuedRow.modelData.preview || ""
+                                            color: Theme.textPrimary
+                                            font.pixelSize: 12
+                                            wrapMode: Text.Wrap
+                                            maximumLineCount: 2
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+
+                                        Rectangle {
+                                            visible: !queuedRow.editingItem && (queuedRow.modelData.attachmentCount || 0) > 0
+                                            Layout.preferredHeight: 20
+                                            Layout.preferredWidth: attCntRow.implicitWidth + 10
+                                            radius: 10
+                                            color: Theme.bgElevated
+                                            border.color: Theme.borderSubtle
+                                            RowLayout {
+                                                id: attCntRow
+                                                anchors.centerIn: parent
+                                                spacing: 3
+                                                AppIcon { name: "paperclip"; size: 11; color: Theme.textSecondary }
+                                                Label {
+                                                    text: String(queuedRow.modelData.attachmentCount || 0)
+                                                    color: Theme.textSecondary
+                                                    font.pixelSize: 10
+                                                    font.family: Theme.fontMono
+                                                }
+                                            }
+                                        }
+
+                                        // Inline Edit mode
+                                        UiTextField {
+                                            id: queueEditField
+                                            visible: queuedRow.editingItem
+                                            Layout.fillWidth: true
+                                            implicitHeight: 28
+                                            font.pixelSize: 12
+                                            onAccepted: {
+                                                app.updateQueuedMessage(queuedRow.modelData.id, text);
+                                                queuedRow.editingItem = false;
+                                            }
+                                            Keys.onEscapePressed: queuedRow.editingItem = false
+                                        }
+
+                                        UiButton {
+                                            visible: queuedRow.editingItem
+                                            compact: true
+                                            variant: "primary"
+                                            iconName: "check"
+                                            text: "Salvar"
+                                            onClicked: {
+                                                app.updateQueuedMessage(queuedRow.modelData.id, queueEditField.text);
+                                                queuedRow.editingItem = false;
+                                            }
+                                        }
+
+                                        UiButton {
+                                            visible: queuedRow.editingItem
+                                            compact: true
+                                            variant: "ghost"
+                                            iconName: "close"
+                                            onClicked: queuedRow.editingItem = false
+                                        }
+
+                                        // Normal row actions: Force Send / Edit / Remove
+                                        UiButton {
+                                            objectName: "forceQueuedBtn_" + queuedRow.index
+                                            visible: !queuedRow.editingItem
+                                            compact: true
+                                            variant: "accentOutline"
+                                            iconName: (app.isGenerating || app.isCompacting) ? "zap" : "send"
+                                            text: (app.isGenerating || app.isCompacting) ? "Forçar" : "Enviar"
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: (app.isGenerating || app.isCompacting)
+                                                          ? "Interromper resposta atual e enviar agora"
+                                                          : "Enviar esta mensagem agora"
+                                            onClicked: {
+                                                root.autoFollow = true;
+                                                app.forceSendQueuedMessage(queuedRow.modelData.id);
+                                            }
+                                        }
+
+                                        ToolButton {
+                                            objectName: "editQueuedBtn_" + queuedRow.index
+                                            visible: !queuedRow.editingItem
+                                            Layout.preferredWidth: 24
+                                            Layout.preferredHeight: 24
+                                            hoverEnabled: true
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: "Editar mensagem em espera"
+                                            onClicked: {
+                                                queueEditField.text = queuedRow.modelData.text || "";
+                                                queuedRow.editingItem = true;
+                                                queueEditField.forceActiveFocus();
+                                            }
+                                            contentItem: Item { AppIcon { anchors.centerIn: parent; name: "edit"; size: 12; color: Theme.textSecondary } }
+                                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                        }
+
+                                        ToolButton {
+                                            objectName: "removeQueuedBtn_" + queuedRow.index
+                                            visible: !queuedRow.editingItem
+                                            Layout.preferredWidth: 24
+                                            Layout.preferredHeight: 24
+                                            hoverEnabled: true
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: "Remover da fila"
+                                            onClicked: app.removeQueuedMessage(queuedRow.modelData.id)
+                                            contentItem: Item { AppIcon { anchors.centerIn: parent; name: "close"; size: 12; color: Theme.textMuted } }
+                                            background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Composer Container
         Item {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             Layout.preferredHeight: composer.implicitHeight + 24
+            clip: true
 
             ComposerBar {
                 id: composer
-                width: Math.min(parent.width - 36, 840)
+                width: root.contentMaxWidth
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 14
+                externalDragActive: chatDropArea.containsDrag
                 onSendRequested: function(text, attachments) {
                     root.autoFollow = true;
                     app.sendUserMessage(text, attachments);
+                }
+                onEnqueueRequested: function(text, attachments) {
+                    app.enqueueMessage(text, attachments);
+                }
+                onForceSendRequested: function(text, attachments) {
+                    root.autoFollow = true;
+                    app.forceSendMessage(text, attachments);
+                }
+            }
+        }
+    }
+    }
+
+    // Resizable drag handle for the right inspector panel
+    Item {
+        visible: root.inspectorOpen
+        Layout.fillHeight: true
+        Layout.preferredWidth: 5
+        Layout.minimumWidth: 5
+        Layout.maximumWidth: 5
+        z: 12
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: resizeMouse.containsMouse || resizeMouse.pressed ? 3 : 1
+            height: parent.height
+            color: resizeMouse.containsMouse || resizeMouse.pressed ? Theme.accent : "transparent"
+        }
+
+        MouseArea {
+            id: resizeMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.SizeHorCursor
+            property real startX: 0
+            property int startW: 440
+            onPressed: function(mouse) {
+                startX = mapToItem(root, mouse.x, 0).x;
+                startW = Math.round(rightPanel.width);
+            }
+            onPositionChanged: function(mouse) {
+                if (pressed) {
+                    var curX = mapToItem(root, mouse.x, 0).x;
+                    var minW = Math.min(280, root.maxInspectorWidth);
+                    var nextW = Math.max(minW, Math.min(root.maxInspectorWidth, Math.round(startW - (curX - startX))));
+                    root.inspectorPreferredWidth = nextW;
+                    root.inspectorWidthRatio = nextW / Math.max(1, root.width);
+                    root.inspectorCustomSized = true;
+                }
+            }
+        }
+    }
+
+    // Unified Collapsible Right Inspector Panel (Atividade + Artefatos)
+    RightInspectorPanel {
+        id: rightPanel
+        Layout.fillHeight: true
+        property real animWidth: root.targetInspectorWidth
+        Behavior on animWidth {
+            enabled: !resizeMouse.pressed
+            NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
+        }
+        Layout.preferredWidth: Math.round(animWidth)
+        Layout.minimumWidth: Math.round(animWidth)
+        Layout.maximumWidth: Math.round(animWidth)
+        visible: root.inspectorOpen || animWidth > 1
+        opacity: animWidth > 4 ? Math.min(1.0, animWidth / 120.0) : 0.0
+        activeTab: root.inspectorTab
+        onActiveTabChanged: root.inspectorTab = activeTab
+        onCloseRequested: {
+            root.inspectorOpen = false;
+            root.userDismissedInspector = true;
+        }
+    }
+    }
+
+    // Universal Drag & Drop Zone covering the active chat + composer area
+    DropArea {
+        id: chatDropArea
+        objectName: "chatUniversalDropArea"
+        x: chatMainPane.x
+        y: chatMainPane.y
+        width: chatMainPane.width
+        height: chatMainPane.height
+        z: 40
+
+        onEntered: function(drag) {
+            if (drag.hasUrls) {
+                drag.accept(Qt.CopyAction);
+            } else {
+                drag.accepted = false;
+            }
+        }
+
+        onDropped: function(drop) {
+            if (drop.hasUrls) {
+                composer.addAttachmentUrls(drop.urls);
+                drop.acceptProposedAction();
+            }
+        }
+    }
+
+    // Lightweight Visual Drop Overlay (GlassSurface, 0 extra VRAM)
+    Item {
+        id: chatDropOverlay
+        objectName: "chatDropOverlay"
+        visible: chatDropArea.containsDrag
+        x: chatMainPane.x
+        y: chatMainPane.y
+        width: chatMainPane.width
+        height: chatMainPane.height
+        z: 45
+
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.withAlpha(Theme.bgBase, 0.58)
+        }
+
+        GlassSurface {
+            variant: "popup"
+            accentBordered: true
+            focused: true
+            radius: Theme.radiusLg
+            width: Math.min(parent.width - 48, 380)
+            implicitHeight: dropOverlayCol.implicitHeight + 36
+            anchors.centerIn: parent
+
+            ColumnLayout {
+                id: dropOverlayCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.margins: 20
+                spacing: 10
+
+                Rectangle {
+                    Layout.preferredWidth: 48
+                    Layout.preferredHeight: 48
+                    radius: Theme.radiusMd
+                    color: Theme.accentMuted
+                    border.color: Theme.accentBorder
+                    Layout.alignment: Qt.AlignHCenter
+
+                    AppIcon {
+                        anchors.centerIn: parent
+                        name: "upload"
+                        size: Theme.iconLg
+                        color: Theme.accentText
+                    }
+                }
+
+                Label {
+                    text: "Solte para anexar ao chat"
+                    color: Theme.textPrimary
+                    font.pixelSize: 16
+                    font.weight: Font.DemiBold
+                    horizontalAlignment: Text.AlignHCenter
+                    Layout.fillWidth: true
+                }
+
+                Label {
+                    text: "Imagens, vídeos, código, texto, PDFs, binários ou pastas"
+                    color: Theme.textSecondary
+                    font.pixelSize: 12
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
                 }
             }
         }

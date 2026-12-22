@@ -2,6 +2,11 @@ import QtQuick.Dialogs
 
 FileDialog {
     id: dlg
-    title: "Anexar Imagem ou Vídeo"
-    nameFilters: ["Mídia (PNG/JPG/WEBP/MP4/MKV/WEBM) (*.png *.jpg *.jpeg *.webp *.mp4 *.mkv *.webm)", "Todos (*)"]
+    title: "Anexar Arquivos"
+    fileMode: FileDialog.OpenFiles
+    nameFilters: [
+        "Todos os arquivos (*)",
+        "Imagens e Vídeos (*.png *.jpg *.jpeg *.webp *.gif *.mp4 *.mkv *.webm *.mov)",
+        "Código e Texto (*.txt *.md *.json *.yaml *.yml *.toml *.xml *.csv *.log *.cpp *.h *.hpp *.c *.qml *.kt *.java *.py *.sh *.js *.ts *.html *.css *.diff *.patch *.cmake)"
+    ]
 }

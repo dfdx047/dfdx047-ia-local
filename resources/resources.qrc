@@ -1,6 +1,7 @@
 <RCC>
     <qresource prefix="/dfdx047">
         <file>icons/dfdx047.svg</file>
+        <file>icons/ui/activity.svg</file>
         <file>icons/ui/alert.svg</file>
         <file>icons/ui/archive.svg</file>
         <file>icons/ui/arrow-down.svg</file>
@@ -11,17 +12,25 @@
         <file>icons/ui/chevron-down.svg</file>
         <file>icons/ui/chevron-right.svg</file>
         <file>icons/ui/close.svg</file>
+        <file>icons/ui/code.svg</file>
+        <file>icons/ui/columns.svg</file>
         <file>icons/ui/compass.svg</file>
         <file>icons/ui/copy.svg</file>
+        <file>icons/ui/diff.svg</file>
         <file>icons/ui/download.svg</file>
         <file>icons/ui/edit.svg</file>
+        <file>icons/ui/external-link.svg</file>
+        <file>icons/ui/eye.svg</file>
+        <file>icons/ui/file-text.svg</file>
         <file>icons/ui/folder.svg</file>
         <file>icons/ui/globe.svg</file>
         <file>icons/ui/image.svg</file>
+        <file>icons/ui/layers.svg</file>
         <file>icons/ui/link.svg</file>
         <file>icons/ui/mic.svg</file>
         <file>icons/ui/minus.svg</file>
         <file>icons/ui/panel-left.svg</file>
+        <file>icons/ui/panel-right.svg</file>
         <file>icons/ui/paperclip.svg</file>
         <file>icons/ui/pin.svg</file>
         <file>icons/ui/plan.svg</file>

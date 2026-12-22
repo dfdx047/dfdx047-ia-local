@@ -27,11 +27,13 @@ QVariant MessageModel::data(const QModelIndex& index, int role) const
         case AttachmentsRole: return it.rec.attachmentsJson;
         case ToolCallsRole: return it.rec.toolCallsJson;
         case SourcesRole: return it.rec.sourcesJson;
+        case SegmentsRole: return it.rec.segmentsJson;
         case PromptTokensRole: return it.rec.promptTokens;
         case CompletionTokensRole: return it.rec.completionTokens;
         case TokPerSecRole: return it.rec.tokPerSec;
         case ElapsedMsRole: return static_cast<qint64>(it.rec.elapsedMs);
         case IsStreamingRole: return it.streaming;
+        case StatusRole: return it.rec.status;
         default: return {};
     }
 }
@@ -46,11 +48,13 @@ QHash<int, QByteArray> MessageModel::roleNames() const
         {AttachmentsRole, "attachmentsJson"},
         {ToolCallsRole, "toolCallsJson"},
         {SourcesRole, "sourcesJson"},
+        {SegmentsRole, "segmentsJson"},
         {PromptTokensRole, "promptTokens"},
         {CompletionTokensRole, "completionTokens"},
         {TokPerSecRole, "tokPerSec"},
         {ElapsedMsRole, "elapsedMs"},
-        {IsStreamingRole, "isStreaming"}
+        {IsStreamingRole, "isStreaming"},
+        {StatusRole, "msgStatus"}
     };
 }
 
@@ -84,10 +88,47 @@ void MessageModel::appendReasoningDelta(int row, const QString& delta)
 
 void MessageModel::appendContentDelta(int row, const QString& delta)
 {
-    if (row < 0 || row >= m_items.size()) return;
+    if (row < 0 || row >= m_items.size() || delta.isEmpty()) return;
     m_items[row].rec.content += delta;
     const QModelIndex idx = index(row);
     emit dataChanged(idx, idx, {ContentRole});
+}
+
+void MessageModel::appendStreamDeltas(int row,
+                                      const QString& reasoningDelta,
+                                      const QString& contentDelta,
+                                      const QString& segmentsJson)
+{
+    if (row < 0 || row >= m_items.size()) return;
+    QList<int> roles;
+    if (!reasoningDelta.isEmpty()) {
+        m_items[row].rec.reasoningContent += reasoningDelta;
+        roles.append(ReasoningRole);
+    }
+    if (!contentDelta.isEmpty()) {
+        m_items[row].rec.content += contentDelta;
+        roles.append(ContentRole);
+    }
+    if (!segmentsJson.isEmpty() && m_items[row].rec.segmentsJson != segmentsJson) {
+        m_items[row].rec.segmentsJson = segmentsJson;
+        roles.append(SegmentsRole);
+    }
+    if (!roles.isEmpty()) {
+        const QModelIndex idx = index(row);
+        emit dataChanged(idx, idx, roles);
+    }
+}
+
+void MessageModel::setStreamingState(int row, bool streaming, const QString& status)
+{
+    if (row < 0 || row >= m_items.size()) return;
+    auto& it = m_items[row];
+    it.streaming = streaming;
+    if (!status.isEmpty()) {
+        it.rec.status = status;
+    }
+    const QModelIndex idx = index(row);
+    emit dataChanged(idx, idx, {IsStreamingRole, StatusRole});
 }
 
 void MessageModel::setToolCallsJson(int row, const QString& json)
@@ -106,7 +147,17 @@ void MessageModel::setSourcesJson(int row, const QString& json)
     emit dataChanged(idx, idx, {SourcesRole});
 }
 
-void MessageModel::finishStreaming(int row, int promptTokens, int completionTokens, double tokPerSec, qint64 elapsedMs)
+void MessageModel::setSegmentsJson(int row, const QString& json)
+{
+    if (row < 0 || row >= m_items.size()) return;
+    if (m_items[row].rec.segmentsJson == json) return;
+    m_items[row].rec.segmentsJson = json;
+    const QModelIndex idx = index(row);
+    emit dataChanged(idx, idx, {SegmentsRole});
+}
+
+void MessageModel::finishStreaming(int row, int promptTokens, int completionTokens, double tokPerSec, qint64 elapsedMs,
+                                   const QString& status)
 {
     if (row < 0 || row >= m_items.size()) return;
     auto& it = m_items[row];
@@ -115,8 +166,9 @@ void MessageModel::finishStreaming(int row, int promptTokens, int completionToke
     it.rec.completionTokens = completionTokens;
     it.rec.tokPerSec = tokPerSec;
     it.rec.elapsedMs = elapsedMs;
+    it.rec.status = status.isEmpty() ? QStringLiteral("done") : status;
     const QModelIndex idx = index(row);
-    emit dataChanged(idx, idx, {PromptTokensRole, CompletionTokensRole, TokPerSecRole, ElapsedMsRole, IsStreamingRole});
+    emit dataChanged(idx, idx, {PromptTokensRole, CompletionTokensRole, TokPerSecRole, ElapsedMsRole, IsStreamingRole, StatusRole});
 }
 
 void MessageModel::updateMessageRecord(int row, const MessageRecord& rec)

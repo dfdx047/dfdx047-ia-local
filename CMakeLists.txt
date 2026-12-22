@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(dfdx047-ai VERSION 1.0.4 LANGUAGES CXX)
+project(dfdx047-ai VERSION 1.0.9 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -35,6 +35,18 @@ set(DFDX_CORE_SOURCES
     src/core/MessageModel.cpp
     src/core/SvgIconProvider.h
     src/core/SvgIconProvider.cpp
+    src/core/DiffUtil.h
+    src/core/DiffUtil.cpp
+    src/core/ActivityTracker.h
+    src/core/ActivityTracker.cpp
+    src/core/ArtifactPreviewServer.h
+    src/core/ArtifactPreviewServer.cpp
+    src/core/FileExporter.h
+    src/core/FileExporter.cpp
+    src/core/ArtifactManager.h
+    src/core/ArtifactManager.cpp
+    src/core/QmlSandboxBridge.h
+    src/core/QmlSandboxBridge.cpp
     src/core/AppController.h
     src/core/AppController.cpp
     src/platform/PlatformBridge.h
@@ -120,15 +132,23 @@ qt_add_qml_module(dfdx047-ai
         src/qml/UiButton.qml
         src/qml/UiTextField.qml
         src/qml/UiCheckBox.qml
+        src/qml/UiSwitch.qml
         src/qml/DarkComboBox.qml
         src/qml/DarkSpinBox.qml
         src/qml/Main.qml
         src/qml/Sidebar.qml
         src/qml/ChatView.qml
+        src/qml/MarkdownBlocksView.qml
         src/qml/MessageBubble.qml
         src/qml/ToolCallCard.qml
+        src/qml/DiffViewer.qml
+        src/qml/QmlSandboxPreview.qml
+        src/qml/ActivityTabView.qml
+        src/qml/ArtifactsTabView.qml
+        src/qml/RightInspectorPanel.qml
         src/qml/ComposerBar.qml
         src/qml/AttachFileDialog.qml
+        src/qml/SaveArtifactDialog.qml
         src/qml/ProjectsMemoriesView.qml
         src/qml/ServerView.qml
         src/qml/BenchChart.qml
@@ -157,6 +177,7 @@ if(UNIX AND NOT APPLE)
         scripts/backup-dfdx047.sh
         scripts/restore-dfdx047.sh
         scripts/setup-whisper-cpu.sh
+        scripts/export_worker.py
         DESTINATION share/dfdx047-ai/scripts
     )
 endif()
@@ -180,8 +201,14 @@ dfdx_add_test(test_web_tools tests/test_web_tools.cpp)
 dfdx_add_test(test_stt_lifecycle tests/test_stt_lifecycle.cpp)
 dfdx_add_test(test_bench_parser tests/test_bench_parser.cpp)
 dfdx_add_test(test_backup_restore tests/test_backup_restore.cpp)
+dfdx_add_test(test_artifacts tests/test_artifacts.cpp)
+dfdx_add_test(test_preview_server tests/test_preview_server.cpp)
+dfdx_add_test(test_export_files tests/test_export_files.cpp)
+dfdx_add_test(test_activity_tracker tests/test_activity_tracker.cpp)
 dfdx_add_test(test_ui_e2e tests/test_ui_e2e.cpp)
 target_sources(test_ui_e2e PRIVATE resources/resources.qrc)
+dfdx_add_test(test_responsiveness_and_recovery tests/test_responsiveness_and_recovery.cpp)
+dfdx_add_test(test_context_autocompact tests/test_context_autocompact.cpp)
 
 add_executable(dfdx047_live_eval EXCLUDE_FROM_ALL tests/live_eval_tool.cpp)
 target_link_libraries(dfdx047_live_eval PRIVATE dfdx047_core)

@@ -3,10 +3,13 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaObject>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QThreadPool>
 #include <QUrl>
 #include <QUrlQuery>
+#include <memory>
 
 namespace dfdx {
 
@@ -27,6 +30,26 @@ WebTools::WebTools(AppSettings* settings, QObject* parent)
     : QObject(parent)
     , m_settings(settings)
 {
+}
+
+void WebTools::trackReply(QNetworkReply* reply)
+{
+    if (!reply) return;
+    m_activeReplies.append(reply);
+    connect(reply, &QObject::destroyed, this, [this, reply]() {
+        m_activeReplies.removeAll(reply);
+    });
+}
+
+void WebTools::abortAll()
+{
+    const auto replies = m_activeReplies;
+    m_activeReplies.clear();
+    for (const auto& r : replies) {
+        if (r && r->isRunning()) {
+            r->abort();
+        }
+    }
 }
 
 void WebTools::search(const QString& query, int maxResults, SearchCallback cb)
@@ -61,6 +84,7 @@ void WebTools::searchDuckDuckGo(const QString& query, int maxResults, bool liteF
     req.setMaximumRedirectsAllowed(5);
 
     QNetworkReply* reply = m_nam.get(req);
+    trackReply(reply);
     attachDownloadGuard(reply, MaxDownloadBytes);
 
     connect(reply, &QNetworkReply::finished, this, [this, reply, query, maxResults, liteFallback, cb = std::move(cb)]() mutable {
@@ -70,7 +94,33 @@ void WebTools::searchDuckDuckGo(const QString& query, int maxResults, bool liteF
         const QString errStr = reply->errorString();
         reply->deleteLater();
 
+        if (err == QNetworkReply::OperationCanceledError) {
+            cb(false, {}, QStringLiteral("Busca cancelada"));
+            return;
+        }
+
         if (err == QNetworkReply::NoError && (code == 200 || code == 0)) {
+            if (raw.size() > 16384) {
+                QPointer<WebTools> guard(this);
+                auto sharedCb = std::make_shared<SearchCallback>(std::move(cb));
+                QThreadPool::globalInstance()->start([guard, raw, query, maxResults, liteFallback, code, errStr, sharedCb]() {
+                    const auto results = HtmlToMarkdown::parseDuckDuckGo(QString::fromUtf8(raw), maxResults);
+                    if (!guard) return;
+                    QMetaObject::invokeMethod(guard.data(), [guard, results, query, maxResults, liteFallback, code, errStr, sharedCb]() {
+                        if (!guard) return;
+                        if (!results.isEmpty()) {
+                            (*sharedCb)(true, results, QString());
+                            return;
+                        }
+                        if (!liteFallback) {
+                            guard->searchDuckDuckGo(query, maxResults, true, std::move(*sharedCb));
+                            return;
+                        }
+                        (*sharedCb)(false, {}, QStringLiteral("Falha na busca web (HTTP %1: %2)").arg(code).arg(errStr));
+                    }, Qt::QueuedConnection);
+                });
+                return;
+            }
             const auto results = HtmlToMarkdown::parseDuckDuckGo(QString::fromUtf8(raw), maxResults);
             if (!results.isEmpty()) {
                 cb(true, results, QString());
@@ -108,6 +158,7 @@ void WebTools::searchSearxng(const QString& query, int maxResults, SearchCallbac
     req.setMaximumRedirectsAllowed(3);
 
     QNetworkReply* reply = m_nam.get(req);
+    trackReply(reply);
     attachDownloadGuard(reply, MaxDownloadBytes);
     connect(reply, &QNetworkReply::finished, this, [reply, maxResults, cb = std::move(cb)]() {
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -149,6 +200,7 @@ void WebTools::searchBrave(const QString& query, int maxResults, SearchCallback 
     req.setTransferTimeout(RequestTimeoutMs);
 
     QNetworkReply* reply = m_nam.get(req);
+    trackReply(reply);
     attachDownloadGuard(reply, MaxDownloadBytes);
     connect(reply, &QNetworkReply::finished, this, [reply, maxResults, cb = std::move(cb)]() {
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -185,6 +237,7 @@ void WebTools::searchTavily(const QString& query, int maxResults, SearchCallback
     body.insert(QStringLiteral("max_results"), maxResults);
 
     QNetworkReply* reply = m_nam.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    trackReply(reply);
     attachDownloadGuard(reply, MaxDownloadBytes);
     connect(reply, &QNetworkReply::finished, this, [reply, maxResults, cb = std::move(cb)]() {
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -224,8 +277,9 @@ void WebTools::fetchWebpage(const QString& urlStr, FetchCallback cb)
     req.setMaximumRedirectsAllowed(5);
 
     QNetworkReply* reply = m_nam.get(req);
+    trackReply(reply);
     attachDownloadGuard(reply, MaxDownloadBytes);
-    connect(reply, &QNetworkReply::finished, this, [reply, cb = std::move(cb)]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, cb = std::move(cb)]() mutable {
         const auto err = reply->error();
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QUrl finalUrl = reply->url();
@@ -234,6 +288,10 @@ void WebTools::fetchWebpage(const QString& urlStr, FetchCallback cb)
         const QString errStr = reply->errorString();
         reply->deleteLater();
 
+        if (err == QNetworkReply::OperationCanceledError) {
+            cb(false, QString(), finalUrl.toString(), QStringLiteral("Requisição cancelada"));
+            return;
+        }
         if (err != QNetworkReply::NoError && raw.isEmpty()) {
             cb(false, QString(), finalUrl.toString(), QStringLiteral("HTTP %1: %2").arg(code).arg(errStr));
             return;
@@ -243,13 +301,24 @@ void WebTools::fetchWebpage(const QString& urlStr, FetchCallback cb)
             return;
         }
 
-        const QString text = QString::fromUtf8(raw);
-        QString md;
-        if (ctype.contains(QStringLiteral("text/plain")) || ctype.contains(QStringLiteral("application/json"))) {
-            md = text.left(65536);
-        } else {
-            md = HtmlToMarkdown::convert(text, 65536);
+        const bool isPlain = ctype.contains(QStringLiteral("text/plain")) || ctype.contains(QStringLiteral("application/json"));
+        if (!isPlain && raw.size() > 16384) {
+            QPointer<WebTools> guard(this);
+            auto sharedCb = std::make_shared<FetchCallback>(std::move(cb));
+            const QString finalUrlStr = finalUrl.toString();
+            QThreadPool::globalInstance()->start([guard, raw, finalUrlStr, sharedCb]() {
+                const QString md = HtmlToMarkdown::convert(QString::fromUtf8(raw), 65536);
+                if (!guard) return;
+                QMetaObject::invokeMethod(guard.data(), [guard, md, finalUrlStr, sharedCb]() {
+                    if (!guard) return;
+                    (*sharedCb)(true, md, finalUrlStr, QString());
+                }, Qt::QueuedConnection);
+            });
+            return;
         }
+
+        const QString text = QString::fromUtf8(raw);
+        QString md = isPlain ? text.left(65536) : HtmlToMarkdown::convert(text, 65536);
         cb(true, md, finalUrl.toString(), QString());
     });
 }

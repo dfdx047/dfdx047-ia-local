@@ -26,71 +26,73 @@ Item {
             spacing: 16
 
                 // Responsive Header + Action Buttons
-                ColumnLayout {
+                GridLayout {
                     Layout.fillWidth: true
-                    spacing: 10
+                    Layout.minimumWidth: 0
+                    columns: root.width < 740 ? 1 : 2
+                    columnSpacing: 12
+                    rowSpacing: 10
 
-                    RowLayout {
+                    ColumnLayout {
+                        spacing: 2
                         Layout.fillWidth: true
-                        spacing: 10
-
-                        ColumnLayout {
-                            spacing: 2
+                        Layout.minimumWidth: 0
+                        Label {
+                            text: "Servidor Basalt-Ada & Modelos"
+                            color: Theme.textPrimary
+                            font.pixelSize: 20
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
                             Layout.fillWidth: true
-                            Label {
-                                text: "Servidor Basalt-Ada & Modelos"
-                                color: Theme.textPrimary
-                                font.pixelSize: 20
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-                            Label {
-                                text: settings.isRemote
-                                      ? ("Conexão Remota: " + settings.serverBaseUrl)
-                                      : ("Local Gerenciado: " + settings.serverBaseUrl)
-                                color: Theme.textSecondary
-                                font.pixelSize: 12
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
+                            Layout.minimumWidth: 0
                         }
+                        Label {
+                            text: settings.isRemote
+                                  ? ("Conexão Remota: " + settings.serverBaseUrl)
+                                  : ("Local Gerenciado: " + settings.serverBaseUrl)
+                            color: Theme.textSecondary
+                            font.pixelSize: 12
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                        }
+                    }
 
-                        Flow {
-                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                            spacing: 8
+                    Flow {
+                        Layout.fillWidth: root.width < 740
+                        Layout.alignment: root.width < 740 ? Qt.AlignLeft : (Qt.AlignRight | Qt.AlignVCenter)
+                        spacing: 8
 
-                            UiButton {
-                                text: "Iniciar"
-                                iconName: "play"
-                                variant: "primary"
-                                compact: true
-                                enabled: !serverManager.operationInProgress && !settings.isRemote
-                                onClicked: serverManager.startServer()
-                            }
-                            UiButton {
-                                text: "Reiniciar"
-                                iconName: "refresh"
-                                variant: "secondary"
-                                compact: true
-                                enabled: !serverManager.operationInProgress && !settings.isRemote
-                                onClicked: serverManager.restartServer()
-                            }
-                            UiButton {
-                                text: "Parar"
-                                iconName: "stop"
-                                variant: "danger"
-                                compact: true
-                                enabled: !serverManager.operationInProgress && !settings.isRemote
-                                onClicked: serverManager.stopServer()
-                            }
-                            UiButton {
-                                text: "Trim VRAM"
-                                iconName: "zap"
-                                variant: "secondary"
-                                compact: true
-                                onClicked: serverManager.trimVram()
-                            }
+                        UiButton {
+                            text: "Iniciar"
+                            iconName: "play"
+                            variant: "primary"
+                            compact: true
+                            enabled: !serverManager.operationInProgress && !settings.isRemote
+                            onClicked: serverManager.startServer()
+                        }
+                        UiButton {
+                            text: "Reiniciar"
+                            iconName: "refresh"
+                            variant: "secondary"
+                            compact: true
+                            enabled: !serverManager.operationInProgress && !settings.isRemote
+                            onClicked: serverManager.restartServer()
+                        }
+                        UiButton {
+                            text: "Parar"
+                            iconName: "stop"
+                            variant: "danger"
+                            compact: true
+                            enabled: !serverManager.operationInProgress && !settings.isRemote
+                            onClicked: serverManager.stopServer()
+                        }
+                        UiButton {
+                            text: "Trim VRAM"
+                            iconName: "zap"
+                            variant: "secondary"
+                            compact: true
+                            onClicked: serverManager.trimVram()
                         }
                     }
                 }

@@ -33,6 +33,11 @@ public:
                                  const QString& content,
                                  bool pinned = false,
                                  const QString& source = QStringLiteral("user"));
+    qint64 upsertChatCheckpoint(const QString& scope,
+                                std::optional<int64_t> projectId,
+                                int64_t chatId,
+                                const QString& chatTitle,
+                                const QString& summaryContent);
     Q_INVOKABLE bool editMemory(qint64 id, const QString& title, const QString& content, bool pinned);
     Q_INVOKABLE bool togglePin(qint64 id);
     Q_INVOKABLE bool removeMemory(qint64 id);

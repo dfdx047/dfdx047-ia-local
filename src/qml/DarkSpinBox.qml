@@ -6,6 +6,8 @@ SpinBox {
     id: control
     implicitHeight: 32
     implicitWidth: 132
+    leftPadding: 30
+    rightPadding: 30
     hoverEnabled: true
 
     background: Rectangle {
@@ -16,6 +18,7 @@ SpinBox {
     }
 
     contentItem: TextInput {
+        z: 2
         text: control.textFromValue(control.value, control.locale)
         font.pixelSize: 12
         font.family: Theme.fontMono
@@ -26,7 +29,23 @@ SpinBox {
         verticalAlignment: Qt.AlignVCenter
         readOnly: !control.editable
         validator: control.validator
-        inputMethodHints: Qt.ImhFormattedNumbersOnly
+        inputMethodHints: control.inputMethodHints
+        selectByMouse: true
+        onEditingFinished: {
+            if (!control.editable) return;
+            var parsed = control.valueFromText(text, control.locale);
+            if (!isNaN(parsed)) {
+                var clamped = Math.max(control.from, Math.min(control.to, Math.round(parsed)));
+                if (clamped !== control.value) {
+                    control.value = clamped;
+                    control.valueModified();
+                } else {
+                    text = control.textFromValue(control.value, control.locale);
+                }
+            } else {
+                text = control.textFromValue(control.value, control.locale);
+            }
+        }
     }
 
     up.indicator: Rectangle {

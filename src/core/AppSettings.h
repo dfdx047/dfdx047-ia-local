@@ -22,6 +22,7 @@ class AppSettings : public QObject {
     Q_PROPERTY(QString cacheDir READ cacheDir NOTIFY settingsChanged)
     Q_PROPERTY(QString sttDir READ sttDir NOTIFY settingsChanged)
     Q_PROPERTY(QString backupsDir READ backupsDir NOTIFY settingsChanged)
+    Q_PROPERTY(QString exportsDir READ exportsDir WRITE setExportsDir NOTIFY settingsChanged)
     Q_PROPERTY(QString logFilePath READ logFilePath NOTIFY settingsChanged)
     Q_PROPERTY(QString repoDir READ repoDir WRITE setRepoDir NOTIFY settingsChanged)
     Q_PROPERTY(QString backupMirrorDir READ backupMirrorDir WRITE setBackupMirrorDir NOTIFY settingsChanged)
@@ -52,6 +53,21 @@ class AppSettings : public QObject {
     Q_PROPERTY(int defaultContextLimit READ defaultContextLimit WRITE setDefaultContextLimit NOTIFY settingsChanged)
     Q_PROPERTY(QString defaultExecutionMode READ defaultExecutionMode WRITE setDefaultExecutionMode NOTIFY settingsChanged)
     Q_PROPERTY(bool defaultWebSearch READ defaultWebSearch WRITE setDefaultWebSearch NOTIFY settingsChanged)
+    Q_PROPERTY(bool directStyleNoEmoji READ directStyleNoEmoji WRITE setDirectStyleNoEmoji NOTIFY settingsChanged)
+    Q_PROPERTY(bool autoOpenInspector READ autoOpenInspector WRITE setAutoOpenInspector NOTIFY settingsChanged)
+    Q_PROPERTY(bool artifactsEnabled READ artifactsEnabled WRITE setArtifactsEnabled NOTIFY settingsChanged)
+    Q_PROPERTY(bool defaultMarkdownSummary READ defaultMarkdownSummary WRITE setDefaultMarkdownSummary NOTIFY settingsChanged)
+    Q_PROPERTY(bool agentStepLimitEnabled READ agentStepLimitEnabled WRITE setAgentStepLimitEnabled NOTIFY settingsChanged)
+    Q_PROPERTY(int agentMaxSteps READ agentMaxSteps WRITE setAgentMaxSteps NOTIFY settingsChanged)
+    Q_PROPERTY(int agentShellTimeoutSec READ agentShellTimeoutSec WRITE setAgentShellTimeoutSec NOTIFY settingsChanged)
+    Q_PROPERTY(int inlineFileMaxKb READ inlineFileMaxKb WRITE setInlineFileMaxKb NOTIFY settingsChanged)
+
+    // Auto-Compact & Hard Context Ceiling
+    Q_PROPERTY(bool autoCompactEnabled READ autoCompactEnabled WRITE setAutoCompactEnabled NOTIFY settingsChanged)
+    Q_PROPERTY(int autoCompactThresholdPercent READ autoCompactThresholdPercent WRITE setAutoCompactThresholdPercent NOTIFY settingsChanged)
+    Q_PROPERTY(int autoCompactFixedTokens READ autoCompactFixedTokens WRITE setAutoCompactFixedTokens NOTIFY settingsChanged)
+    Q_PROPERTY(bool autoCompactSaveToMemory READ autoCompactSaveToMemory WRITE setAutoCompactSaveToMemory NOTIFY settingsChanged)
+    Q_PROPERTY(int autoCompactKeepRecentMessages READ autoCompactKeepRecentMessages WRITE setAutoCompactKeepRecentMessages NOTIFY settingsChanged)
 
     // STT (whisper.cpp CPU on-demand)
     Q_PROPERTY(QString sttModel READ sttModel WRITE setSttModel NOTIFY settingsChanged)
@@ -106,6 +122,8 @@ public:
     QString cacheDir() const;
     QString sttDir() const;
     QString backupsDir() const;
+    QString exportsDir() const;
+    void setExportsDir(const QString& v);
 
     QString repoDir() const { return m_repoDir; }
     void setRepoDir(const QString& v);
@@ -135,6 +153,7 @@ public:
     void setKwinBlurEnabled(bool v);
 
     Q_INVOKABLE void resetThemeDefaults();
+    Q_INVOKABLE void resetSamplingDefaults();
 
     bool isRemote() const { return m_isRemote; }
     void setIsRemote(bool v);
@@ -177,6 +196,45 @@ public:
 
     bool defaultWebSearch() const { return m_defaultWebSearch; }
     void setDefaultWebSearch(bool v);
+
+    bool directStyleNoEmoji() const { return m_directStyleNoEmoji; }
+    void setDirectStyleNoEmoji(bool v);
+
+    bool autoOpenInspector() const { return m_autoOpenInspector; }
+    void setAutoOpenInspector(bool v);
+
+    bool artifactsEnabled() const { return m_artifactsEnabled; }
+    void setArtifactsEnabled(bool v);
+
+    bool defaultMarkdownSummary() const { return m_defaultMarkdownSummary; }
+    void setDefaultMarkdownSummary(bool v);
+
+    bool agentStepLimitEnabled() const { return m_agentStepLimitEnabled; }
+    void setAgentStepLimitEnabled(bool v);
+
+    int agentMaxSteps() const { return m_agentMaxSteps; }
+    void setAgentMaxSteps(int v);
+
+    int agentShellTimeoutSec() const { return m_agentShellTimeoutSec; }
+    void setAgentShellTimeoutSec(int v);
+
+    int inlineFileMaxKb() const { return m_inlineFileMaxKb; }
+    void setInlineFileMaxKb(int v);
+
+    bool autoCompactEnabled() const { return m_autoCompactEnabled; }
+    void setAutoCompactEnabled(bool v);
+
+    int autoCompactThresholdPercent() const { return m_autoCompactThresholdPercent; }
+    void setAutoCompactThresholdPercent(int v);
+
+    int autoCompactFixedTokens() const { return m_autoCompactFixedTokens; }
+    void setAutoCompactFixedTokens(int v);
+
+    bool autoCompactSaveToMemory() const { return m_autoCompactSaveToMemory; }
+    void setAutoCompactSaveToMemory(bool v);
+
+    int autoCompactKeepRecentMessages() const { return m_autoCompactKeepRecentMessages; }
+    void setAutoCompactKeepRecentMessages(int v);
 
     QString sttModel() const { return m_sttModel; }
     void setSttModel(const QString& v);
@@ -223,6 +281,7 @@ private:
     QString m_dataDir;
     QString m_repoDir;
     QString m_backupMirrorDir;
+    QString m_exportsDir;
 
     bool m_softwareRender = false;
     bool m_softwareRenderActive = false;
@@ -238,14 +297,28 @@ private:
     QString m_apiKey = QStringLiteral("sk-local");
     QString m_modelAlias = QStringLiteral("local");
 
-    double m_temperature = 1.0;
-    double m_topP = 0.95;
+    double m_temperature = 0.60;
+    double m_topP = 0.90;
     int m_topK = 20;
     int m_maxTokens = 0; // 0 = ilimitado (usa toda a janela de contexto restante do modelo)
     QString m_defaultEffort = QStringLiteral("high");
     int m_defaultContextLimit = 262144;
     QString m_defaultExecutionMode = QStringLiteral("agent");
     bool m_defaultWebSearch = false;
+    bool m_directStyleNoEmoji = true;
+    bool m_autoOpenInspector = true;
+    bool m_artifactsEnabled = true;
+    bool m_defaultMarkdownSummary = false;
+    bool m_agentStepLimitEnabled = false;
+    int m_agentMaxSteps = 25;
+    int m_agentShellTimeoutSec = 60;
+    int m_inlineFileMaxKb = 64;
+    bool m_autoCompactEnabled = true;
+    int m_autoCompactThresholdPercent = 88;
+    int m_autoCompactFixedTokens = 0;
+    bool m_autoCompactSaveToMemory = true;
+    int m_autoCompactKeepRecentMessages = 4;
+    bool m_samplingMigratedV104 = true;
 
     QString m_sttModel = QStringLiteral("small-q5_1");
     QString m_sttLanguage = QStringLiteral("pt");

@@ -7,18 +7,20 @@ Rectangle {
     id: root
     implicitHeight: cardCol.implicitHeight + 16
     radius: Theme.radiusSm
+    clip: true
     color: Theme.bgSurface
-    border.color: status === "awaiting_approval" ? Theme.warning
+    border.color: (status === "awaiting_approval" || status === "interrupted") ? Theme.warning
                   : (status === "error" ? Theme.danger : Theme.borderSubtle)
     border.width: 1
 
     property string toolId: ""
     property string toolName: ""
     property string argumentsJson: "{}"
-    property string status: "running" // running | awaiting_approval | done | error | denied
+    property string status: "running" // running | awaiting_approval | done | error | denied | interrupted
     property string summary: ""
     property string output: ""
     property bool expanded: status === "awaiting_approval"
+    property bool showFullOutput: false
 
     ColumnLayout {
         id: cardCol
@@ -45,7 +47,7 @@ Rectangle {
                     Layout.alignment: Qt.AlignVCenter
                     color: {
                         if (root.status === "running") return Theme.accent;
-                        if (root.status === "awaiting_approval") return Theme.warning;
+                        if (root.status === "awaiting_approval" || root.status === "interrupted") return Theme.warning;
                         if (root.status === "done") return Theme.success;
                         return Theme.danger;
                     }
@@ -65,6 +67,7 @@ Rectangle {
                     font.pixelSize: 12
                     elide: Text.ElideRight
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                 }
 
                 Label {
@@ -72,11 +75,12 @@ Rectangle {
                         if (root.status === "done") return "Concluído";
                         if (root.status === "error") return "Erro";
                         if (root.status === "denied") return "Recusado";
+                        if (root.status === "interrupted") return "Interrompido";
                         if (root.status === "awaiting_approval") return "Confirmar";
                         return "Executando...";
                     }
                     color: root.status === "done" ? Theme.success
-                           : (root.status === "awaiting_approval" ? Theme.warning
+                           : ((root.status === "awaiting_approval" || root.status === "interrupted") ? Theme.warning
                               : (root.status === "running" ? Theme.accent : Theme.danger))
                     font.pixelSize: 11
                     font.bold: true
@@ -121,60 +125,104 @@ Rectangle {
             }
         }
 
-        // Expandable Details (Arguments + Output)
-        ColumnLayout {
-            visible: root.expanded
+        // Lazy-loaded Details (Arguments + 20-line preview with on-demand full output toggle)
+        Loader {
+            active: root.expanded
+            visible: active
             Layout.fillWidth: true
-            spacing: 6
+            Layout.preferredHeight: item ? item.implicitHeight : 0
 
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: Math.min(120, argsEdit.implicitHeight + 12)
-                radius: Theme.radiusXs
-                color: Theme.bgCode
-                clip: true
+            sourceComponent: ColumnLayout {
+                width: parent ? parent.width : 600
+                spacing: 6
 
-                TextEdit {
-                    id: argsEdit
-                    anchors.fill: parent
-                    anchors.margins: 6
-                    text: "Args: " + root.argumentsJson
-                    color: Theme.textMuted
-                    font.pixelSize: 11
-                    font.family: Theme.fontMono
-                    wrapMode: TextEdit.WrapAnywhere
-                    readOnly: true
-                    selectByMouse: true
+                readonly property var previewMeta: {
+                    var raw = String(root.output || "");
+                    if (raw.length === 0) return { text: "", truncated: false, totalLines: 0 };
+                    var lines = raw.split("\n");
+                    var maxPreviewLines = 20;
+                    var maxPreviewChars = 2400;
+                    if (lines.length <= maxPreviewLines && raw.length <= maxPreviewChars) {
+                        return { text: raw, truncated: false, totalLines: lines.length };
+                    }
+                    var sliced = lines.slice(0, maxPreviewLines).join("\n");
+                    if (sliced.length > maxPreviewChars) {
+                        sliced = sliced.slice(0, maxPreviewChars) + "…";
+                    }
+                    return { text: sliced, truncated: true, totalLines: lines.length };
                 }
-            }
 
-            Rectangle {
-                visible: root.output.length > 0
-                Layout.fillWidth: true
-                implicitHeight: Math.min(220, Math.max(40, outEdit.implicitHeight + 12))
-                radius: Theme.radiusXs
-                color: Theme.bgCode
-                clip: true
-
-                ScrollView {
-                    id: outScroll
-                    anchors.fill: parent
-                    anchors.margins: 6
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: Math.min(120, argsEdit.implicitHeight + 12)
+                    radius: Theme.radiusXs
+                    color: Theme.bgCode
                     clip: true
-                    contentWidth: availableWidth
-                    ScrollBar.vertical: StyledScrollBar {}
-                    SmoothWheelHandler { flickable: outScroll.contentItem; stepPx: 110 }
 
                     TextEdit {
-                        id: outEdit
-                        width: outScroll.availableWidth
-                        text: root.output
-                        color: Theme.textSecondary
+                        id: argsEdit
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        text: "Args: " + (root.argumentsJson.length > 1200 ? (root.argumentsJson.slice(0, 1200) + "…") : root.argumentsJson)
+                        textFormat: TextEdit.PlainText
+                        color: Theme.textMuted
                         font.pixelSize: 11
                         font.family: Theme.fontMono
                         wrapMode: TextEdit.WrapAnywhere
                         readOnly: true
                         selectByMouse: true
+                    }
+                }
+
+                Rectangle {
+                    visible: root.output.length > 0
+                    Layout.fillWidth: true
+                    implicitHeight: Math.min(260, Math.max(40, outEdit.implicitHeight + 12))
+                    radius: Theme.radiusXs
+                    color: Theme.bgCode
+                    clip: true
+
+                    ScrollView {
+                        id: outScroll
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        clip: true
+                        contentWidth: availableWidth
+                        ScrollBar.vertical: StyledScrollBar {}
+                        SmoothWheelHandler { flickable: outScroll.contentItem; stepPx: 110 }
+
+                        TextEdit {
+                            id: outEdit
+                            width: outScroll.availableWidth
+                            text: root.showFullOutput ? root.output : previewMeta.text
+                            textFormat: TextEdit.PlainText
+                            color: Theme.textSecondary
+                            font.pixelSize: 11
+                            font.family: Theme.fontMono
+                            wrapMode: TextEdit.WrapAnywhere
+                            readOnly: true
+                            selectByMouse: true
+                        }
+                    }
+                }
+
+                RowLayout {
+                    visible: previewMeta.truncated
+                    Layout.fillWidth: true
+                    Label {
+                        text: root.showFullOutput
+                              ? ("Exibindo saída completa (" + previewMeta.totalLines + " linhas)")
+                              : ("Prévia de 20 de " + previewMeta.totalLines + " linhas")
+                        color: Theme.textMuted
+                        font.pixelSize: 10
+                        font.family: Theme.fontMono
+                        Layout.fillWidth: true
+                    }
+                    UiButton {
+                        compact: true
+                        variant: "ghost"
+                        text: root.showFullOutput ? "Mostrar prévia" : "Ver saída completa"
+                        onClicked: root.showFullOutput = !root.showFullOutput
                     }
                 }
             }

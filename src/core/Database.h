@@ -78,7 +78,16 @@ struct ChatRecord {
     bool webSearchEnabled = false;
     bool agentModeEnabled = false;
     QString executionMode; // "chat" | "plan" | "agent" (empty = infer from agentModeEnabled)
+    int artifactsEnabledOverride = -1; // -1 = inherit global, 0 = off, 1 = on
+    int mdSummaryEnabledOverride = -1; // -1 = inherit global, 0 = off, 1 = on
     int contextLimit = 262144;
+    int lastPromptTokens = 0;
+    int lastCompletionTokens = 0;
+    int contextTokensUsed = 0;
+    int64_t compactedBeforeMessageId = 0;
+    QString compactionSummary;
+    int compactionCount = 0;
+    QString lastCompactedAt;
     bool pinned = false;
     QString createdAt;
     QString updatedAt;
@@ -93,10 +102,12 @@ struct MessageRecord {
     QString attachmentsJson;
     QString toolCallsJson;
     QString sourcesJson;
+    QString segmentsJson;
     int promptTokens = 0;
     int completionTokens = 0;
     double tokPerSec = 0.0;
     int64_t elapsedMs = 0;
+    QString status = QStringLiteral("done"); // done | streaming | interrupted | error
     QString createdAt;
 };
 
@@ -136,6 +147,36 @@ struct ServerProfileRecord {
     bool isActive = false;
 };
 
+struct ArtifactRecord {
+    QString id;
+    int64_t chatId = 0;
+    std::optional<int64_t> projectId;
+    QString title;
+    QString kind; // html | react | qml | svg | markdown | code | csv
+    QString language;
+    QString filePath; // optional disk path linked to this artifact (e.g. RESUMO_SESSAO.md, README.md, RELEASE_EN.md)
+    bool isSessionSummary = false;
+    int currentVersion = 1;
+    QString createdAt;
+    QString updatedAt;
+};
+
+struct ArtifactVersionRecord {
+    int64_t id = 0;
+    QString artifactId;
+    int version = 1;
+    QString content;
+    QString summary;
+    QString createdAt;
+};
+
+struct ChatActivityRecord {
+    int64_t chatId = 0;
+    QString filesJson = QStringLiteral("[]");
+    QString timelineJson = QStringLiteral("[]");
+    QString updatedAt;
+};
+
 class Database {
 public:
     Database() = default;
@@ -160,6 +201,14 @@ public:
     // Chats
     int64_t createChat(const ChatRecord& c);
     bool updateChat(const ChatRecord& c);
+    bool updateChatContextUsage(int64_t chatId, int promptTokens, int completionTokens, int contextTokensUsed);
+    bool updateChatCompaction(int64_t chatId, int64_t compactedBeforeMessageId, const QString& summary, int compactionCount);
+    int64_t commitCompactionAtomic(int64_t chatId,
+                                   int64_t compactedBeforeMessageId,
+                                   const QString& summary,
+                                   int compactionCount,
+                                   int contextTokensUsed,
+                                   const MessageRecord& dividerMsg);
     bool deleteChat(int64_t chatId);
     QVector<ChatRecord> listChats(std::optional<int64_t> projectId = std::nullopt, bool onlyStandalone = false);
     std::optional<ChatRecord> getChat(int64_t chatId);
@@ -167,6 +216,7 @@ public:
     // Messages
     int64_t insertMessage(const MessageRecord& m);
     bool updateMessage(const MessageRecord& m);
+    int recoverInterruptedMessages();
     bool deleteMessagesAfter(int64_t chatId, int64_t messageId);
     bool deleteMessage(int64_t messageId);
     QVector<MessageRecord> listMessages(int64_t chatId);
@@ -185,6 +235,26 @@ public:
     bool setActiveServerProfile(int64_t id);
     QVector<ServerProfileRecord> listServerProfiles();
     std::optional<ServerProfileRecord> getActiveServerProfile();
+
+    // Artifacts
+    bool createArtifact(const ArtifactRecord& a, const QString& initialContent, const QString& summary);
+    bool addArtifactVersion(const QString& artifactId, int version, const QString& content, const QString& summary,
+                            const QString& newTitle = QString(), const QString& newKind = QString(), const QString& newLang = QString());
+    bool updateArtifactFileLink(const QString& artifactId, const QString& filePath, bool isSessionSummary);
+    bool renameArtifact(const QString& artifactId, const QString& newTitle);
+    bool deleteArtifact(const QString& artifactId);
+    QVector<ArtifactRecord> listArtifactsForChat(int64_t chatId);
+    QVector<ArtifactRecord> listArtifactsForProject(int64_t projectId);
+    std::optional<ArtifactRecord> getArtifact(const QString& artifactId);
+    std::optional<ArtifactRecord> findArtifactByFilePath(int64_t chatId, const QString& filePath);
+    std::optional<ArtifactRecord> findSessionSummaryArtifact(int64_t chatId);
+    QVector<ArtifactVersionRecord> listArtifactVersions(const QString& artifactId);
+    std::optional<ArtifactVersionRecord> getArtifactVersion(const QString& artifactId, int version);
+
+    // Chat Activity persistence
+    bool saveChatActivity(const ChatActivityRecord& rec);
+    std::optional<ChatActivityRecord> getChatActivity(int64_t chatId);
+    bool clearChatActivity(int64_t chatId);
 
     bool backupToFile(const QString& destPath);
 

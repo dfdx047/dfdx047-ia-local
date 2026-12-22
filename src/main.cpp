@@ -1,9 +1,12 @@
 #include "agent/AgentRunner.h"
+#include "core/ActivityTracker.h"
 #include "core/AppController.h"
 #include "core/AppSettings.h"
+#include "core/ArtifactManager.h"
 #include "core/Database.h"
 #include "core/MemoryManager.h"
 #include "core/MessageModel.h"
+#include "core/QmlSandboxBridge.h"
 #include "core/SvgIconProvider.h"
 #include "network/LlmClient.h"
 #include "network/WebTools.h"
@@ -16,15 +19,25 @@
 #include "stt/WhisperWorker.h"
 
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QElapsedTimer>
 #include <QGuiApplication>
+#include <QHostAddress>
 #include <QIcon>
+#include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMetaObject>
+#include <QMimeData>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTimer>
 #include <QWheelEvent>
 #include <cstdio>
@@ -35,7 +48,7 @@
 #endif
 
 #ifndef DFDX047_VERSION
-#define DFDX047_VERSION "1.0.4"
+#define DFDX047_VERSION "1.0.9"
 #endif
 
 int main(int argc, char* argv[])
@@ -43,6 +56,12 @@ int main(int argc, char* argv[])
     bool cliSoftwareRender = false;
     bool cliUiSmokeTest = false;
     bool cliUiScrollTest = false;
+    bool cliUiInspectorTest = false;
+    bool cliUiStressTest = false;
+    bool cliUiUsabilityTest = false;
+    bool cliUiMultistepTest = false;
+    bool cliUiCompactionTest = false;
+    bool cliUiSamplingTest = false;
     QString cliDataDir;
     QString cliScreenshotDir;
     QString cliThemeOverride;
@@ -59,6 +78,24 @@ int main(int argc, char* argv[])
         } else if (std::strcmp(argv[i], "--ui-scroll-test") == 0) {
             cliUiScrollTest = true;
             cliSoftwareRender = true;
+        } else if (std::strcmp(argv[i], "--ui-inspector-test") == 0) {
+            cliUiInspectorTest = true;
+            cliSoftwareRender = true;
+        } else if (std::strcmp(argv[i], "--ui-stress-test") == 0) {
+            cliUiStressTest = true;
+            cliSoftwareRender = true;
+        } else if (std::strcmp(argv[i], "--ui-usability-test") == 0) {
+            cliUiUsabilityTest = true;
+            cliSoftwareRender = true;
+        } else if (std::strcmp(argv[i], "--ui-multistep-test") == 0) {
+            cliUiMultistepTest = true;
+            cliSoftwareRender = true;
+        } else if (std::strcmp(argv[i], "--ui-compaction-test") == 0) {
+            cliUiCompactionTest = true;
+            cliSoftwareRender = true;
+        } else if (std::strcmp(argv[i], "--ui-sampling-test") == 0) {
+            cliUiSamplingTest = true;
+            cliSoftwareRender = true;
         } else if (std::strcmp(argv[i], "--version") == 0) {
             std::printf("dfdx047-ai %s\n", DFDX047_VERSION);
             return 0;
@@ -66,7 +103,6 @@ int main(int argc, char* argv[])
             cliDataDir = QString::fromUtf8(argv[++i]);
         } else if (std::strcmp(argv[i], "--ui-screenshot-dir") == 0 && i + 1 < argc) {
             cliScreenshotDir = QString::fromUtf8(argv[++i]);
-            cliUiSmokeTest = true;
             cliSoftwareRender = true;
         } else if (std::strcmp(argv[i], "--theme") == 0 && i + 1 < argc) {
             cliThemeOverride = QString::fromUtf8(argv[++i]);
@@ -78,6 +114,12 @@ int main(int argc, char* argv[])
                 cliWinW = parts[0].toInt();
                 cliWinH = parts[1].toInt();
             }
+        }
+        if (!cliScreenshotDir.isEmpty()
+            && !cliUiScrollTest && !cliUiInspectorTest && !cliUiStressTest
+            && !cliUiUsabilityTest && !cliUiMultistepTest && !cliUiCompactionTest
+            && !cliUiSamplingTest) {
+            cliUiSmokeTest = true;
         }
     }
 
@@ -138,14 +180,17 @@ int main(int argc, char* argv[])
     dfdx::MessageModel messageModel;
     dfdx::MemoryManager memoryManager(&settings, &db);
     dfdx::WebTools webTools(&settings);
-    dfdx::AgentRunner agentRunner(&memoryManager, &webTools);
+    dfdx::ActivityTracker activityTracker(&db, platform.get());
+    dfdx::ArtifactManager artifactManager(&settings, &db, platform.get());
+    dfdx::QmlSandboxBridge qmlSandbox;
+    dfdx::AgentRunner agentRunner(&memoryManager, &webTools, &artifactManager, &activityTracker);
     dfdx::WhisperWorker whisperWorker(&settings);
     dfdx::ModelScanner modelScanner(&settings, &db);
     dfdx::ServerManager serverManager(&settings, &db, platform.get(), &llm);
     dfdx::UpdateManager updateManager(&settings);
     dfdx::BenchRunner benchRunner(&settings, &db, platform.get());
     dfdx::BackupManager backupManager(&settings, &db, &memoryManager);
-    dfdx::AppController controller(&settings, &db, platform.get(), &llm, &messageModel, &memoryManager, &agentRunner);
+    dfdx::AppController controller(&settings, &db, platform.get(), &llm, &messageModel, &memoryManager, &agentRunner, &artifactManager, &activityTracker);
 
     QObject::connect(&backupManager, &dfdx::BackupManager::dataRestored, &controller, [&]() {
         controller.reloadAll();
@@ -155,10 +200,14 @@ int main(int argc, char* argv[])
 
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("icon"), new dfdx::SvgIconProvider());
+    engine.addImageProvider(QStringLiteral("artifactsvg"), new dfdx::ArtifactSvgProvider(&artifactManager));
     engine.rootContext()->setContextProperty(QStringLiteral("settings"), &settings);
     engine.rootContext()->setContextProperty(QStringLiteral("messageModel"), &messageModel);
     engine.rootContext()->setContextProperty(QStringLiteral("memoryManager"), &memoryManager);
     engine.rootContext()->setContextProperty(QStringLiteral("agentRunner"), &agentRunner);
+    engine.rootContext()->setContextProperty(QStringLiteral("activityTracker"), &activityTracker);
+    engine.rootContext()->setContextProperty(QStringLiteral("artifactManager"), &artifactManager);
+    engine.rootContext()->setContextProperty(QStringLiteral("qmlSandbox"), &qmlSandbox);
     engine.rootContext()->setContextProperty(QStringLiteral("whisperWorker"), &whisperWorker);
     engine.rootContext()->setContextProperty(QStringLiteral("modelScanner"), &modelScanner);
     engine.rootContext()->setContextProperty(QStringLiteral("serverManager"), &serverManager);
@@ -219,11 +268,17 @@ int main(int argc, char* argv[])
             return qvariant_cast<QObject*>(obj->property("contentItem"));
         };
 
-        int stage = 0;
-        double savedChatY = 0.0;
-        double savedTouchY = 0.0;
+        struct ScrollState {
+            int stage = 0;
+            double savedChatY = 0.0;
+            double savedTouchY = 0.0;
+        };
+        auto st = std::make_shared<ScrollState>();
         auto* timer = new QTimer(&app);
-        QObject::connect(timer, &QTimer::timeout, &app, [&, rootObj, quickWin, timer]() {
+        QObject::connect(timer, &QTimer::timeout, &app, [st, rootObj, quickWin, timer, sendWheel, flickableOf, &controller]() {
+            int& stage = st->stage;
+            double& savedChatY = st->savedChatY;
+            double& savedTouchY = st->savedTouchY;
             auto fail = [&](const char* msg) {
                 std::fprintf(stderr, "SCROLL_E2E_FAIL stage=%d: %s\n", stage, msg);
                 timer->stop();
@@ -386,6 +441,488 @@ int main(int argc, char* argv[])
             }
         });
         timer->start(220);
+    } else if (cliUiInspectorTest) {
+        if (engine.rootObjects().isEmpty()) {
+            std::fprintf(stderr, "INSPECTOR_E2E_FAIL: no root QML object\n");
+            return 2;
+        }
+        QObject* rootObj = engine.rootObjects().first();
+        auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
+        if (!quickWin) {
+            std::fprintf(stderr, "INSPECTOR_E2E_FAIL: root is not QQuickWindow\n");
+            return 3;
+        }
+        if (cliWinW >= 940 && cliWinH >= 620) {
+            quickWin->resize(cliWinW, cliWinH);
+        } else {
+            quickWin->resize(1280, 820);
+        }
+        if (!cliScreenshotDir.isEmpty()) {
+            QDir().mkpath(cliScreenshotDir);
+        }
+
+        auto stagePtr = std::make_shared<int>(0);
+        auto* timer = new QTimer(&app);
+        QObject::connect(timer, &QTimer::timeout, &app, [stagePtr, rootObj, quickWin, timer, cliScreenshotDir, &activityTracker, &artifactManager, &settings]() {
+            int& stage = *stagePtr;
+            auto fail = [&](const char* msg) {
+                std::fprintf(stderr, "INSPECTOR_E2E_FAIL stage=%d: %s\n", stage, msg);
+                timer->stop();
+                QCoreApplication::exit(30 + stage);
+            };
+
+            auto* chatView = rootObj->findChild<QQuickItem*>(QStringLiteral("tabChatView"));
+            if (!chatView) return fail("tabChatView missing");
+
+            if (stage == 0) {
+                // Stage 0: Panel collapsed cleanly
+                chatView->setProperty("inspectorOpen", false);
+                stage = 1;
+            } else if (stage == 1) {
+                if (chatView->property("inspectorOpen").toBool()) return fail("inspectorOpen should be false");
+                if (!cliScreenshotDir.isEmpty()) {
+                    quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/chat_collapsed.png"));
+                }
+                // Stage 1 -> Open panel on Atividade tab (0) and select first file diff
+                chatView->setProperty("inspectorTab", 0);
+                chatView->setProperty("inspectorOpen", true);
+                if (!activityTracker.files().isEmpty()) {
+                    activityTracker.selectFile(activityTracker.files().first().toMap().value(QStringLiteral("path")).toString());
+                }
+                stage = 2;
+            } else if (stage == 2) {
+                if (!chatView->property("inspectorOpen").toBool()) return fail("inspectorOpen should be true");
+                auto* panel = rootObj->findChild<QQuickItem*>(QStringLiteral("rightInspectorPanel"));
+                if (!panel || panel->width() < 260) return fail("rightInspectorPanel did not expand");
+                if (!cliScreenshotDir.isEmpty()) {
+                    quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/chat_activity_diff.png"));
+                }
+                // Stage 2 -> Switch to Artefatos tab (1), Preview mode (0) — SVG artifact
+                chatView->setProperty("inspectorTab", 1);
+                const auto arts = artifactManager.artifacts();
+                for (const auto& item : arts) {
+                    const auto m = item.toMap();
+                    if (m.value(QStringLiteral("kind")).toString() == QStringLiteral("svg")) {
+                        artifactManager.selectArtifact(m.value(QStringLiteral("id")).toString());
+                        break;
+                    }
+                }
+                stage = 3;
+            } else if (stage == 3) {
+                if (!cliScreenshotDir.isEmpty()) {
+                    quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/chat_artifact_svg.png"));
+                }
+                // Select valid QML artifact
+                const auto arts = artifactManager.artifacts();
+                for (const auto& item : arts) {
+                    const auto m = item.toMap();
+                    const QString t = m.value(QStringLiteral("title")).toString();
+                    if (m.value(QStringLiteral("kind")).toString() == QStringLiteral("qml")
+                        && t.contains(QStringLiteral("Valido"), Qt::CaseSensitive)) {
+                        artifactManager.selectArtifact(m.value(QStringLiteral("id")).toString());
+                        break;
+                    }
+                }
+                stage = 4;
+            } else if (stage == 4) {
+                auto* sandbox = rootObj->findChild<QQuickItem*>(QStringLiteral("qmlSandboxPreview"));
+                if (!sandbox || !sandbox->property("sandboxOk").toBool()) {
+                    return fail("valid QML sandbox artifact failed to render");
+                }
+                if (!cliScreenshotDir.isEmpty()) {
+                    quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/chat_artifact_qml.png"));
+                }
+                // Select invalid QML artifact -> must catch error safely without crashing
+                const auto arts = artifactManager.artifacts();
+                for (const auto& item : arts) {
+                    const auto m = item.toMap();
+                    const QString t = m.value(QStringLiteral("title")).toString();
+                    if (m.value(QStringLiteral("kind")).toString() == QStringLiteral("qml")
+                        && t.contains(QStringLiteral("Invalido"), Qt::CaseSensitive)) {
+                        artifactManager.selectArtifact(m.value(QStringLiteral("id")).toString());
+                        break;
+                    }
+                }
+                stage = 5;
+            } else if (stage == 5) {
+                auto* sandbox = rootObj->findChild<QQuickItem*>(QStringLiteral("qmlSandboxPreview"));
+                if (!sandbox || sandbox->property("sandboxOk").toBool() || sandbox->property("sandboxError").toString().isEmpty()) {
+                    return fail("invalid QML sandbox artifact did not report isolated error");
+                }
+                // Select HTML v1->v2 artifact first, then switch Artifacts view mode to Diff (2)
+                const auto arts = artifactManager.artifacts();
+                for (const auto& item : arts) {
+                    const auto m = item.toMap();
+                    if (m.value(QStringLiteral("kind")).toString() == QStringLiteral("html")) {
+                        artifactManager.selectArtifact(m.value(QStringLiteral("id")).toString());
+                        break;
+                    }
+                }
+                auto* artView = rootObj->findChild<QQuickItem*>(QStringLiteral("artifactsTabView"));
+                if (artView) {
+                    artView->setProperty("viewMode", 2);
+                }
+                stage = 6;
+            } else if (stage == 6) {
+                if (!cliScreenshotDir.isEmpty()) {
+                    quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/chat_artifact_diff.png"));
+                }
+                // Test compact 940x620 + Solid theme (collapse sidebar as well for clean compact layout)
+                auto* sb = rootObj->findChild<QQuickItem*>(QStringLiteral("mainSidebar"));
+                if (sb) sb->setProperty("collapsed", true);
+                quickWin->resize(940, 620);
+                settings.setThemeMode(QStringLiteral("solid"));
+                stage = 7;
+            } else if (stage == 7) {
+                if (!cliScreenshotDir.isEmpty()) {
+                    quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/chat_compact_solid.png"));
+                }
+                // Close panel again
+                chatView->setProperty("inspectorOpen", false);
+                stage = 8;
+            } else if (stage == 8) {
+                if (chatView->property("inspectorOpen").toBool()) return fail("inspectorOpen did not close");
+                std::printf("INSPECTOR_E2E_OK\n");
+                std::fflush(stdout);
+                timer->stop();
+                QCoreApplication::quit();
+            }
+        });
+        timer->start(260);
+    } else if (cliUiMultistepTest) {
+        if (engine.rootObjects().isEmpty()) {
+            std::fprintf(stderr, "MULTISTEP_E2E_FAIL: no root QML object\n");
+            return 2;
+        }
+        QObject* rootObj = engine.rootObjects().first();
+        auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
+        if (!quickWin) {
+            std::fprintf(stderr, "MULTISTEP_E2E_FAIL: root is not QQuickWindow\n");
+            return 3;
+        }
+        if (cliWinW >= 940 && cliWinH >= 620) {
+            quickWin->resize(cliWinW, cliWinH);
+        } else {
+            quickWin->resize(1280, 820);
+        }
+        if (!cliScreenshotDir.isEmpty()) {
+            QDir().mkpath(cliScreenshotDir);
+        }
+
+        auto* mockServer = new QTcpServer(&app);
+        if (!mockServer->listen(QHostAddress::LocalHost, 0)) {
+            std::fprintf(stderr, "MULTISTEP_E2E_FAIL: failed to listen on localhost\n");
+            return 4;
+        }
+        settings.setServerHost(QStringLiteral("127.0.0.1"));
+        settings.setServerPort(mockServer->serverPort());
+        settings.setIsRemote(false);
+        settings.setDefaultExecutionMode(QStringLiteral("agent"));
+
+        auto reqCount = std::make_shared<int>(0);
+
+        auto buildFramesForStep = [](int step) -> QVector<QByteArray> {
+            auto textChunk = [](const QString& piece) -> QByteArray {
+                QJsonObject delta{{QStringLiteral("content"), piece}};
+                QJsonObject choice{{QStringLiteral("index"), 0}, {QStringLiteral("delta"), delta}};
+                QJsonObject payload{{QStringLiteral("choices"), QJsonArray{choice}}};
+                return "data: " + QJsonDocument(payload).toJson(QJsonDocument::Compact) + "\n\n";
+            };
+            auto toolFrame = [](const QString& callId, const QString& cmd) -> QByteArray {
+                const QString argsStr = QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("command"), cmd}}).toJson(QJsonDocument::Compact));
+                QJsonObject fn{{QStringLiteral("name"), QStringLiteral("run_shell")}, {QStringLiteral("arguments"), argsStr}};
+                QJsonObject tc{{QStringLiteral("index"), 0}, {QStringLiteral("id"), callId}, {QStringLiteral("type"), QStringLiteral("function")}, {QStringLiteral("function"), fn}};
+                QJsonObject delta{{QStringLiteral("tool_calls"), QJsonArray{tc}}};
+                QJsonObject choice{{QStringLiteral("index"), 0}, {QStringLiteral("delta"), delta}, {QStringLiteral("finish_reason"), QStringLiteral("tool_calls")}};
+                QJsonObject payload{{QStringLiteral("choices"), QJsonArray{choice}}};
+                return "data: " + QJsonDocument(payload).toJson(QJsonDocument::Compact) + "\n\n";
+            };
+
+            if (step == 0) {
+                return {
+                    textChunk(QStringLiteral("Conectado à rede Vodafone-5G (Wi-Fi 6). ")),
+                    textChunk(QStringLiteral("Primeiro vou verificar a interface ativa e medir a latência:")),
+                    toolFrame(QStringLiteral("call_wifi_1"), QStringLiteral("printf 'iface=wlp4s0 link=866Mbps rtt_avg=14.2ms\\n'")),
+                    "data: [DONE]\n\n"
+                };
+            }
+            if (step == 1) {
+                return {
+                    textChunk(QStringLiteral("Latência estável (14,2 ms). ")),
+                    textChunk(QStringLiteral("Agora medirei a velocidade de download via Cloudflare:")),
+                    toolFrame(QStringLiteral("call_wifi_2"), QStringLiteral("printf 'cloudflare_dl=318.4 Mbps\\n'")),
+                    "data: [DONE]\n\n"
+                };
+            }
+            if (step == 2) {
+                return {
+                    textChunk(QStringLiteral("Download consistente em 318 Mbps. ")),
+                    textChunk(QStringLiteral("Confirmando em um segundo servidor:")),
+                    toolFrame(QStringLiteral("call_wifi_3"), QStringLiteral("printf 'mirror_dl=311.8 Mbps\\n'")),
+                    "data: [DONE]\n\n"
+                };
+            }
+            if (step == 3) {
+                return {
+                    textChunk(QStringLiteral("Taxa de download consistente. ")),
+                    textChunk(QStringLiteral("Por fim, medindo o upload:")),
+                    toolFrame(QStringLiteral("call_wifi_4"), QStringLiteral("printf 'cloudflare_ul=154.6 Mbps\\n'")),
+                    "data: [DONE]\n\n"
+                };
+            }
+            QVector<QByteArray> out;
+            out.append(textChunk(QStringLiteral("## Resultado do teste de velocidade (agora)\n\n")));
+            out.append(textChunk(QStringLiteral("A conexão Wi-Fi está estável e próxima do limite contratado.\n\n")));
+            out.append(textChunk(QStringLiteral("| Métrica | Medição | Avaliação |\n| --- | --- | --- |\n")));
+            out.append(textChunk(QStringLiteral("| **Latência (Ping)** | `14,2 ms` | Excelente |\n")));
+            out.append(textChunk(QStringLiteral("| **Download (Cloudflare)** | `318,4 Mbps` | Consistente |\n")));
+            out.append(textChunk(QStringLiteral("| **Download (Confirmação)** | `311,8 Mbps` | Estável |\n")));
+            out.append(textChunk(QStringLiteral("| **Upload** | `154,6 Mbps` | Ótimo |\n\n")));
+            out.append(textChunk(QStringLiteral("- Zero perda de pacotes durante as medições.\n- Canal 5 GHz operando sem sinais de congestionamento.")));
+            out.append("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"timings\":{\"predicted_per_second\":185.0}}\n\n");
+            out.append("data: {\"id\":\"chatcmpl-ms\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":3200,\"completion_tokens\":420,\"total_tokens\":3620}}\n\n");
+            out.append("data: [DONE]\n\n");
+            return out;
+        };
+
+        QObject::connect(mockServer, &QTcpServer::newConnection, &app, [mockServer, reqCount, buildFramesForStep]() {
+            QTcpSocket* sock = mockServer->nextPendingConnection();
+            if (!sock) return;
+            auto reqBuf = std::make_shared<QByteArray>();
+            auto started = std::make_shared<bool>(false);
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [sock, reqBuf, started, reqCount, buildFramesForStep]() {
+                reqBuf->append(sock->readAll());
+                if (*started || !reqBuf->contains("\r\n\r\n")) return;
+                *started = true;
+                const int step = (*reqCount)++;
+                const QVector<QByteArray> frames = buildFramesForStep(step);
+                sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
+                sock->flush();
+
+                auto idx = std::make_shared<int>(0);
+                auto* feedTimer = new QTimer(sock);
+                feedTimer->setInterval(45);
+                QObject::connect(feedTimer, &QTimer::timeout, sock, [sock, feedTimer, idx, frames]() {
+                    if (sock->state() != QAbstractSocket::ConnectedState) {
+                        feedTimer->stop();
+                        return;
+                    }
+                    if (*idx < frames.size()) {
+                        sock->write(frames.at(*idx));
+                        sock->flush();
+                        ++(*idx);
+                    }
+                    if (*idx >= frames.size()) {
+                        feedTimer->stop();
+                        sock->disconnectFromHost();
+                    }
+                });
+                feedTimer->start();
+            });
+            QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+        });
+
+        auto sendWheel = [quickWin](QQuickItem* item, const QPoint& pixelDelta, const QPoint& angleDelta) {
+            const QPointF centerScene = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+            const QPointF globalPos = quickWin->mapToGlobal(centerScene);
+            QWheelEvent ev(centerScene, globalPos, pixelDelta, angleDelta,
+                           Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(quickWin, &ev);
+        };
+
+        struct MultiStepState {
+            int stage = 0;
+            int waitTicks = 0;
+            double savedUpY = 0.0;
+            qint64 screenshotChatId = 0;
+        };
+        auto st = std::make_shared<MultiStepState>();
+        auto* driver = new QTimer(&app);
+        QObject::connect(driver, &QTimer::timeout, &app, [st, rootObj, quickWin, driver, sendWheel, reqCount, cliScreenshotDir, &db, &controller, &messageModel]() {
+            int& stage = st->stage;
+            auto fail = [&](const QString& msg) {
+                std::fprintf(stderr, "MULTISTEP_E2E_FAIL stage=%d: %s\n", stage, qPrintable(msg));
+                driver->stop();
+                QCoreApplication::exit(60 + stage);
+            };
+
+            auto* chatView = rootObj->findChild<QQuickItem*>(QStringLiteral("tabChatView"));
+            auto* chatList = rootObj->findChild<QQuickItem*>(QStringLiteral("chatListView"));
+            if (!chatView || !chatList) return fail(QStringLiteral("chatView/chatListView missing"));
+
+            if (stage == 0) {
+                // Create chat with 3 filler exchanges so the list overflows viewport immediately for scroll-under-streaming test
+                controller.newChat(0);
+                controller.renameChat(controller.currentChatId(), QStringLiteral("Teste de velocidade Wi-Fi"));
+                const qint64 cid = controller.currentChatId();
+                for (int i = 1; i <= 3; ++i) {
+                    dfdx::MessageRecord u;
+                    u.chatId = cid;
+                    u.role = QStringLiteral("user");
+                    u.content = QStringLiteral("Diagnóstico prévio #%1 da rede local e interface Wi-Fi.").arg(i);
+                    db.insertMessage(u);
+                    dfdx::MessageRecord a;
+                    a.chatId = cid;
+                    a.role = QStringLiteral("assistant");
+                    a.content = QStringLiteral("Registro #%1 verificado: interface `wlp4s0` ativa no canal 5 GHz com sinal estável.\n\nTudo pronto para iniciar a medição de velocidade quando solicitado.").arg(i);
+                    db.insertMessage(a);
+                }
+                controller.selectChat(cid);
+                controller.setCurrentExecutionMode(QStringLiteral("agent"));
+                controller.sendUserMessage(QStringLiteral("Teste a velocidade real do meu Wi-Fi agora."));
+                stage = 1;
+            } else if (stage == 1) {
+                // Wait until mid-stream (at least step 2 started and list overflows) then wheel UP
+                const double ch = chatList->property("contentHeight").toDouble();
+                if (*reqCount >= 2 && controller.isGenerating() && ch > chatList->height() + 120.0) {
+                    st->savedUpY = chatList->property("contentY").toDouble();
+                    sendWheel(chatList, QPoint(0, 0), QPoint(0, 360));
+                    stage = 2;
+                } else if (!controller.isGenerating()) {
+                    return fail(QStringLiteral("Multi-step turn finished before mid-stream scroll check (reqCount=%1 ch=%.1f)")
+                                    .arg(*reqCount).arg(ch));
+                }
+            } else if (stage == 2) {
+                const double yAfter = chatList->property("contentY").toDouble();
+                if (!(yAfter < st->savedUpY - 40.0)) {
+                    return fail(QStringLiteral("Scroll UP blocked during multi-step streaming: before=%.1f after=%.1f")
+                                    .arg(st->savedUpY).arg(yAfter));
+                }
+                if (chatView->property("autoFollow").toBool()) {
+                    return fail(QStringLiteral("autoFollow remained true after wheel UP during multi-step streaming"));
+                }
+                st->savedUpY = yAfter;
+                stage = 3;
+            } else if (stage == 3) {
+                // Verify subsequent tool steps & streaming chunks do NOT yank user back down
+                const double yNow = chatList->property("contentY").toDouble();
+                if (yNow > st->savedUpY + 15.0) {
+                    return fail(QStringLiteral("Multi-step streaming yanked user back down: locked=%.1f now=%.1f")
+                                    .arg(st->savedUpY).arg(yNow));
+                }
+                if (chatView->property("autoFollow").toBool()) {
+                    return fail(QStringLiteral("autoFollow re-enabled unexpectedly during multi-step streaming"));
+                }
+                if (!controller.isGenerating()) {
+                    // Scroll to bottom so the finished multi-step bubble is instantiated & visible
+                    QMetaObject::invokeMethod(chatView, "scrollToBottomSmooth", Q_ARG(QVariant, true));
+                    stage = 4;
+                    st->waitTicks = 0;
+                }
+            } else if (stage == 4) {
+                if (++st->waitTicks < 2) return;
+
+                // Validate plain content paragraph breaks
+                const auto lastRec = messageModel.recordAt(messageModel.rowCount() - 1);
+                if (!lastRec.content.contains(QStringLiteral("latência:\n\nLatência estável"))
+                    || !lastRec.content.contains(QStringLiteral("Cloudflare:\n\nDownload consistente"))
+                    || !lastRec.content.contains(QStringLiteral("upload:\n\n## Resultado do teste de velocidade (agora)"))) {
+                    return fail(QStringLiteral("Missing \\n\\n breaks in plain content: %1").arg(lastRec.content.left(300)));
+                }
+                if (lastRec.content.contains(QStringLiteral(":Latência"))
+                    || lastRec.content.contains(QStringLiteral(":Download"))
+                    || lastRec.content.contains(QStringLiteral(":##"))) {
+                    return fail(QStringLiteral("Detected glued multi-step text in plain content"));
+                }
+
+                // Validate chronological visual order in the live QML scene graph (ListView delegates live in childItems())
+                auto findVisualItem = [](QQuickItem* root, const QString& name) -> QQuickItem* {
+                    std::function<QQuickItem*(QQuickItem*)> dfs = [&](QQuickItem* cur) -> QQuickItem* {
+                        if (!cur) return nullptr;
+                        if (cur->objectName() == name) return cur;
+                        for (QQuickItem* ch : cur->childItems()) {
+                            if (QQuickItem* found = dfs(ch)) return found;
+                        }
+                        return nullptr;
+                    };
+                    return dfs(root);
+                };
+
+                const QStringList expectedNames = {
+                    QStringLiteral("segment_intermediate_text_0"),
+                    QStringLiteral("segment_tool_call_wifi_1"),
+                    QStringLiteral("segment_intermediate_text_2"),
+                    QStringLiteral("segment_tool_call_wifi_2"),
+                    QStringLiteral("segment_intermediate_text_4"),
+                    QStringLiteral("segment_tool_call_wifi_3"),
+                    QStringLiteral("segment_intermediate_text_6"),
+                    QStringLiteral("segment_tool_call_wifi_4"),
+                    QStringLiteral("segment_final_text_8")
+                };
+
+                double prevY = -1e9;
+                QQuickItem* finalSegItem = nullptr;
+                for (const QString& name : expectedNames) {
+                    auto* segItem = findVisualItem(chatList, name);
+                    if (!segItem || !segItem->isVisible() || segItem->height() <= 0.0) {
+                        return fail(QStringLiteral("Missing or invisible chronological segment: %1").arg(name));
+                    }
+                    const double sy = segItem->mapToScene(QPointF(0, 0)).y();
+                    if (sy <= prevY + 1.0) {
+                        return fail(QStringLiteral("Out-of-order Y for %1: %.1f <= %.1f").arg(name).arg(sy).arg(prevY));
+                    }
+                    prevY = sy;
+                    if (name == QStringLiteral("segment_final_text_8")) {
+                        finalSegItem = segItem;
+                    }
+                }
+
+                // Verify "## Resultado do teste de velocidade (agora)" rendered as a real H2 heading, not raw "## "
+                auto* headingItem = finalSegItem ? findVisualItem(finalSegItem, QStringLiteral("markdownHeading")) : nullptr;
+                if (!headingItem) {
+                    return fail(QStringLiteral("Final answer did not render a real markdownHeading item"));
+                }
+                const int headingLvl = headingItem->property("lvl").toInt();
+                const QString headingPlain = headingItem->property("plainHeadingText").toString();
+                const QString headingRich = headingItem->property("text").toString();
+                if (headingLvl != 2 || !headingPlain.contains(QStringLiteral("Resultado do teste de velocidade"))) {
+                    return fail(QStringLiteral("Unexpected heading lvl=%1 text='%2'").arg(headingLvl).arg(headingPlain));
+                }
+                if (headingRich.contains(QStringLiteral("##"))) {
+                    return fail(QStringLiteral("Heading still contains raw '##': %1").arg(headingRich));
+                }
+
+                if (cliScreenshotDir.isEmpty()) {
+                    std::printf("MULTISTEP_E2E_OK segments=9 heading_lvl=%d\n", headingLvl);
+                    std::fflush(stdout);
+                    driver->stop();
+                    QCoreApplication::quit();
+                    return;
+                }
+
+                // For clean 1280x820 visual inspection screenshot: create a clean single-turn chat with the exact persisted message
+                controller.newChat(0);
+                st->screenshotChatId = controller.currentChatId();
+                controller.renameChat(st->screenshotChatId, QStringLiteral("Teste de velocidade Wi-Fi"));
+                dfdx::MessageRecord cleanUser;
+                cleanUser.chatId = st->screenshotChatId;
+                cleanUser.role = QStringLiteral("user");
+                cleanUser.content = QStringLiteral("Teste a velocidade real do meu Wi-Fi agora.");
+                db.insertMessage(cleanUser);
+                dfdx::MessageRecord cleanAsst = lastRec;
+                cleanAsst.id = 0;
+                cleanAsst.chatId = st->screenshotChatId;
+                db.insertMessage(cleanAsst);
+                controller.selectChat(st->screenshotChatId);
+                stage = 5;
+                st->waitTicks = 0;
+            } else if (stage == 5) {
+                if (++st->waitTicks < 3) return;
+                // Capture bottom (divider + H2 + table + steps) and top (user prompt + early steps) screenshots
+                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/multistep_wifi_bottom_1280x820.png"));
+                chatList->setProperty("contentY", chatList->property("originY").toDouble() - chatList->property("topMargin").toDouble());
+                stage = 6;
+                st->waitTicks = 0;
+            } else if (stage == 6) {
+                if (++st->waitTicks < 2) return;
+                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/multistep_wifi_top_1280x820.png"));
+                std::printf("MULTISTEP_E2E_OK segments=9 heading_lvl=2 screenshots_saved=1\n");
+                std::fflush(stdout);
+                driver->stop();
+                QCoreApplication::quit();
+            }
+        });
+        driver->start(120);
     } else if (cliUiSmokeTest) {
         if (engine.rootObjects().isEmpty()) {
             return 2;
@@ -411,10 +948,12 @@ int main(int argc, char* argv[])
             {4, 3, "07_settings_benchmarks"},
             {4, 4, "08_settings_backup"}
         };
-        int step = 0;
-        int phase = 0;
+        auto stepPtr = std::make_shared<int>(0);
+        auto phasePtr = std::make_shared<int>(0);
         auto* timer = new QTimer(&app);
-        QObject::connect(timer, &QTimer::timeout, &app, [rootObj, quickWin, cliScreenshotDir, views, &step, &phase, timer]() {
+        QObject::connect(timer, &QTimer::timeout, &app, [rootObj, quickWin, cliScreenshotDir, views, stepPtr, phasePtr, timer]() {
+            int& step = *stepPtr;
+            int& phase = *phasePtr;
             if (step < views.size()) {
                 if (phase == 0) {
                     rootObj->setProperty("settingsSubTab", views[step].subTab);
@@ -438,6 +977,990 @@ int main(int argc, char* argv[])
             }
         });
         timer->start(cliScreenshotDir.isEmpty() ? 90 : 200);
+    } else if (cliUiStressTest) {
+        if (engine.rootObjects().isEmpty()) {
+            std::fprintf(stderr, "STRESS_E2E_FAIL: no root QML object\n");
+            return 2;
+        }
+        QObject* rootObj = engine.rootObjects().first();
+        auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
+        if (!quickWin) {
+            std::fprintf(stderr, "STRESS_E2E_FAIL: root is not QQuickWindow\n");
+            return 3;
+        }
+        quickWin->resize(1280, 820);
+
+        // Local mock Basalt-Ada SSE server streaming 32,000+ chars + 12,000+ chars reasoning at ~400 tok/s
+        auto* mockServer = new QTcpServer(&app);
+        if (!mockServer->listen(QHostAddress::LocalHost, 0)) {
+            std::fprintf(stderr, "STRESS_E2E_FAIL: failed to listen on localhost\n");
+            return 4;
+        }
+        settings.setServerHost(QStringLiteral("127.0.0.1"));
+        settings.setServerPort(mockServer->serverPort());
+        settings.setIsRemote(false);
+
+        auto streamFinishedFlag = std::make_shared<bool>(false);
+        auto chunksSent = std::make_shared<int>(0);
+        auto totalCharsSent = std::make_shared<int>(0);
+        auto scrollTested = std::make_shared<bool>(false);
+        auto savedUpY = std::make_shared<double>(0.0);
+        auto wheelSentAtChunk = std::make_shared<int>(0);
+
+        // Pre-build realistic Markdown + reasoning chunks (total > 32,000 content chars + > 12,000 reasoning chars)
+        QVector<QByteArray> sseFrames;
+        for (int i = 0; i < 160; ++i) {
+            const QString reasoningPiece = QStringLiteral("Passo %1: Analisando arquitetura assincrona, filas Qt6, PGID e memoria em tempo real. ").arg(i + 1);
+            QJsonObject delta{{QStringLiteral("reasoning_content"), reasoningPiece}};
+            QJsonObject choice{{QStringLiteral("index"), 0}, {QStringLiteral("delta"), delta}};
+            QJsonObject payload{{QStringLiteral("choices"), QJsonArray{choice}}};
+            sseFrames.append("data: " + QJsonDocument(payload).toJson(QJsonDocument::Compact) + "\n\n");
+        }
+        for (int p = 0; p < 220; ++p) {
+            QString mdChunk;
+            if (p % 10 == 0) {
+                mdChunk = QStringLiteral("\n\n## Secao Tecnica %1\n\nParagrafo detalhado com **negrito**, `codigo_inline_%1` e explicacao completa sobre estabilidade do event loop Qt6 sob streaming intenso de 400 tokens por segundo.\n\n```cpp\nint step_%1(int x) {\n    return x * 2 + %1;\n}\n```\n\n").arg(p);
+            } else {
+                mdChunk = QStringLiteral("Bloco %1: validacao de responsividade, rolagem livre com SmoothWheelHandler e barra de contexto em tempo real sem congelamento da GUI thread. ").arg(p);
+            }
+            QJsonObject delta{{QStringLiteral("content"), mdChunk}};
+            QJsonObject choice{{QStringLiteral("index"), 0}, {QStringLiteral("delta"), delta}};
+            QJsonObject payload{{QStringLiteral("choices"), QJsonArray{choice}}};
+            sseFrames.append("data: " + QJsonDocument(payload).toJson(QJsonDocument::Compact) + "\n\n");
+        }
+        // Final finish chunk + OpenAI/Basalt-Ada include_usage chunk (choices: [], usage: {...})
+        sseFrames.append("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"timings\":{\"predicted_per_second\":395.0}}\n\n");
+        sseFrames.append("data: {\"id\":\"chatcmpl-test\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":18500,\"completion_tokens\":7500,\"total_tokens\":26000,\"prompt_tokens_details\":{\"cached_tokens\":4000},\"completion_tokens_details\":{\"reasoning_tokens\":3000}}}\n\n");
+        sseFrames.append("data: [DONE]\n\n");
+
+        QObject::connect(mockServer, &QTcpServer::newConnection, &app, [mockServer, sseFrames, chunksSent, totalCharsSent, streamFinishedFlag]() {
+            QTcpSocket* sock = mockServer->nextPendingConnection();
+            if (!sock) return;
+            auto reqBuf = std::make_shared<QByteArray>();
+            auto started = std::make_shared<bool>(false);
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [sock, reqBuf, started, sseFrames, chunksSent, totalCharsSent, streamFinishedFlag]() {
+                reqBuf->append(sock->readAll());
+                if (*started || !reqBuf->contains("\r\n\r\n")) return;
+                *started = true;
+                sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
+                sock->flush();
+
+                auto idx = std::make_shared<int>(0);
+                auto* feedTimer = new QTimer(sock);
+                // 5ms tick sending 2 frames per tick => ~400 frames/sec (~400+ tok/s)
+                feedTimer->setInterval(5);
+                QObject::connect(feedTimer, &QTimer::timeout, sock, [sock, feedTimer, idx, sseFrames, chunksSent, totalCharsSent, streamFinishedFlag]() {
+                    if (sock->state() != QAbstractSocket::ConnectedState) {
+                        feedTimer->stop();
+                        return;
+                    }
+                    for (int k = 0; k < 2 && *idx < sseFrames.size(); ++k) {
+                        const QByteArray& frame = sseFrames.at(*idx);
+                        sock->write(frame);
+                        *totalCharsSent += frame.size();
+                        ++(*idx);
+                        ++(*chunksSent);
+                    }
+                    sock->flush();
+                    if (*idx >= sseFrames.size()) {
+                        feedTimer->stop();
+                        *streamFinishedFlag = true;
+                        sock->disconnectFromHost();
+                    }
+                });
+                feedTimer->start();
+            });
+            QObject::connect(sock, &QTcpSocket::disconnected, sock, &QTcpSocket::deleteLater);
+        });
+
+        // Heartbeat timer on GUI thread measuring max scheduling lag during 400 tok/s streaming
+        struct StressState {
+            QElapsedTimer hbClock;
+            qint64 maxHeartbeatLagMs = 0;
+            bool measuringHeartbeat = false;
+            int stage = 0;
+            qint64 firstChatId = 0;
+            int tokensAfterSend = 0;
+            int tokensMidStream = 0;
+        };
+        auto st = std::make_shared<StressState>();
+
+        auto* hbTimer = new QTimer(&app);
+        hbTimer->setInterval(10);
+        QObject::connect(hbTimer, &QTimer::timeout, &app, [st]() {
+            if (!st->measuringHeartbeat) {
+                st->hbClock.start();
+                return;
+            }
+            const qint64 delta = st->hbClock.restart();
+            const qint64 lag = qMax<qint64>(0, delta - 10);
+            if (lag > st->maxHeartbeatLagMs) {
+                st->maxHeartbeatLagMs = lag;
+            }
+        });
+        hbTimer->start();
+
+        auto sendWheel = [quickWin](QQuickItem* item, const QPoint& pixelDelta, const QPoint& angleDelta) {
+            const QPointF centerScene = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+            const QPointF globalPos = quickWin->mapToGlobal(centerScene);
+            QWheelEvent ev(centerScene, globalPos, pixelDelta, angleDelta,
+                           Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(quickWin, &ev);
+        };
+
+        auto* driver = new QTimer(&app);
+        QObject::connect(driver, &QTimer::timeout, &app, [st, rootObj, quickWin, driver, hbTimer, sendWheel, streamFinishedFlag, chunksSent, scrollTested, savedUpY, wheelSentAtChunk, &controller, &messageModel]() {
+            int& stage = st->stage;
+            qint64& firstChatId = st->firstChatId;
+            int& tokensAfterSend = st->tokensAfterSend;
+            int& tokensMidStream = st->tokensMidStream;
+            bool& measuringHeartbeat = st->measuringHeartbeat;
+            QElapsedTimer& hbClock = st->hbClock;
+            qint64& maxHeartbeatLagMs = st->maxHeartbeatLagMs;
+            auto fail = [&](const QString& msg) {
+                std::fprintf(stderr, "STRESS_E2E_FAIL stage=%d: %s\n", stage, qPrintable(msg));
+                driver->stop();
+                hbTimer->stop();
+                QCoreApplication::exit(40 + stage);
+            };
+
+            auto* chatView = rootObj->findChild<QQuickItem*>(QStringLiteral("tabChatView"));
+            auto* chatList = rootObj->findChild<QQuickItem*>(QStringLiteral("chatListView"));
+            auto* ctxBarFill = rootObj->findChild<QQuickItem*>(QStringLiteral("contextUsageBarFill"));
+            if (!chatView || !chatList || !ctxBarFill) {
+                return fail(QStringLiteral("Missing chatView/chatListView/contextUsageBarFill"));
+            }
+
+            if (stage == 0) {
+                // Verify empty new chat starts at 0 tokens and 0 fillRatio
+                controller.newChat(0);
+                firstChatId = controller.currentChatId();
+                if (controller.usedContextTokens() != 0) {
+                    return fail(QStringLiteral("New chat usedContextTokens=%1 expected 0").arg(controller.usedContextTokens()));
+                }
+                if (ctxBarFill->property("fillRatio").toDouble() != 0.0) {
+                    return fail(QStringLiteral("New chat fillRatio non-zero"));
+                }
+                // Send user message and begin 400 tok/s stress test
+                measuringHeartbeat = true;
+                hbClock.restart();
+                controller.sendUserMessage(QStringLiteral("Gere uma analise tecnica longa e completa sobre arquitetura Qt6."));
+                tokensAfterSend = controller.usedContextTokens();
+                if (tokensAfterSend <= 0) {
+                    return fail(QStringLiteral("usedContextTokens did not rise immediately on sendUserMessage"));
+                }
+                stage = 1;
+            } else if (stage == 1) {
+                // Wait until content has grown enough to overflow viewport while STILL streaming
+                const double ch = chatList->property("contentHeight").toDouble();
+                if (ch > chatList->height() + 260.0 && controller.isGenerating() && *chunksSent > 180) {
+                    tokensMidStream = controller.usedContextTokens();
+                    if (tokensMidStream <= tokensAfterSend) {
+                        return fail(QStringLiteral("usedContextTokens did not increase during streaming (%1 <= %2)")
+                                        .arg(tokensMidStream).arg(tokensAfterSend));
+                    }
+                    // Fire mouse wheel UP during active streaming
+                    const double yBefore = chatList->property("contentY").toDouble();
+                    *savedUpY = yBefore;
+                    *wheelSentAtChunk = *chunksSent;
+                    sendWheel(chatList, QPoint(0, 0), QPoint(0, 360));
+                    stage = 2;
+                } else if (!controller.isGenerating() && *streamFinishedFlag) {
+                    return fail(QStringLiteral("Stream finished before scroll-under-load check triggered (ch=%1 h=%2)")
+                                    .arg(ch).arg(chatList->height()));
+                }
+            } else if (stage == 2) {
+                // After wheel UP while streaming continues, verify contentY went UP and autoFollow stayed false
+                const double yAfter = chatList->property("contentY").toDouble();
+                if (!(yAfter < *savedUpY - 40.0)) {
+                    return fail(QStringLiteral("Scroll UP blocked during streaming: yBefore=%1 yAfter=%2")
+                                    .arg(*savedUpY).arg(yAfter));
+                }
+                if (chatView->property("autoFollow").toBool()) {
+                    return fail(QStringLiteral("autoFollow remained true after scrolling UP during streaming"));
+                }
+                *savedUpY = yAfter;
+                *scrollTested = true;
+                stage = 3;
+            } else if (stage == 3) {
+                // Ensure subsequent streaming chunks do NOT yank contentY back down
+                if (*chunksSent >= *wheelSentAtChunk + 25 || !controller.isGenerating()) {
+                    const double yNow = chatList->property("contentY").toDouble();
+                    if (yNow > *savedUpY + 15.0) {
+                        return fail(QStringLiteral("Streaming yanked contentY back down: saved=%1 now=%2")
+                                        .arg(*savedUpY).arg(yNow));
+                    }
+                    if (chatView->property("autoFollow").toBool()) {
+                        return fail(QStringLiteral("autoFollow got re-enabled during streaming"));
+                    }
+                    if (!controller.isGenerating()) {
+                        measuringHeartbeat = false;
+                        stage = 4;
+                    }
+                }
+            } else if (stage == 4) {
+                // Verify heartbeat max latency < 50ms, exact SSE usage calibration, fillRatio, limit scaling & persistence
+                if (maxHeartbeatLagMs >= 50) {
+                    return fail(QStringLiteral("GUI heartbeat lag exceeded 50ms during 400 tok/s stress: %1 ms")
+                                    .arg(maxHeartbeatLagMs));
+                }
+                const auto lastRec = messageModel.recordAt(messageModel.rowCount() - 1);
+                if (lastRec.content.size() < 25000 || lastRec.reasoningContent.size() < 10000) {
+                    return fail(QStringLiteral("Insufficient stress payload: content=%1 reasoning=%2")
+                                    .arg(lastRec.content.size()).arg(lastRec.reasoningContent.size()));
+                }
+                if (controller.usedContextTokens() != 26000 || !controller.contextUsageIsExact()) {
+                    return fail(QStringLiteral("Expected exact 26000 tokens from SSE usage, got %1 (exact=%2)")
+                                    .arg(controller.usedContextTokens()).arg(controller.contextUsageIsExact()));
+                }
+                const double ratio256k = ctxBarFill->property("fillRatio").toDouble();
+                const double expected256k = 26000.0 / 262144.0;
+                if (qAbs(ratio256k - expected256k) > 0.002) {
+                    return fail(QStringLiteral("Unexpected fillRatio at 256k: %1 vs %2").arg(ratio256k).arg(expected256k));
+                }
+                if (ctxBarFill->width() < 3.0) {
+                    return fail(QStringLiteral("Context bar fill width too small: %1").arg(ctxBarFill->width()));
+                }
+
+                // Change context limit to 64k and verify fillRatio scales proportionally
+                controller.setCurrentContextLimit(65536);
+                const double ratio64k = ctxBarFill->property("fillRatio").toDouble();
+                const double expected64k = 26000.0 / 65536.0;
+                if (qAbs(ratio64k - expected64k) > 0.002) {
+                    return fail(QStringLiteral("Unexpected fillRatio at 64k: %1 vs %2").arg(ratio64k).arg(expected64k));
+                }
+
+                // New chat resets usedContextTokens and fillRatio to 0
+                controller.newChat(0);
+                if (controller.usedContextTokens() != 0 || ctxBarFill->property("fillRatio").toDouble() != 0.0) {
+                    return fail(QStringLiteral("newChat did not reset context bar to 0"));
+                }
+
+                // Switching back restores persisted 26000 tokens from SQLite
+                controller.selectChat(firstChatId);
+                if (controller.usedContextTokens() != 26000) {
+                    return fail(QStringLiteral("selectChat did not restore persisted context tokens (got %1)")
+                                    .arg(controller.usedContextTokens()));
+                }
+
+                std::printf("STRESS_E2E_OK max_hb_lag_ms=%lld content_chars=%lld reasoning_chars=%lld tokens=%d\n",
+                            static_cast<long long>(maxHeartbeatLagMs),
+                            static_cast<long long>(lastRec.content.size()),
+                            static_cast<long long>(lastRec.reasoningContent.size()),
+                            controller.usedContextTokens());
+                std::fflush(stdout);
+                driver->stop();
+                hbTimer->stop();
+                QCoreApplication::quit();
+            }
+        });
+        driver->start(120);
+    } else if (cliUiUsabilityTest) {
+        if (engine.rootObjects().isEmpty()) {
+            std::fprintf(stderr, "USABILITY_E2E_FAIL: no root QML object\n");
+            return 2;
+        }
+        QObject* rootObj = engine.rootObjects().first();
+        auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
+        if (!quickWin) {
+            std::fprintf(stderr, "USABILITY_E2E_FAIL: root is not QQuickWindow\n");
+            return 3;
+        }
+        quickWin->resize(1280, 820);
+
+        // Prepare real test files (including spaces & accents, large > 64 KiB file, binary, folder, image)
+        const QString dropDir = dataDir + QStringLiteral("/IA Local Áreas/Subpasta Teste");
+        QDir().mkpath(dropDir);
+        const QString smallTextPath = dropDir + QStringLiteral("/relatório código.cpp");
+        {
+            QFile f(smallTextPath);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+                QByteArray payload;
+                for (int i = 0; i < 400; ++i) {
+                    payload += "int valor_" + QByteArray::number(i) + " = " + QByteArray::number(i * 2) + "; // código útil\n";
+                }
+                f.write(payload);
+            }
+        }
+        const QString largeLogPath = dropDir + QStringLiteral("/build gigante.log");
+        {
+            QFile f(largeLogPath);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+                QByteArray big(90 * 1024, 'A');
+                f.write(big);
+            }
+        }
+        const QString binPath = dropDir + QStringLiteral("/pacote.apk");
+        {
+            QFile f(binPath);
+            if (f.open(QIODevice::WriteOnly)) {
+                f.write(QByteArray("\x50\x4B\x03\x04\x00\x00\xFF\xFE\x01\x02", 10));
+            }
+        }
+        const QString imgPath = dropDir + QStringLiteral("/captura tela.png");
+        {
+            QImage img(48, 48, QImage::Format_RGB32);
+            img.fill(Qt::darkCyan);
+            img.save(imgPath, "PNG");
+        }
+        const QString subFolderPath = dropDir + QStringLiteral("/pasta projeto");
+        QDir().mkpath(subFolderPath);
+
+        struct UsabilityState {
+            int stage = 0;
+            int tokensWithContent = 0;
+            int stage4Retries = 0;
+        };
+        auto st = std::make_shared<UsabilityState>();
+        auto* timer = new QTimer(&app);
+        QObject::connect(timer, &QTimer::timeout, &app, [st, rootObj, quickWin, timer, smallTextPath, largeLogPath, binPath, imgPath, subFolderPath, &settings, &controller]() {
+            int& stage = st->stage;
+            int& tokensWithContent = st->tokensWithContent;
+            auto fail = [&](const QString& msg) {
+                std::fprintf(stderr, "USABILITY_E2E_FAIL stage=%d: %s\n", stage, qPrintable(msg));
+                timer->stop();
+                QCoreApplication::exit(50 + stage);
+            };
+
+            if (stage == 0) {
+                // Stage 0: Switch to Settings -> Geral (tab 4, subtab 0) and inspect step-limit toggle + preserved SpinBox
+                rootObj->setProperty("settingsSubTab", 0);
+                rootObj->setProperty("currentTab", 4);
+                stage = 1;
+            } else if (stage == 1) {
+                auto* sw = rootObj->findChild<QQuickItem*>(QStringLiteral("agentStepLimitSwitch"));
+                auto* badge = rootObj->findChild<QQuickItem*>(QStringLiteral("agentStepLimitUnlimitedBadge"));
+                auto* spin = rootObj->findChild<QQuickItem*>(QStringLiteral("agentMaxStepsSpinBox"));
+                auto* inlineSpin = rootObj->findChild<QQuickItem*>(QStringLiteral("inlineFileMaxKbSpinBox"));
+                if (!sw || !badge || !spin || !inlineSpin) {
+                    return fail(QStringLiteral("Missing Settings controls (sw=%1 badge=%2 spin=%3 inlineSpin=%4)")
+                                    .arg(sw != nullptr).arg(badge != nullptr).arg(spin != nullptr).arg(inlineSpin != nullptr));
+                }
+                if (sw->property("checked").toBool()) return fail(QStringLiteral("agentStepLimitSwitch should default to false"));
+                if (!badge->isVisible()) return fail(QStringLiteral("Ilimitado badge should be visible when switch is off"));
+                if (spin->isEnabled()) return fail(QStringLiteral("agentMaxStepsSpinBox should be disabled when switch is off"));
+                if (spin->property("stepSize").toInt() != 5) return fail(QStringLiteral("agentMaxStepsSpinBox stepSize must stay 5"));
+                if (spin->property("value").toInt() != 25) return fail(QStringLiteral("agentMaxStepsSpinBox default value should be 25"));
+                if (inlineSpin->property("value").toInt() != 64) return fail(QStringLiteral("inlineFileMaxKbSpinBox default should be 64"));
+
+                // Enable toggle and confirm SpinBox activates and badge hides
+                settings.setAgentStepLimitEnabled(true);
+                stage = 2;
+            } else if (stage == 2) {
+                auto* sw = rootObj->findChild<QQuickItem*>(QStringLiteral("agentStepLimitSwitch"));
+                auto* badge = rootObj->findChild<QQuickItem*>(QStringLiteral("agentStepLimitUnlimitedBadge"));
+                auto* spin = rootObj->findChild<QQuickItem*>(QStringLiteral("agentMaxStepsSpinBox"));
+                if (!sw->property("checked").toBool()) return fail(QStringLiteral("agentStepLimitSwitch did not reflect true"));
+                if (badge->isVisible()) return fail(QStringLiteral("Ilimitado badge should hide when switch is on"));
+                if (!spin->isEnabled()) return fail(QStringLiteral("agentMaxStepsSpinBox did not enable when switch turned on"));
+
+                // Switch back to Chat tab (0) to verify quick shortcut + universal DropArea + chips + Context Bar
+                rootObj->setProperty("currentTab", 0);
+                stage = 3;
+            } else if (stage == 3) {
+                auto* stepLbl = rootObj->findChild<QObject*>(QStringLiteral("composerStepLimitLabel"));
+                if (!stepLbl) return fail(QStringLiteral("composerStepLimitLabel missing"));
+                if (stepLbl->property("text").toString() != QStringLiteral("Passos: 25")) {
+                    return fail(QStringLiteral("Expected 'Passos: 25', got '%1'").arg(stepLbl->property("text").toString()));
+                }
+                settings.setAgentStepLimitEnabled(false);
+                if (stepLbl->property("text").toString() != QStringLiteral("Passos: Ilimitado")) {
+                    return fail(QStringLiteral("Expected 'Passos: Ilimitado', got '%1'").arg(stepLbl->property("text").toString()));
+                }
+
+                // Start fresh chat so context usage begins at 0
+                controller.newChat(0);
+                if (controller.usedContextTokens() != 0) {
+                    return fail(QStringLiteral("Fresh chat should start at 0 tokens"));
+                }
+
+                // Verify universal DropArea covers active chat area and accepts multi-item QDropEvent
+                auto* dropArea = rootObj->findChild<QQuickItem*>(QStringLiteral("chatUniversalDropArea"));
+                if (!dropArea || dropArea->width() < 400 || dropArea->height() < 400) {
+                    return fail(QStringLiteral("chatUniversalDropArea missing or too small"));
+                }
+                const QPointF dropPt = dropArea->mapToScene(QPointF(dropArea->width() * 0.5, dropArea->height() * 0.35));
+                QMimeData mime;
+                mime.setUrls({
+                    QUrl::fromLocalFile(smallTextPath),
+                    QUrl::fromLocalFile(largeLogPath),
+                    QUrl::fromLocalFile(binPath),
+                    QUrl::fromLocalFile(subFolderPath),
+                    QUrl::fromLocalFile(imgPath)
+                });
+                QDragEnterEvent enterEv(dropPt, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(quickWin, &enterEv);
+                QDropEvent dropEv(dropPt, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(quickWin, &dropEv);
+                stage = 4;
+            } else if (stage == 4) {
+                auto* composer = rootObj->findChild<QQuickItem*>(QStringLiteral("composerBar"));
+                auto* largeHint = rootObj->findChild<QQuickItem*>(QStringLiteral("largeFileAutoPathHint"));
+                if (!composer) return fail(QStringLiteral("composerBar missing"));
+                const QVariantList pending = composer->property("pendingAttachments").toList();
+                if (pending.size() != 5) {
+                    if (st->stage4Retries < 10) {
+                        ++st->stage4Retries;
+                        return;
+                    }
+                    return fail(QStringLiteral("Expected 5 dropped attachments, got %1").arg(pending.size()));
+                }
+                if (!largeHint || !largeHint->isVisible()) {
+                    return fail(QStringLiteral("largeFileAutoPathHint should be visible for >64KiB text file"));
+                }
+
+                // Verify each classified item
+                const QVariantMap item0 = pending[0].toMap();
+                const QVariantMap item1 = pending[1].toMap();
+                const QVariantMap item2 = pending[2].toMap();
+                const QVariantMap item3 = pending[3].toMap();
+                const QVariantMap item4 = pending[4].toMap();
+                if (item0.value(QStringLiteral("attachMode")).toString() != QStringLiteral("content")) {
+                    return fail(QStringLiteral("Small text file should attach as 'content'"));
+                }
+                if (item1.value(QStringLiteral("attachMode")).toString() != QStringLiteral("path")
+                    || !item1.value(QStringLiteral("content")).toString().isEmpty()) {
+                    return fail(QStringLiteral("Large text file (>64KiB) should attach as 'path' with empty content"));
+                }
+                if (item2.value(QStringLiteral("attachMode")).toString() != QStringLiteral("path")
+                    || item2.value(QStringLiteral("canToggleMode")).toBool()) {
+                    return fail(QStringLiteral("Binary file (.apk) must be non-toggleable 'path'"));
+                }
+                if (item3.value(QStringLiteral("kind")).toString() != QStringLiteral("folder")) {
+                    return fail(QStringLiteral("Directory must have kind='folder'"));
+                }
+                if (item4.value(QStringLiteral("kind")).toString() != QStringLiteral("image")) {
+                    return fail(QStringLiteral("PNG must have kind='image'"));
+                }
+
+                tokensWithContent = controller.usedContextTokens();
+                if (tokensWithContent < 3000) {
+                    return fail(QStringLiteral("Context bar did not recalculate with inline text content (tokens=%1)").arg(tokensWithContent));
+                }
+
+                // Toggle item 0 (small text file) from Conteúdo -> Só caminho and confirm Context Bar drops immediately
+                QMetaObject::invokeMethod(composer, "toggleAttachmentModeAt", Q_ARG(QVariant, 0));
+                stage = 5;
+            } else if (stage == 5) {
+                auto* composer = rootObj->findChild<QQuickItem*>(QStringLiteral("composerBar"));
+                const QVariantList pending = composer->property("pendingAttachments").toList();
+                if (pending[0].toMap().value(QStringLiteral("attachMode")).toString() != QStringLiteral("path")) {
+                    return fail(QStringLiteral("toggleAttachmentModeAt(0) did not switch to 'path'"));
+                }
+                const int tokensAfterToggle = controller.usedContextTokens();
+                if (tokensAfterToggle >= tokensWithContent - 1500) {
+                    return fail(QStringLiteral("Context bar did not drop after switching Conteúdo -> Só caminho (%1 vs %2)")
+                                    .arg(tokensAfterToggle).arg(tokensWithContent));
+                }
+
+                // Clear all attachments -> Context Bar returns to 0
+                composer->setProperty("pendingAttachments", QVariantList{});
+                if (controller.usedContextTokens() != 0) {
+                    return fail(QStringLiteral("Clearing pending attachments did not reset Context Bar to 0 (got %1)")
+                                    .arg(controller.usedContextTokens()));
+                }
+
+                std::printf("USABILITY_E2E_OK tokens_content=%d tokens_path=%d\n",
+                            tokensWithContent, tokensAfterToggle);
+                std::fflush(stdout);
+                timer->stop();
+                QCoreApplication::quit();
+            }
+        });
+        timer->start(180);
+    } else if (cliUiCompactionTest) {
+        if (engine.rootObjects().isEmpty()) {
+            std::fprintf(stderr, "COMPACTION_E2E_FAIL: no root QML object\n");
+            return 2;
+        }
+        QObject* rootObj = engine.rootObjects().first();
+        auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
+        if (!quickWin) {
+            std::fprintf(stderr, "COMPACTION_E2E_FAIL: root is not QQuickWindow\n");
+            return 3;
+        }
+        quickWin->resize(1280, 820);
+
+        auto* mockServer = new QTcpServer(&app);
+        if (!mockServer->listen(QHostAddress::LocalHost, 0)) {
+            std::fprintf(stderr, "COMPACTION_E2E_FAIL: failed to listen\n");
+            return 4;
+        }
+        settings.setServerHost(QStringLiteral("127.0.0.1"));
+        settings.setServerPort(mockServer->serverPort());
+        settings.setIsRemote(false);
+
+        auto trimCalls = std::make_shared<int>(0);
+        QObject::connect(mockServer, &QTcpServer::newConnection, &app, [mockServer, trimCalls]() {
+            QTcpSocket* sock = mockServer->nextPendingConnection();
+            if (!sock) return;
+            auto reqBuf = std::make_shared<QByteArray>();
+            auto handled = std::make_shared<bool>(false);
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [sock, reqBuf, handled, trimCalls]() {
+                reqBuf->append(sock->readAll());
+                if (*handled || !reqBuf->contains("\r\n\r\n")) return;
+                const int hdrEnd = reqBuf->indexOf("\r\n\r\n");
+                int contentLen = 0;
+                for (const QByteArray& line : reqBuf->left(hdrEnd).split('\n')) {
+                    if (line.toLower().startsWith("content-length:")) {
+                        contentLen = line.mid(15).trimmed().toInt();
+                    }
+                }
+                if (reqBuf->size() < hdrEnd + 4 + contentLen) return;
+                *handled = true;
+
+                if (reqBuf->startsWith("POST /v1/trim")) {
+                    ++(*trimCalls);
+                    sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"status\":\"ok\"}");
+                    sock->flush();
+                    sock->disconnectFromHost();
+                    return;
+                }
+
+                const QString summary = QStringLiteral(
+                    "1. **Objetivo original do usuário**\n- Validar compactação manual na interface.\n"
+                    "2. **O que já foi concluído e validado**\n- Histórico longo gerado para teste.\n"
+                    "3. **Arquivos lidos/alterados e comandos relevantes**\n- src/core/AppController.cpp\n"
+                    "4. **Decisões técnicas, descobertas e problemas encontrados**\n- Contagem exata validada.\n"
+                    "5. **Estado atual exato e próximo passo imediato**\n- Continuar sessão com contexto enxuto.");
+                QJsonObject delta{{QStringLiteral("content"), summary}};
+                QJsonObject c1{{QStringLiteral("index"), 0}, {QStringLiteral("delta"), delta}};
+                QJsonObject r1{{QStringLiteral("choices"), QJsonArray{c1}}};
+                QJsonObject c2{{QStringLiteral("index"), 0}, {QStringLiteral("delta"), QJsonObject{}}, {QStringLiteral("finish_reason"), QStringLiteral("stop")}};
+                QJsonObject r2{{QStringLiteral("choices"), QJsonArray{c2}}};
+                sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+                sock->write("data: " + QJsonDocument(r1).toJson(QJsonDocument::Compact) + "\n\n");
+                sock->write("data: " + QJsonDocument(r2).toJson(QJsonDocument::Compact) + "\n\n");
+                sock->write("data: [DONE]\n\n");
+                sock->flush();
+                sock->disconnectFromHost();
+            });
+            QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+        });
+
+        auto findVisualItem = [](QQuickItem* root, const QString& name) -> QQuickItem* {
+            std::function<QQuickItem*(QQuickItem*)> dfs = [&](QQuickItem* cur) -> QQuickItem* {
+                if (!cur) return nullptr;
+                if (cur->objectName() == name) return cur;
+                for (QQuickItem* ch : cur->childItems()) {
+                    if (QQuickItem* found = dfs(ch)) return found;
+                }
+                return nullptr;
+            };
+            return dfs(root);
+        };
+
+        struct CompactionUiState {
+            int stage = 0;
+            int beforeTokens = 0;
+            int waitTicks = 0;
+        };
+        auto st = std::make_shared<CompactionUiState>();
+        auto* timer = new QTimer(&app);
+        QObject::connect(timer, &QTimer::timeout, &app, [st, rootObj, timer, trimCalls, findVisualItem, &db, &settings, &controller]() {
+            int& stage = st->stage;
+            auto fail = [&](const QString& msg) {
+                std::fprintf(stderr, "COMPACTION_E2E_FAIL stage=%d: %s\n", stage, qPrintable(msg));
+                timer->stop();
+                QCoreApplication::exit(70 + stage);
+            };
+
+            if (stage == 0) {
+                // Verify SettingsView Auto-Compact controls
+                rootObj->setProperty("settingsSubTab", 0);
+                rootObj->setProperty("currentTab", 4);
+                stage = 1;
+            } else if (stage == 1) {
+                auto* sw = rootObj->findChild<QQuickItem*>(QStringLiteral("autoCompactEnabledSwitch"));
+                auto* pctSpin = rootObj->findChild<QQuickItem*>(QStringLiteral("autoCompactThresholdPercentSpinBox"));
+                auto* fixSpin = rootObj->findChild<QQuickItem*>(QStringLiteral("autoCompactFixedTokensSpinBox"));
+                auto* keepSpin = rootObj->findChild<QQuickItem*>(QStringLiteral("autoCompactKeepRecentSpinBox"));
+                auto* saveMemChk = rootObj->findChild<QQuickItem*>(QStringLiteral("autoCompactSaveToMemoryCheckBox"));
+                if (!sw || !pctSpin || !fixSpin || !keepSpin || !saveMemChk) {
+                    return fail(QStringLiteral("Missing SettingsView Auto-Compact controls"));
+                }
+                if (!sw->property("checked").toBool()) return fail(QStringLiteral("autoCompactEnabledSwitch default should be true"));
+                if (pctSpin->property("value").toInt() != 88) return fail(QStringLiteral("autoCompactThresholdPercent default should be 88"));
+                if (fixSpin->property("value").toInt() != 0) return fail(QStringLiteral("autoCompactFixedTokens default should be 0"));
+                if (keepSpin->property("value").toInt() != 4) return fail(QStringLiteral("autoCompactKeepRecentMessages default should be 4"));
+                if (!saveMemChk->property("checked").toBool()) return fail(QStringLiteral("autoCompactSaveToMemory default should be true"));
+
+                // Switch back to Chat tab with populated chat history
+                rootObj->setProperty("currentTab", 0);
+                controller.newChat(0);
+                controller.renameChat(controller.currentChatId(), QStringLiteral("Sessão Compactação UI"));
+                const qint64 cid = controller.currentChatId();
+                const QString bigChunk = QStringLiteral("Detalhe técnico relevante sobre arquitetura local DFDX047 e memória. ").repeated(350);
+                for (int i = 0; i < 6; ++i) {
+                    dfdx::MessageRecord u;
+                    u.chatId = cid;
+                    u.role = QStringLiteral("user");
+                    u.content = QStringLiteral("Pergunta #%1: ").arg(i + 1) + bigChunk;
+                    db.insertMessage(u);
+                    dfdx::MessageRecord a;
+                    a.chatId = cid;
+                    a.role = QStringLiteral("assistant");
+                    a.content = QStringLiteral("Resposta #%1: ").arg(i + 1) + bigChunk;
+                    db.insertMessage(a);
+                }
+                controller.selectChat(cid);
+                st->beforeTokens = controller.usedContextTokens();
+                if (st->beforeTokens < 20000) {
+                    return fail(QStringLiteral("Expected large context before manual compact, got %1").arg(st->beforeTokens));
+                }
+                stage = 2;
+            } else if (stage == 2) {
+                auto* ctxBtn = rootObj->findChild<QQuickItem*>(QStringLiteral("contextUsageBtn"));
+                if (!ctxBtn) return fail(QStringLiteral("contextUsageBtn missing"));
+                QMetaObject::invokeMethod(ctxBtn, "click");
+                stage = 3;
+            } else if (stage == 3) {
+                auto* statusLbl = rootObj->findChild<QObject*>(QStringLiteral("autoCompactStatusLabel"));
+                auto* compactBtn = rootObj->findChild<QObject*>(QStringLiteral("compactContextNowBtn"));
+                if (!statusLbl || !compactBtn) {
+                    return fail(QStringLiteral("Missing autoCompactStatusLabel or compactContextNowBtn in Context popover"));
+                }
+                const QString statusTxt = statusLbl->property("text").toString();
+                if (!statusTxt.contains(QStringLiteral("88%"))) {
+                    return fail(QStringLiteral("Unexpected autoCompactStatusLabel text: %1").arg(statusTxt));
+                }
+                // Trigger manual "Compactar agora" button directly
+                QMetaObject::invokeMethod(compactBtn, "click");
+                stage = 4;
+            } else if (stage == 4) {
+                if (controller.isCompacting() || controller.compactionCount() == 0) {
+                    if (++st->waitTicks > 40) return fail(QStringLiteral("Timed out waiting for manual compaction"));
+                    return;
+                }
+                const int afterTokens = controller.usedContextTokens();
+                if (afterTokens >= st->beforeTokens / 2) {
+                    return fail(QStringLiteral("Context bar did not drop after manual compact: before=%1 after=%2")
+                                    .arg(st->beforeTokens).arg(afterTokens));
+                }
+                auto* chatList = rootObj->findChild<QQuickItem*>(QStringLiteral("chatListView"));
+                if (!chatList) return fail(QStringLiteral("chatListView missing"));
+                QMetaObject::invokeMethod(chatList, "positionViewAtEnd");
+                stage = 5;
+                st->waitTicks = 0;
+            } else if (stage == 5) {
+                if (++st->waitTicks < 2) return;
+                auto* chatList = rootObj->findChild<QQuickItem*>(QStringLiteral("chatListView"));
+                auto* divCard = findVisualItem(chatList, QStringLiteral("compactionDividerCard"));
+                auto* divLbl = findVisualItem(chatList, QStringLiteral("compactionDividerLabel"));
+                if (!divCard || !divCard->isVisible() || !divLbl) {
+                    return fail(QStringLiteral("compactionDividerCard or label missing/invisible in ChatView"));
+                }
+                const QString divText = divLbl->property("text").toString();
+                if (!divText.contains(QStringLiteral("Contexto compactado")) || !divText.contains(QStringLiteral("Resumo salvo na memória"))) {
+                    return fail(QStringLiteral("Unexpected compaction divider label: %1").arg(divText));
+                }
+                std::printf("COMPACTION_E2E_OK before=%d after=%d trim=%d\n",
+                            st->beforeTokens, controller.usedContextTokens(), *trimCalls);
+                std::fflush(stdout);
+                timer->stop();
+                QCoreApplication::quit();
+            }
+        });
+        timer->start(120);
+    } else if (cliUiSamplingTest) {
+        if (engine.rootObjects().isEmpty()) {
+            std::fprintf(stderr, "SAMPLING_E2E_FAIL: no root QML object\n");
+            return 2;
+        }
+        QObject* rootObj = engine.rootObjects().first();
+        auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
+        if (!quickWin) {
+            std::fprintf(stderr, "SAMPLING_E2E_FAIL: root is not QQuickWindow\n");
+            return 3;
+        }
+        quickWin->resize(1280, 820);
+        if (!cliScreenshotDir.isEmpty()) {
+            QDir().mkpath(cliScreenshotDir);
+        }
+
+        // Capture real HTTP requests sent by the UI to /v1/chat/completions and /v1/trim
+        auto* mockServer = new QTcpServer(&app);
+        if (!mockServer->listen(QHostAddress::LocalHost, 0)) {
+            std::fprintf(stderr, "SAMPLING_E2E_FAIL: mock server listen failed\n");
+            return 4;
+        }
+        settings.setServerHost(QStringLiteral("127.0.0.1"));
+        settings.setServerPort(mockServer->serverPort());
+        settings.setIsRemote(false);
+
+        auto capturedBodies = std::make_shared<QVector<QJsonObject>>();
+        auto trimHits = std::make_shared<int>(0);
+
+        QObject::connect(mockServer, &QTcpServer::newConnection, &app, [mockServer, capturedBodies, trimHits]() {
+            QTcpSocket* sock = mockServer->nextPendingConnection();
+            if (!sock) return;
+            auto buf = std::make_shared<QByteArray>();
+            auto replied = std::make_shared<bool>(false);
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [sock, buf, replied, capturedBodies, trimHits]() {
+                buf->append(sock->readAll());
+                const int hdrEnd = buf->indexOf("\r\n\r\n");
+                if (*replied || hdrEnd < 0) return;
+                const QByteArray hdr = buf->left(hdrEnd);
+                int contentLen = 0;
+                for (const QByteArray& line : hdr.split('\n')) {
+                    if (line.toLower().startsWith("content-length:")) {
+                        contentLen = line.mid(15).trimmed().toInt();
+                    }
+                }
+                const QByteArray bodyBytes = buf->mid(hdrEnd + 4);
+                if (bodyBytes.size() < contentLen) return;
+                *replied = true;
+
+                if (hdr.startsWith("GET /health")) {
+                    const QByteArray resp = "{\"status\":\"ok\",\"loaded\":true,\"loading\":false,\"max_context\":262144,\"model\":\"local\",\"images\":true}";
+                    sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(resp.size()) + "\r\nConnection: close\r\n\r\n" + resp);
+                } else if (hdr.startsWith("GET /status")) {
+                    const QByteArray resp = "{\"busy\":false,\"rate\":0.0}";
+                    sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(resp.size()) + "\r\nConnection: close\r\n\r\n" + resp);
+                } else if (hdr.startsWith("POST /v1/trim")) {
+                    ++(*trimHits);
+                    const QByteArray resp = "{\"status\":\"ok\",\"before_mib\":6152,\"after_mib\":6361}";
+                    sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(resp.size()) + "\r\nConnection: close\r\n\r\n" + resp);
+                } else {
+                    const QJsonDocument doc = QJsonDocument::fromJson(bodyBytes.left(contentLen));
+                    if (doc.isObject()) {
+                        capturedBodies->append(doc.object());
+                    }
+                    const QByteArray sse =
+                        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK recebido\"},\"finish_reason\":null}]}\n\n"
+                        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":8,\"total_tokens\":128}}\n\n"
+                        "data: [DONE]\n\n";
+                    sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n" + sse);
+                }
+                sock->flush();
+                sock->disconnectFromHost();
+            });
+            QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+        });
+
+        struct SamplingUiState {
+            int stage = 0;
+            int waitTicks = 0;
+        };
+        auto st = std::make_shared<SamplingUiState>();
+        auto* timer = new QTimer(&app);
+        QObject::connect(timer, &QTimer::timeout, &app, [st, rootObj, quickWin, timer, capturedBodies, trimHits, cliScreenshotDir, &settings, &controller, &serverManager, &updateManager]() {
+            int& stage = st->stage;
+            auto fail = [&](const QString& msg) {
+                std::fprintf(stderr, "SAMPLING_E2E_FAIL stage=%d: %s\n", stage, qPrintable(msg));
+                timer->stop();
+                QCoreApplication::exit(80 + stage);
+            };
+
+            if (stage == 0) {
+                // Start with non-default legacy-like settings to verify UI reflects them & updates them properly
+                settings.setTemperature(0.90);
+                settings.setTopP(0.95);
+                settings.setTopK(20);
+                settings.setMaxTokens(8192);
+                controller.newChat(0);
+                controller.setCurrentEffort(QStringLiteral("xhigh"));
+                auto* ctxBtn = rootObj->findChild<QQuickItem*>(QStringLiteral("contextUsageBtn"));
+                if (!ctxBtn) return fail(QStringLiteral("contextUsageBtn missing"));
+                QMetaObject::invokeMethod(ctxBtn, "click");
+                stage = 1;
+            } else if (stage == 1) {
+                auto* popup = rootObj->findChild<QObject*>(QStringLiteral("contextSamplingPopup"));
+                auto* ctxSlider = rootObj->findChild<QQuickItem*>(QStringLiteral("contextLimitSlider"));
+                auto* tempSlider = rootObj->findChild<QQuickItem*>(QStringLiteral("samplingTempSlider"));
+                auto* topPSlider = rootObj->findChild<QQuickItem*>(QStringLiteral("samplingTopPSlider"));
+                auto* topKSpin = rootObj->findChild<QQuickItem*>(QStringLiteral("samplingTopKSpinBox"));
+                auto* maxTokSpin = rootObj->findChild<QQuickItem*>(QStringLiteral("samplingMaxTokensSpinBox"));
+                auto* tempLbl = rootObj->findChild<QObject*>(QStringLiteral("samplingTempLabel"));
+                auto* topPLbl = rootObj->findChild<QObject*>(QStringLiteral("samplingTopPLabel"));
+                if (!popup || !ctxSlider || !tempSlider || !topPSlider || !topKSpin || !maxTokSpin || !tempLbl || !topPLbl) {
+                    return fail(QStringLiteral("Missing controls inside Contexto & Amostragem popup"));
+                }
+                if (!popup->property("visible").toBool()) return fail(QStringLiteral("contextSamplingPopup did not open"));
+                if (tempLbl->property("text").toString() != QStringLiteral("0.90")) return fail(QStringLiteral("Initial temp label mismatch"));
+                if (topPLbl->property("text").toString() != QStringLiteral("0.95")) return fail(QStringLiteral("Initial topP label mismatch"));
+                if (topKSpin->property("value").toInt() != 20) return fail(QStringLiteral("Initial topK spin mismatch"));
+                if (maxTokSpin->property("value").toInt() != 8192) return fail(QStringLiteral("Initial maxTok spin mismatch"));
+
+                // Exercise EVERY control directly through the QML control signals (simulating real user manipulation)
+                ctxSlider->setProperty("value", 65536.0);
+                QMetaObject::invokeMethod(ctxSlider, "moved");
+
+                tempSlider->setProperty("value", 1.15);
+                QMetaObject::invokeMethod(tempSlider, "moved");
+
+                topPSlider->setProperty("value", 0.75);
+                QMetaObject::invokeMethod(topPSlider, "moved");
+
+                topKSpin->setProperty("value", 35);
+                QMetaObject::invokeMethod(topKSpin, "valueModified");
+
+                // Test Max Tok SpinBox text edit via contentItem (editingFinished -> valueFromText)
+                if (auto* maxTokInput = qvariant_cast<QObject*>(maxTokSpin->property("contentItem"))) {
+                    maxTokInput->setProperty("text", QStringLiteral("4096"));
+                    QMetaObject::invokeMethod(maxTokInput, "editingFinished");
+                } else {
+                    return fail(QStringLiteral("maxTokSpin contentItem missing"));
+                }
+
+                stage = 2;
+            } else if (stage == 2) {
+                auto* ctxLbl = rootObj->findChild<QObject*>(QStringLiteral("popupContextWindowLabel"));
+                auto* effLbl = rootObj->findChild<QObject*>(QStringLiteral("popupEffectiveLimitLabel"));
+                auto* tempLbl = rootObj->findChild<QObject*>(QStringLiteral("samplingTempLabel"));
+                auto* topPLbl = rootObj->findChild<QObject*>(QStringLiteral("samplingTopPLabel"));
+                auto* topKSpin = rootObj->findChild<QQuickItem*>(QStringLiteral("samplingTopKSpinBox"));
+                auto* maxTokSpin = rootObj->findChild<QQuickItem*>(QStringLiteral("samplingMaxTokensSpinBox"));
+
+                if (controller.currentContextLimit() != 65536) return fail(QStringLiteral("contextLimitSlider did not update controller"));
+                if (!ctxLbl || !ctxLbl->property("text").toString().contains(QStringLiteral("64k"))) return fail(QStringLiteral("popupContextWindowLabel did not update to 64k"));
+                if (!effLbl || !effLbl->property("text").toString().contains(QStringLiteral("65536"))) return fail(QStringLiteral("popupEffectiveLimitLabel did not update"));
+                if (qAbs(settings.temperature() - 1.15) > 0.001 || tempLbl->property("text").toString() != QStringLiteral("1.15")) return fail(QStringLiteral("Temp slider update failed"));
+                if (qAbs(settings.topP() - 0.75) > 0.001 || topPLbl->property("text").toString() != QStringLiteral("0.75")) return fail(QStringLiteral("Top-P slider update failed"));
+                if (settings.topK() != 35 || topKSpin->property("value").toInt() != 35) return fail(QStringLiteral("Top-K spinbox update failed"));
+                if (settings.maxTokens() != 4096 || maxTokSpin->property("value").toInt() != 4096) return fail(QStringLiteral("Max Tok spinbox text edit to 4096 failed"));
+
+                // Send a real chat request and verify the EXACT JSON payload over HTTP matches UI values
+                controller.sendUserMessage(QStringLiteral("Teste de parametros da UI"));
+                stage = 3;
+                st->waitTicks = 0;
+            } else if (stage == 3) {
+                if (controller.isGenerating() || capturedBodies->isEmpty()) {
+                    if (++st->waitTicks > 40) return fail(QStringLiteral("Timed out waiting for first HTTP request"));
+                    return;
+                }
+                const QJsonObject req1 = capturedBodies->at(0);
+                if (qAbs(req1.value(QStringLiteral("temperature")).toDouble(-1.0) - 1.15) > 0.001) return fail(QStringLiteral("HTTP payload temperature != 1.15"));
+                if (qAbs(req1.value(QStringLiteral("top_p")).toDouble(-1.0) - 0.75) > 0.001) return fail(QStringLiteral("HTTP payload top_p != 0.75"));
+                if (req1.value(QStringLiteral("top_k")).toInt(-1) != 35) return fail(QStringLiteral("HTTP payload top_k != 35"));
+                if (req1.value(QStringLiteral("max_tokens")).toInt(-1) != 4096) return fail(QStringLiteral("HTTP payload max_tokens != 4096"));
+                if (req1.contains(QStringLiteral("reasoning_budget_tokens"))) return fail(QStringLiteral("HTTP payload must NOT send reasoning_budget_tokens=0 (breaks Basalt answer-room)"));
+                const QJsonObject kw1 = req1.value(QStringLiteral("chat_template_kwargs")).toObject();
+                if (kw1.value(QStringLiteral("preserve_reasoning")).toBool(true) != false) return fail(QStringLiteral("HTTP payload preserve_reasoning must be false"));
+
+                // Test Max Tok text edit to "Ilimitado" -> 0, then test Restaurar Padrão button visually resets ALL controls
+                auto* maxTokSpin = rootObj->findChild<QQuickItem*>(QStringLiteral("samplingMaxTokensSpinBox"));
+                auto* maxTokInput = qvariant_cast<QObject*>(maxTokSpin->property("contentItem"));
+                maxTokInput->setProperty("text", QStringLiteral("Ilimitado"));
+                QMetaObject::invokeMethod(maxTokInput, "editingFinished");
+                if (settings.maxTokens() != 0 || maxTokSpin->property("value").toInt() != 0) {
+                    return fail(QStringLiteral("Typing 'Ilimitado' in Max Tok did not set maxTokens=0"));
+                }
+
+                // Test +/- step on Max Tok SpinBox (0 -> 1024 -> 0)
+                QMetaObject::invokeMethod(maxTokSpin, "increase");
+                QMetaObject::invokeMethod(maxTokSpin, "valueModified");
+                if (settings.maxTokens() != 1024) return fail(QStringLiteral("Max Tok increase failed"));
+                QMetaObject::invokeMethod(maxTokSpin, "decrease");
+                QMetaObject::invokeMethod(maxTokSpin, "valueModified");
+                if (settings.maxTokens() != 0) return fail(QStringLiteral("Max Tok decrease back to 0 failed"));
+
+                // Click "Restaurar Padrão" button and verify ALL 4 sliders/spinboxes visually snap back!
+                auto* resetBtn = rootObj->findChild<QQuickItem*>(QStringLiteral("resetSamplingDefaultsBtn"));
+                if (!resetBtn) return fail(QStringLiteral("resetSamplingDefaultsBtn missing"));
+                QMetaObject::invokeMethod(resetBtn, "click");
+
+                // Click "Trim VRAM" button and verify HTTP /v1/trim + inline UI feedback label
+                auto* trimBtn = rootObj->findChild<QQuickItem*>(QStringLiteral("popupTrimVramBtn"));
+                if (!trimBtn) return fail(QStringLiteral("popupTrimVramBtn missing"));
+                QMetaObject::invokeMethod(trimBtn, "click");
+                stage = 4;
+                st->waitTicks = 0;
+            } else if (stage == 4) {
+                if (*trimHits < 1 || serverManager.lastTrimStatus().isEmpty()) {
+                    if (++st->waitTicks > 30) return fail(QStringLiteral("Timed out waiting for Trim VRAM HTTP & UI status"));
+                    return;
+                }
+                auto* tempSlider = rootObj->findChild<QQuickItem*>(QStringLiteral("samplingTempSlider"));
+                auto* topPSlider = rootObj->findChild<QQuickItem*>(QStringLiteral("samplingTopPSlider"));
+                auto* topKSpin = rootObj->findChild<QQuickItem*>(QStringLiteral("samplingTopKSpinBox"));
+                auto* maxTokSpin = rootObj->findChild<QQuickItem*>(QStringLiteral("samplingMaxTokensSpinBox"));
+                auto* trimLbl = rootObj->findChild<QObject*>(QStringLiteral("popupTrimStatusLabel"));
+
+                if (qAbs(tempSlider->property("value").toDouble() - 0.60) > 0.001) return fail(QStringLiteral("Temp slider did not visually reset to 0.60"));
+                if (qAbs(topPSlider->property("value").toDouble() - 0.90) > 0.001) return fail(QStringLiteral("Top-P slider did not visually reset to 0.90"));
+                if (topKSpin->property("value").toInt() != 20) return fail(QStringLiteral("Top-K spinbox did not visually reset to 20"));
+                if (maxTokSpin->property("value").toInt() != 0) return fail(QStringLiteral("Max Tok spinbox did not visually reset to 0"));
+                if (auto* maxTokInput = qvariant_cast<QObject*>(maxTokSpin->property("contentItem"))) {
+                    if (maxTokInput->property("text").toString() != QStringLiteral("Ilimitado")) {
+                        return fail(QStringLiteral("Max Tok text did not display 'Ilimitado' after reset, got: %1").arg(maxTokInput->property("text").toString()));
+                    }
+                }
+                if (!trimLbl || !trimLbl->property("visible").toBool() || !trimLbl->property("text").toString().contains(QStringLiteral("+209 MiB"))) {
+                    return fail(QStringLiteral("popupTrimStatusLabel did not show inline trim confirmation"));
+                }
+
+                if (!cliScreenshotDir.isEmpty()) {
+                    quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/context_sampling_popup.png"));
+                }
+
+                // Send second request after Restaurar Padrão and verify HTTP JSON has 0.60 / 0.90 / 20 / 0
+                controller.sendUserMessage(QStringLiteral("Segunda chamada apos restaurar padrao"));
+                stage = 5;
+                st->waitTicks = 0;
+            } else if (stage == 5) {
+                if (controller.isGenerating() || capturedBodies->size() < 2) {
+                    if (++st->waitTicks > 40) return fail(QStringLiteral("Timed out waiting for second HTTP request"));
+                    return;
+                }
+                const QJsonObject req2 = capturedBodies->at(1);
+                if (qAbs(req2.value(QStringLiteral("temperature")).toDouble(-1.0) - 0.60) > 0.001) return fail(QStringLiteral("Post-reset HTTP temperature != 0.60"));
+                if (qAbs(req2.value(QStringLiteral("top_p")).toDouble(-1.0) - 0.90) > 0.001) return fail(QStringLiteral("Post-reset HTTP top_p != 0.90"));
+                if (req2.value(QStringLiteral("top_k")).toInt(-1) != 20) return fail(QStringLiteral("Post-reset HTTP top_k != 20"));
+                if (req2.value(QStringLiteral("max_tokens")).toInt(-1) != 0) return fail(QStringLiteral("Post-reset HTTP max_tokens != 0"));
+
+                // Close popup and test live in-app Update Notification Banner + UpdatesView navigation
+                if (auto* popup = rootObj->findChild<QObject*>(QStringLiteral("contextSamplingPopup"))) {
+                    QMetaObject::invokeMethod(popup, "close");
+                }
+                const QByteArray fakeUpdateJson = R"({"checked_at":"2026-12-17T21:40:00Z","local_sha":"a1d431ff915d","updates":[{"kind":"engine","actionable_sm89":true,"name":"GitHub KurrynDev13/Basalt-Ada","old_sha":"a1d431ff","new_sha":"d55dc5a0","date":"2026-12-17T01:31:52Z","title":"Merge the Basalt v0.8.0 rebase and Ada fixes into main","size":""}],"errors":[]})";
+                if (!updateManager.applyCheckResultJson(fakeUpdateJson, false, false)) {
+                    return fail(QStringLiteral("updateManager.applyCheckResultJson failed"));
+                }
+                stage = 6;
+            } else if (stage == 6) {
+                auto* notifBanner = rootObj->findChild<QQuickItem*>(QStringLiteral("updateNotificationBanner"));
+                auto* notifBody = rootObj->findChild<QObject*>(QStringLiteral("updateNotificationBody"));
+                auto* openUpdBtn = rootObj->findChild<QQuickItem*>(QStringLiteral("openUpdatesFromNotifBtn"));
+                if (!notifBanner || !notifBanner->isVisible() || !notifBody || !openUpdBtn) {
+                    return fail(QStringLiteral("In-app updateNotificationBanner did not appear when app is open on Chat tab"));
+                }
+                if (!notifBody->property("text").toString().contains(QStringLiteral("d55dc5a0"))) {
+                    return fail(QStringLiteral("updateNotificationBody missing new SHA"));
+                }
+                if (!cliScreenshotDir.isEmpty()) {
+                    quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/update_notification_banner.png"));
+                }
+                QMetaObject::invokeMethod(openUpdBtn, "click");
+                stage = 7;
+            } else if (stage == 7) {
+                if (rootObj->property("currentTab").toInt() != 2) {
+                    return fail(QStringLiteral("Clicking Ver Atualizações did not switch to Updates tab"));
+                }
+                if (updateManager.notificationVisible()) {
+                    return fail(QStringLiteral("Update notification banner stayed visible after clicking Ver Atualizações"));
+                }
+                auto* updSummary = rootObj->findChild<QObject*>(QStringLiteral("updateSummaryLabel"));
+                if (!updSummary || !updSummary->property("text").toString().contains(QStringLiteral("1 atualização"))) {
+                    return fail(QStringLiteral("UpdatesView updateSummaryLabel mismatch"));
+                }
+                // Verify error reporting never falsely says "Tudo atualizado"
+                const QByteArray errJson = R"({"checked_at":"2026-12-17T21:41:00Z","local_sha":"a1d431ff915d","updates":[],"errors":["GitHub API rate limit"]})";
+                if (updateManager.applyCheckResultJson(errJson, true, false)) {
+                    return fail(QStringLiteral("Error result should have returned false / checkFailed=true"));
+                }
+                if (!updateManager.checkFailed() || updateManager.updateSummary().contains(QStringLiteral("Tudo atualizado"))) {
+                    return fail(QStringLiteral("UpdateManager falsely reported up-to-date on network error"));
+                }
+
+                std::printf("SAMPLING_E2E_OK requests=%d trim=%d updates_ui=ok\n",
+                            static_cast<int>(capturedBodies->size()), *trimHits);
+                std::fflush(stdout);
+                timer->stop();
+                QCoreApplication::quit();
+            }
+        });
+        timer->start(120);
     }
 
     return app.exec();

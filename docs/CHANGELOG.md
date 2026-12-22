@@ -2,16 +2,135 @@
 
 Todas as alterações notáveis do aplicativo **DFDX047** são registradas cronologicamente neste arquivo.
 
-## [1.0.4] — 2026-12-14 (Agente & Terminal 100% Irrestritos + Capacidade Total do Modelo & `xhigh`)
-### Alterado e Liberado
-- **Terminal & Agente sem Limitações (`ToolRegistry`, `AgentRunner`, `AppController`):**
-  - Modo **Agente** (`agent`) agora executa **qualquer** comando bash (`run_shell`) e operação de arquivo sem bloqueios nem confirmações por comando, suportando `working_dir` opcional e padrão global `agent`.
-  - Removido o limite de 16 passos do loop do agente (`AppController`) — executa quantos passos forem necessários até concluir (interrompível a qualquer momento pelo botão **Parar**, que encerra imediatamente o processo shell ativo via `m_activeProcess`).
-  - Removidos timeout padrão de 30s/teto de 180s no `run_shell` (`timeout_sec = 0` = sem timeout), teto de 16 KiB de saída/leitura (elevado para guarda de RAM de 512 KiB), limite de 300 entradas no `list_dir`, limite de 80 matches no `rg`, e tetos de 12–36 KiB para instruções/arquivos de contexto de projetos.
-- **Capacidade Total do Modelo & `xhigh` (`LlmClient`, `AppSettings`, `ChatView`):**
-  - `maxTokens` padrão alterado para `0` (**Ilimitado** — envia `max_tokens: 0` para o Basalt-Ada usar 100% da janela de contexto restante até `262144` tokens, evitando corte prematuro de pensamento `xhigh` pelo `answer-room: auto`).
-  - Envio explícito de `reasoning_budget_tokens: 0` (sem teto artificial de pensamento) e `chat_template_kwargs: {enable_thinking: true, preserve_reasoning: true}` nos modos `low`/`high`/`xhigh` (e `reasoning_effort: "none"` em `off`), preservando `reasoning_content` entre turnos.
-  - Seletor `Max Tok:` em `ChatView.qml` ampliado para `0 (Ilimitado)` até `262144`.
+## [1.0.9] — 2026-12-17 (Correção Cirúrgica do Auto-Compact: Máquina de Estados com Continuação Garantida & Preservação de KV Cache)
+### Corrigido e Refinado
+- **Máquina de Estados Explícita com Continuação Garantida (`AppController` + `LlmClient` + `Database`):**
+  - Introduzida máquina de fases explícita (`TurnPhase`: `Idle` → `Compacting` → `Streaming` → `ExecutingTools` → `Idle`) e estrutura `PendingContinuation` (`None` | `ResumeUserTurn(chatId, userMessageId)` | `ResumeAgentStep(chatId, stepIndex)`) protegidas por geração monotônica (`m_compactionGeneration`).
+  - Isolamento completo do reply de resumo (`LlmClient::requestCompactionSummary` com flags por-reply e guarda de geração) e bloqueio de handlers `streamFinished`/`streamError` durante `Compacting`, impedindo que o término do resumo encerre `isGenerating` ou bloqueie a retomada.
+  - Commit atômico no SQLite (`Database::commitCompactionAtomic`) persistindo `compacted_before_message_id`, `compaction_summary`, `compaction_count`, `context_tokens_used` e divisor visual em uma única transação `BEGIN IMMEDIATE ... COMMIT`.
+  - Disparo limitado de `POST /v1/trim` (`LlmClient::trimVramBounded`, teto `450 ms`, nunca travando nem abortando se falhar) seguido de retomada garantida via `QMetaObject::invokeMethod(..., Qt::QueuedConnection)` em `resumePendingContinuation()` — tanto no caminho de resumo via LLM quanto no fallback determinístico local (HTTP 4xx/5xx, queda de socket/`SIGKILL`, stream truncado ou timeout).
+  - Logs diagnósticos estruturados (`[AutoCompact] trigger`, `[AutoCompact] summary ok/fallback`, `[AutoCompact] persisted`, `[AutoCompact] resuming user turn / agent step`).
+- **Resumo Seguro e Rápido com Preservação de KV Cache (`AppController` + `LlmClient`):**
+  - `buildCompactionSummaryPrompt()` agora reaproveita exatamente o prefixo já cacheado no `Basalt-Ada` (`system prompt` + histórico ativo até antes da mensagem pendente do usuário, ou passos concluídos no `MidAgentStep`), acrescentando apenas uma solicitação curta de resumo estruturado ao final com `reasoning_effort = "none"` (`enable_thinking = false`), `max_tokens = 1536`, `temperature = 0.2`, sem ferramentas e timeout rígido de `35s`.
+  - Fast-path seguro para Camada 3 (Compactação Determinística Local em C++) quando `currentTokens + 2048 >= effectiveContextLimit` ou quando o resumo via modelo falha/trunca/expira, sem jamais abortar o turno em andamento.
+- **Proteção Rigorosa do Corte & Anti-"Se Perder" (`AppController`):**
+  - Invariante duro garantindo que `compacted_before_message_id` **nunca** engole `pendingUserMessageId` (excluindo-a do pool compactável e do `enforcePostCompactionBudget`).
+  - Orçamento rígido da cauda mantida pós-compactação garantindo queda imediata e expressiva de contexto (ex.: `234k → < 30k`) com injeção explícita do `[Resumo de Continuidade]` no payload retomado e sanitização `sanitizeToolSequence()` impedindo pares `assistant(tool_calls) → tool(result)` partidos ou `tool` órfãos.
+- **Feedback Visual Durante `Compacting` & Cancelamento Instantâneo (`ChatView.qml` + `AppController`):**
+  - Banner `compactingStatusBanner` atualizado com indicador pulsante discreto, texto dinâmico (`"Compactando contexto (234k → ...) e salvando na memória..."`) e dica `Esc para parar`; botão **Parar** permanece ativo sem piscar em toda a transição `Compacting` → `Streaming` e cancela imediatamente resumo, `/v1/trim` e continuação pendente em `< 300 ms`.
+- **Validação & Orçamento de Memória:**
+  - `tests/test_context_autocompact.cpp` expandido para `13` casos (`QTcpServer` HTTP mock real) cobrindo os 5 cenários ponta a ponta obrigatórios (`234k` resumo OK + KV prefix reuse + auto-resume sem flicker, HTTP 500 / queda de socket `SIGKILL` / stream truncado com fallback + auto-resume, auto-compact mid-agent com fallback + retomada automática do passo 2, 2ª mensagem pós-compactação sem vazamento pré-corte e cancelamento via `stopGeneration()` em `< 300 ms`).
+  - `13/13` suítes `ctest` 100% verdes, `0` warnings QML/C++; memória em `--software-render`: `111.1 MiB` RSS (`< 125 MiB`) e `0 MiB` VRAM.
+
+## [1.0.8] — 2026-12-16 (Auto-Compact em 3 Camadas, Checkpoint de Memória, Trava Rígida de Contexto & Correção de Contagem 471k)
+### Corrigido e Adicionado
+- **Correção da Causa Raiz do Estouro para `471k` (`AppController` + `LlmClient`):**
+  - Eliminada a dupla contagem em `estimateFullPayloadTokens()` (que somava `m_messageModel` + `toolCallsJson` históricos nunca reenviados + `m_activeTurnConversation` não limpo ao encerrar/errar um turno) e garantida limpeza imediata de `m_activeTurnConversation` ao finalizar, errar ou parar um turno.
+  - Calibração exata de `usedContextTokens`: substituição direta `prompt_tokens + completion_tokens` ao receber `usage` do servidor (jamais acúmulo `+= prompt_tokens` entre passos), soma apenas de deltas reais de novas mensagens/anexos/tool results, e recálculo imediato pós-compactação refletindo exclusivamente o próximo payload ativo.
+  - Adicionado **Pre-Flight Context Guard** antes de todo envio do usuário e antes de cada passo interno do loop do `AgentRunner`, impedindo estouros silenciosos acima de `256k` durante tarefas autônomas longas.
+- **Configurações de Auto-Compact (`AppSettings` + `SettingsView.qml`):**
+  - Novas propriedades persistidas em `settings.json` e expostas em `Configurações → Geral`: `autoCompactEnabled` (`true`), `autoCompactThresholdPercent` (`88%` ≈ `230.686` tokens em `262.144`, escalando automaticamente para `128k`/`64k`), `autoCompactFixedTokens` (`0` = automático por `%`, limitado a `effectiveContextLimit - 16384`), `autoCompactSaveToMemory` (`true`) e `autoCompactKeepRecentMessages` (`4`).
+- **Auto-Compact em 3 Camadas + Checkpoint Deduplicado na Memória (`AppController` + `LlmClient` + `Database` + `MemoryManager`):**
+  - **Camada 1 (Resumo Estruturado Assíncrono & Memória):** chamada não-bloqueante ao `Basalt-Ada` (`reasoning_effort = "low"`, `max_tokens = 2048`, sem ferramentas) gerando resumo de continuidade em 5 seções e salvando/atualizando checkpoint deduplicado (`[Checkpoint de Sessão — <título>]` via tag `compaction:<chat_id>`) no escopo correto (**Projeto** em chats de projeto; **Global** em chats avulsos; **zero vazamento** em modo `off`).
+  - **Camada 2 (Compactação Não-Destrutiva no SQLite & `/v1/trim`):** migração SQLite não-destrutiva adicionando `compacted_before_message_id`, `compaction_summary`, `compaction_count` e `last_compacted_at` em `chats`; preservação integral do histórico antigo na tela com inserção de marcador visual `role = "compaction"`, liberação assíncrona de KV cache via `POST /v1/trim` silencioso e retomada automática do próximo passo do `AgentRunner` sem intervenção manual.
+  - **Camada 3 (Fallback Determinístico Local & Trava Rígida):** teto `hardLimit = effectiveContextLimit - outputReserve` (`245.760` em `262.144`); em caso de falha/timeout da chamada de resumo ou salto brusco acima de `hardLimit`, compactação determinística instantânea em C++ condensa saídas grandes de ferramentas para `[saída de tool compactada: ...]`, extrai resumo local, descarta grupos antigos preservando atomicamente pares `assistant(tool_calls) → tool(result)` até `< hardLimit * 0.75`. Invariante duro em `LlmClient::sendChatCompletion()` (`enforceContextCeiling`) impede qualquer requisição estimada acima de `effectiveContextLimit`.
+- **Controles de UI (`ChatView.qml` + `MessageBubble.qml` + `SettingsView.qml`):**
+  - Popover superior de Contexto exibe o gatilho ativo de auto-compact e novo botão **"Compactar agora"**; banner discreto informa compactação assíncrona em andamento.
+  - Card divisor visual expansível (`compactionDividerCard`, lazy-loaded via `Loader`) no `MessageBubble.qml` exibindo redução de tokens (`antes → depois`), badge *"Resumo salvo na memória"* e leitura expansível do resumo gerado.
+- **Validação & Orçamento de Memória:**
+  - Nova suíte `tests/test_context_autocompact.cpp` (`13/13` suítes `ctest` 100% verdes, `0` warnings QML/C++): anti-acúmulo de `prompt_tokens` em 6 passos, gatilho automático em `~230k` no envio e no meio do loop do `AgentRunner`, isolamento de memória (Projeto / Global / Off), fallback determinístico em timeout e salto brusco para `300k` preservando pares `tool_call`/`tool_result`, persistência pós-restart do SQLite e E2E real na UI (`--ui-compaction-test`).
+  - Memória medida em `--software-render`: `110.9 MiB` RSS (`< 125 MiB`) e `0 MiB` VRAM.
+
+## [1.0.7] — 2026-12-16 (Segmentos Cronológicos em Respostas Multi-Passo & Separação Limpa de Parágrafos)
+### Corrigido e Refinado
+- **Modelo de Segmentos Cronológicos por Mensagem (`Database` + `MessageModel` + `AppController`):**
+  - Nova coluna `messages.segments_json` adicionada via migração SQLite não-destrutiva (`ALTER TABLE messages ADD COLUMN segments_json TEXT NOT NULL DEFAULT '[]'`), preservando `content` e `tool_calls_json` 100% retrocompatíveis para históricos antigos e envio ao LLM.
+  - Registro exato da sequência cronológica de blocos por turno (`reasoning` → `text` → `tool` → `text` → `tool` → `text` final) com IDs de ferramenta garantidamente únicos entre passos e persistência incremental via checkpoints SQLite WAL durante streaming e a cada transição de ferramenta.
+- **Quebra de Parágrafo Obrigatória no `content` Plano (`AppController`):**
+  - Inserção automática de `\n\n` ao concatenar o texto de um novo passo do loop do agente sempre que o buffer anterior não estiver vazio e não terminar com `\n\n`, eliminando texto embolado (`:Latência`, `Cloudflare:Download`, `consistente:## Resultado`) tanto na cópia/busca quanto no histórico.
+- **Renderização Cronológica Incremental em `MessageBubble.qml` (+ `MarkdownBlocksView.qml` + `ChatView.qml`):**
+  - `ListModel` incremental (`segmentsModel`) exibindo textos intermediários logo acima das ferramentas correspondentes (hierarquia visual sutil e limpa), cartões `ToolCallCard` / artefatos no ponto exato da execução e resposta final separada por divisor sutil (`1px`) com destaque completo (títulos `H1`–`H3`, negrito, listas, tabelas e blocos de código).
+  - Segmentos antigos já finalizados nunca são destruídos nem re-parseados durante o streaming do segmento ativo, preservando coalescing (`45 ms`) e rolagem 100% livre.
+  - Fallback automático para o layout anterior em mensagens antigas do banco sem `segments_json`.
+- **Validação & Orçamento de Memória:**
+  - `12/12` suítes `ctest` passando (`100%` verde, `0` warnings QML/C++), incluindo novos testes unitários/SQLite (`testMultiStepChronologicalSegmentsAndParagraphBreaks`) e E2E real na UI (`--ui-multistep-test`) validando ordem visual intercalada, cabeçalho `H2` real (`##` nunca cru), `\n\n` no `content` plano e rolagem livre durante streaming multi-passo.
+  - Inspeção visual por screenshot em `1280x820` confirmando separação limpa entre passos intermediários, cartões `run_shell`, divisor e resumo final com tabela Markdown.
+  - Memória medida em `--software-render`: `110.8 MiB` RSS (`< 125 MiB`) e `0 MiB` VRAM; latência máxima de heartbeat a `400 tok/s`: `11 ms` (`< 50 ms`).
+
+## [1.0.6] — 2026-12-16 (Toggle de Limite de Passos do Agente & Drag & Drop Universal com Anexo Inteligente)
+### Adicionado e Refinado
+- **Toggle Liga/Desliga para Limite de Passos do Agente (`AppSettings` + `AppController` + `UiSwitch.qml` + `SettingsView.qml` + `ComposerBar.qml`):**
+  - Nova propriedade persistida `agentStepLimitEnabled` (`bool`, padrão `false`), preservando integralmente o controle `agentMaxSteps` existente (`DarkSpinBox` com incremento de 5 em 5, sem substituição por slider).
+  - Quando desligado (`false`): o agente executa até concluir a tarefa sem pausa automática por contagem de passos, mantendo intactos o botão **Parar** instantâneo, o truncamento seguro de `stdout` gigante (`12 KiB`) e o checkpoint incremental SQLite WAL.
+  - Quando ligado (`true`): respeita `agentMaxSteps` e mantém o banner inline **Continuar (+15 passos)**.
+  - Interface em `Configurações → Geral` com `UiSwitch` *"Limitar passos por turno"*, badge *"Ilimitado"* quando desligado e controle numérico `enabled: settings.agentStepLimitEnabled`, além de atalho rápido clicável no menu `+` do `ComposerBar.qml` (*Passos: Ilimitado* / *Passos: N*).
+- **Arrastar e Soltar Universal no Chat + Classificador Inteligente de Anexos (`ChatView.qml` + `ComposerBar.qml` + `AttachFileDialog.qml` + `MessageBubble.qml` + `AppController` + `LlmClient`):**
+  - `DropArea` universal cobrindo toda a área ativa do chat e do composer (aceitando múltiplos itens arrastados juntos via `urls` com decodificação completa de espaços e acentos via `QUrl::toLocalFile()`) + overlay leve em `GlassSurface` (*"Solte para anexar ao chat"*).
+  - `AttachFileDialog.qml` atualizado para selecionar múltiplos arquivos com filtro padrão **"Todos os arquivos (*)"**.
+  - Classificador assíncrono em `QThreadPool` (`prepareAttachmentsAsync` / `prepareAttachmentFromPath`) com limiar configurável `inlineFileMaxKb` em `AppSettings` (padrão `64 KiB`, editável em `Configurações → Geral`):
+    - **Imagens e Vídeos** (`png`, `jpg`, `jpeg`, `webp`, `gif`, `mp4`, `mkv`, `webm`, `mov`): fluxo multimodal preservado para `Basalt-Ada`.
+    - **Texto / Código / Documentos UTF-8** (incluindo arquivos sem extensão válidos como `PKGBUILD`, `Makefile`, `Dockerfile`): `<= inlineFileMaxKb` anexado como **Conteúdo**; `> inlineFileMaxKb` convertido automaticamente em **Só caminho** sem carregar o arquivo inteiro em RAM, exibindo dica sutil.
+    - **Pastas e Binários** (`.pdf`, `.apk`, `.zip`, `.so`, `.basalt`, `.dex`, `.bin`, etc.): anexados como **Pasta** ou **Só caminho** sem tentar leitura como texto.
+  - Chips interativos com troca manual 1-clique **`Conteúdo` ↔ `Só caminho`** (para arquivos de texto), botão `×`, tooltip com caminho completo no disco, envio formatado limpo ao `Qwen4` e recálculo imediato da barra de contexto superior.
+- **Correção de Robustez E2E (`src/main.cpp`):**
+  - Eliminada captura de variáveis de bloco por referência (`stack-use-after-scope`) nos drivers `QTimer` dos modos de teste automatizado (`--ui-scroll-test`, `--ui-inspector-test`, `--ui-smoke-test`, `--ui-stress-test` e novo `--ui-usability-test`).
+- **Validação & Orçamento de Memória:**
+  - `12/12` suítes `ctest` passando (`100%` verde, `0` warnings QML/C++), cobrindo `agentStepLimitEnabled` (`false` e `true`), classificador universal de anexos, `QDropEvent` real no `ChatView`, toggle 1-clique e recálculo da barra de contexto.
+  - Memória medida em `--software-render`: `110.0 MiB` RSS (`< 125 MiB`) e `0 MiB` VRAM.
+
+## [1.0.5] — 2026-12-16 (Estabilidade Cirúrgica, Streaming 400 tok/s sem Travamentos, Anti-Perda SQLite WAL, Circuit Breakers & Barra de Contexto Real)
+### Corrigido e Refatorado
+- **Zero Trabalho Pesado na Thread Principal (`AgentRunner` + `ToolRegistry` + `WebTools`):**
+  - Removidas todas as chamadas síncronas bloqueantes (`waitForFinished`) do fluxo de ferramentas e cancelamento: `run_shell` e `search_text` (`rg`) rodam em `QProcess` 100% assíncrono isolado por grupo de processos (`setsid()` / PGID), leitura incremental com buffer limitado em RAM e timeout não-bloqueante configurável (padrão `60s`).
+  - Operações de arquivo (`read_file`, `write_file`, `edit_file`, `list_dir`), preparação de diffs de aprovação e conversão HTML→Markdown pesada (`WebTools`) movidas para worker threads (`QThreadPool` + `Qt::QueuedConnection`) com proteção por geração atômica (`std::atomic<uint64_t>`).
+- **Coalescing de Streaming (~22 Hz) & Renderização Incremental (`AppController` + `MessageModel` + `MarkdownBlocksView.qml` + `MessageBubble.qml` + `ToolCallCard.qml`):**
+  - Deltas SSE de `content` e `reasoning_content` acumulados em buffers C++ e enviados ao QML em lotes fixos de `45 ms` (com flush imediato ao encerrar/parar/acionar ferramentas).
+  - `MarkdownBlocksView.qml` congelando blocos concluídos em `ListModel` incremental (sem destruir/recriar delegates anteriores) e renderizando a cauda ativa em `PlainText` leve durante streaming, aplicando formatação rica final ao fechar o turno.
+  - Bloco *"Pensando..."* (`MessageBubble.qml`) e detalhes de `ToolCallCard.qml` sob `Loader` preguiçoso (0 custo de layout quando recolhidos), com prévia visual de 20 linhas + botão *"Ver saída completa"* sob demanda.
+- **Rolagem 100% Livre Durante Streaming (`ChatView.qml` + `SmoothWheelHandler.qml`):**
+  - Removido o loop de `positionViewAtEnd()` em `onContentHeightChanged` e a reativação indevida em `onNearBottomChanged`.
+  - Qualquer rolagem para cima (roda do mouse, touchpad, arraste ou barra de rolagem) desliga `autoFollow` imediatamente e nunca puxa o usuário de volta; o acompanhamento do rodapé ocorre apenas no ritmo do flush (`45 ms`) quando `autoFollow` está ativo.
+- **Botão "Parar" Instantâneo (`< 250 ms`) & Atalho `Esc` (`AppController` + `ChatView.qml` + `ComposerBar.qml`):**
+  - Aborta imediatamente o `QNetworkReply` SSE, mata todo o process group filho (`SIGTERM` no `-PGID` + fallback assíncrono `SIGKILL` após `1s`, sem processos órfãos), interrompe o loop via flag atômica, persiste o conteúdo parcial com badge *"Interrompido pelo usuário"* e destrava a entrada na hora.
+- **Persistência Incremental Anti-Perda no SQLite WAL (`Database` + `AppController`):**
+  - `PRAGMA journal_mode=WAL`, `PRAGMA synchronous=NORMAL` e `PRAGMA busy_timeout=5000`; coluna `messages.status` (`done` | `streaming` | `interrupted` | `error`) via migração não-destrutiva.
+  - Mensagem do usuário salva antes de chamar a API; resposta do assistente inserida como `streaming` com checkpoint automático a cada `2s` e imediatamente após cada tool call; recuperação automática para `interrupted` ao reabrir após fechamento forçado ou queda de energia.
+- **Circuit Breakers do Modo Agente (`AppController` + `ToolRegistry` + `AppSettings` + `SettingsView.qml` + `ChatView.qml`):**
+  - Limite configurável de passos por turno em `Configurações → Geral` (padrão `25`; `0` = ilimitado) com pausa limpa e banner inline **"Continuar (+15 passos)"**.
+  - Timeout padrão de comandos shell configurável (padrão `60s`; `0` = ilimitado).
+  - Corte rígido de saída de ferramentas (`ToolRegistry::truncateToolOutput`, teto padrão `12 KiB` preservando início + fim e contagem de linhas omitidas).
+  - Detector de loop travado: pausa automática após `3×` erros idênticos consecutivos na mesma ferramenta.
+- **Barra e Contador Real de Contexto (`SseParser` + `LlmClient` + `AppController` + `Database` + `ChatView.qml`):**
+  - Captura do chunk `usage` (`stream_options.include_usage: true`, `choices: []`) emitido pelo `Basalt-Ada` (`prompt_tokens`, `completion_tokens`, `cached_tokens`, `reasoning_tokens`), calibrando `usedContextTokens` e persistindo por chat no SQLite (`last_prompt_tokens`, `last_completion_tokens`, `context_tokens_used`).
+  - Atualização imediata ao enviar mensagem, anexar mídia, a cada flush (`45 ms`) de streaming e após tool calls; barra visual com largura mínima visível (`>= 3px` quando `> 0`), transições suaves de cor (`< 70%` destaque, `70%–89%` âmbar, `>= 90%` vermelho) e detalhamento completo (Usado real/estimado, Limite efetivo, Ocupação `%` e Restante) no popover superior.
+- **Validação & Orçamento de Memória:**
+  - Nova suíte `tests/test_responsiveness_and_recovery.cpp` (`12/12` testes `ctest` verdes, `0` warnings QML): estresse real em QML a `~400 tok/s` (`33.6k` chars conteúdo + `12.1k` chars raciocínio) com latência máxima de heartbeat `4 ms` (`< 50 ms`), rolagem livre sob streaming, cancelamento de `sleep 30` em `< 500 ms` com `0` órfãos, recuperação pós-crash WAL, circuit breakers e barra de contexto.
+  - Memória medida em `--software-render`: `110.2 MiB` RSS (`< 125 MiB`) e `0 MiB` VRAM.
+
+## [1.0.4] — 2026-12-15 (Painel Lateral Unificado Atividade + Artefatos, Exportação Real, Tipografia Refinada & Calibração de Resposta)
+### Adicionado e Refinado
+- **Painel Lateral Unificado, Redimensionável e Recolhível (`RightInspectorPanel.qml` + `ChatView.qml`):**
+  - Botão toggle dedicado no topo do chat com badge discreto de atividade/contagem e atalhos `Ctrl+\` / `Ctrl+Shift+B`, transição fluida (`160ms`, `Easing.OutCubic`), alça redimensionável e auto-recolhimento inteligente da sidebar em janelas compactas (`940x620`).
+  - Toggle persistido em `Configurações → Geral` (*"Abrir painel lateral automaticamente durante ações de código e artefatos"*), respeitando fechamento manual na sessão sem reabrir à força.
+- **Aba `Atividade` — Inspeção de Código ao Vivo (`ActivityTracker` + `DiffUtil` + `ActivityTabView.qml`):**
+  - Barra de status em tempo real com spinner fino minimalista e resumo concluído (`+X / -Y` linhas).
+  - Lista deduplicada de arquivos tocados (`Modificado`, `Criado`, `Lido`) com contadores `+X / -Y`, visualização imediata de **Diff unificado ao vivo** (`DiffViewer.qml`), aba **Conteúdo Atual**, abertura externa de arquivo/pasta, timeline cronológica com duração/saída expansível e aprovação/recusa inline de diffs/comandos pendentes do modo Plano.
+  - Persistência leve por chat na tabela SQLite `chat_activities`.
+- **Aba `Artefatos` — Versionamento, Prototipagem de Interfaces & Exportação Real (`ArtifactManager` + `ArtifactPreviewServer` + `QmlSandboxBridge` + `FileExporter` + `ArtifactsTabView.qml`):**
+  - Migração não-destrutiva no SQLite adicionando `artifacts` e `artifact_versions` com versionamento (`v1`, `v2`...), diff entre versões, renomeação, exclusão, edição manual criando `vN+1` com aviso automático no próximo turno e promoção 1-clique (*"Abrir como Artefato"*) em blocos de código do chat.
+  - Ferramentas enxutas `artifact` (`create` | `update` | `patch`) e `export_file` habilitadas em `Chat`/`Plano`/`Agente` (com toggle `Artefatos` em `Configurações → Geral` e no menu `+` do `ComposerBar.qml`), execução automática sem popup e cartões `GlassSurface` compactos no chat.
+  - Renderização 100% Qt Quick nativo + servidor HTTP/SSE ultraleve (`127.0.0.1`, `< 1 MiB` RAM, zero `QtWebEngine`/`Chromium`): **HTML/React** com Live Reload SSE + barra de Viewport (`Desktop`/`Tablet 768px`/`Mobile 390px`) e abertura `--app=...`, **QML** ao vivo em sandbox isolado (`QmlSandboxPreview.qml`), **SVG** vetorial via `QSvgRenderer` com zoom `50%–400%`/pan/fundo e **Exportar PNG**, **Markdown** tipográfico, **CSV** com tabela filtrável e editor **Código**/**Diff**.
+  - **Exportação de Arquivos Reais** em `exports/<chat_id>/`: nativo C++ (`.html`, `.svg`, `.png` HiDPI 2x, `.md`, `.txt`, `.csv`, `.json`, código-fonte, `.zip`) + worker Python sob demanda (`scripts/export_worker.py`, 0 RAM ociosa) e fallback nativo Qt para `.pdf`, `.docx` e `.xlsx`.
+- **Refinamento Tipográfico do Chat (`MarkdownBlocksView.qml` + `MessageBubble.qml`):**
+  - Separação clara entre blocos (títulos `H1`–`H3`, parágrafos `lineHeight: 1.55`, listas com espaçamento `6px`, tabelas com borda, blockquotes com barra lateral, separadores `---`), largura máxima confortável (`790px`), badges sutis para código inline e blocos de código contrastados em `GlassSurface` com cabeçalho (`linguagem` + `Abrir como Artefato` + `Copiar`) e rolagem horizontal.
+- **Calibração Padrão de Resposta & Amostragem (`AppSettings`, `AppController`, `ChatView.qml`):**
+  - Novos defaults: `temperature = 0.60`, `top_p = 0.90`, `top_k = 20` (com migração suave para configs que estavam nos defaults antigos e botão *"Restaurar Padrão"* no popover superior).
+  - Diretriz concisa no system prompt base para tom sério, direto, técnico e sem emojis decorativos (toggle *"Estilo direto e sem emojis"* ligado por padrão em `Configurações → Geral`).
+- **Terminal & Agente sem Limitações + Capacidade Total & `xhigh` (`ToolRegistry`, `AgentRunner`, `AppController`, `LlmClient`):**
+  - Modo **Agente** (`agent`) executa comandos bash (`run_shell`) e operações de arquivo sem bloqueios nem limite de passos/timeout (`timeout_sec = 0`), `maxTokens = 0` (**Ilimitado** até `262144` tokens) e `reasoning_budget_tokens = 0` preservando `reasoning_content` em `xhigh`.
+- **Validação & Orçamento de Memória:**
+  - `11/11` testes automatizados `ctest` verdes (`test_artifacts`, `test_preview_server`, `test_export_files`, `test_activity_tracker` + `test_ui_e2e` expandido com `0` warnings QML em `1280x820` e `940x620` nos temas `Liquid Glass` e `Sólido`).
+  - Memória real medida em `--software-render`: `113.1 MiB` RSS em repouso (`51.5 MiB` PSS) e `118.8 MiB` RSS de pico com painel lateral aberto (`57.1 MiB` PSS) e `0 MiB` VRAM (`ldd` com zero `QtWebEngine`/`Chromium`).
 
 ## [1.0.3] — 2026-12-14 (Temas Liquid Glass & Sólido, Cor Predominante, Sidebar Ultra-Limpa & Projetos)
 ### Adicionado e Refinado

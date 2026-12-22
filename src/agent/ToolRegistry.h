@@ -15,11 +15,12 @@ struct ToolCallState {
     QString status; // "running" | "awaiting_approval" | "done" | "error" | "denied"
     QString summary;
     QString output;
+    QJsonObject meta; // optional structured card metadata (artifact / export_file)
 };
 
 class ToolRegistry {
 public:
-    static QJsonArray schemasFor(bool agentMode, bool webSearch, bool memoryActive);
+    static QJsonArray schemasFor(bool agentMode, bool webSearch, bool memoryActive, bool artifactsEnabled = true);
     static bool isReadOnlyTool(const QString& name);
     static bool isDestructiveShellCommand(const QString& command);
     static bool isPathInsideDir(const QString& targetPath, const QString& baseDir);
@@ -30,6 +31,7 @@ public:
                                  const QString& executionMode = QString());
 
     static QString resolvePath(const QString& path, const QString& workingDir);
+    static QString truncateToolOutput(const QString& raw, int maxBytes = 12 * 1024);
     static QJsonArray toJsonArray(const QVector<ToolCallState>& states);
 };
 

@@ -49,7 +49,9 @@ ServerManager::ServerManager(AppSettings* settings,
     });
 
     connect(m_client, &LlmClient::trimCompleted, this, [this](bool ok, const QString& msg) {
-        Q_UNUSED(ok);
+        m_lastTrimOk = ok;
+        m_lastTrimStatus = msg;
+        emit trimStatusChanged();
         setStatusBanner(msg);
     });
 

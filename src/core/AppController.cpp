@@ -3,6 +3,7 @@
 
 #include <QClipboard>
 #include <QDateTime>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -10,17 +11,580 @@
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaObject>
+#include <QPointer>
+#include <QSet>
+#include <QStringDecoder>
+#include <QThreadPool>
 #include <QUrl>
 #include <QVariantMap>
 
 namespace dfdx {
 
 namespace {
+constexpr int StreamFlushIntervalMs = 45;     // ~22 Hz UI coalescing
+constexpr int DbCheckpointIntervalMs = 2000;  // 2s WAL checkpoint during streaming
+
 QString humanSizeStr(qint64 bytes)
 {
-    if (bytes >= 1024 * 1024) return QStringLiteral("%1 MB").arg(static_cast<double>(bytes) / (1024.0 * 1024.0), 0, 'f', 1);
-    if (bytes >= 1024) return QStringLiteral("%1 KB").arg(bytes / 1024);
+    if (bytes >= 1024 * 1024) {
+        return QStringLiteral("%1 MiB").arg(static_cast<double>(bytes) / (1024.0 * 1024.0), 0, 'f', 1).replace(QLatin1Char('.'), QLatin1Char(','));
+    }
+    if (bytes >= 1024) {
+        return QStringLiteral("%1 KiB").arg(static_cast<double>(bytes) / 1024.0, 0, 'f', 1).replace(QLatin1Char('.'), QLatin1Char(','));
+    }
     return QStringLiteral("%1 B").arg(bytes);
+}
+
+int approxTokensForChars(qint64 chars)
+{
+    if (chars <= 0) return 0;
+    // Conservative ~3.8 chars/token for mixed PT-BR / code
+    return static_cast<int>((chars * 10 + 37) / 38);
+}
+
+QString decodeLocalPath(const QString& filePathOrUrl)
+{
+    QString raw = filePathOrUrl.trimmed();
+    if (raw.isEmpty()) return {};
+
+    QString path = raw;
+    const QUrl url(raw);
+    if (url.isLocalFile()) {
+        path = url.toLocalFile();
+    } else if (raw.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive)) {
+        path = QUrl::fromPercentEncoding(raw.mid(7).toUtf8());
+    }
+
+    // Fallback if unencoded characters like '#' or '?' in a raw file:// path caused partial URL parsing
+    if (!QFileInfo::exists(path) && raw.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive)) {
+        const QString alt = QUrl::fromPercentEncoding(raw.mid(7).toUtf8());
+        if (QFileInfo::exists(alt)) {
+            path = alt;
+        }
+    }
+
+    while (path.size() > 1 && path.endsWith(QLatin1Char('/'))) {
+        path.chop(1);
+    }
+    return path;
+}
+
+bool isImageExt(const QString& ext)
+{
+    return ext == QStringLiteral("png")
+        || ext == QStringLiteral("jpg")
+        || ext == QStringLiteral("jpeg")
+        || ext == QStringLiteral("webp")
+        || ext == QStringLiteral("gif");
+}
+
+bool isVideoExt(const QString& ext)
+{
+    return ext == QStringLiteral("mp4")
+        || ext == QStringLiteral("mkv")
+        || ext == QStringLiteral("webm")
+        || ext == QStringLiteral("mov");
+}
+
+bool isKnownTextExt(const QString& ext)
+{
+    static const QSet<QString> kTextExts = {
+        QStringLiteral("txt"), QStringLiteral("md"), QStringLiteral("markdown"),
+        QStringLiteral("json"), QStringLiteral("jsonc"), QStringLiteral("jsonl"),
+        QStringLiteral("yaml"), QStringLiteral("yml"), QStringLiteral("toml"),
+        QStringLiteral("xml"), QStringLiteral("svg"), QStringLiteral("csv"),
+        QStringLiteral("tsv"), QStringLiteral("log"), QStringLiteral("ini"),
+        QStringLiteral("cfg"), QStringLiteral("conf"), QStringLiteral("env"),
+        QStringLiteral("properties"), QStringLiteral("sql"), QStringLiteral("graphql"),
+        QStringLiteral("cpp"), QStringLiteral("cc"), QStringLiteral("cxx"),
+        QStringLiteral("h"), QStringLiteral("hpp"), QStringLiteral("hh"), QStringLiteral("hxx"),
+        QStringLiteral("c"), QStringLiteral("qml"), QStringLiteral("qrc"),
+        QStringLiteral("kt"), QStringLiteral("kts"), QStringLiteral("java"),
+        QStringLiteral("py"), QStringLiteral("pyi"), QStringLiteral("sh"),
+        QStringLiteral("bash"), QStringLiteral("zsh"), QStringLiteral("fish"),
+        QStringLiteral("js"), QStringLiteral("mjs"), QStringLiteral("cjs"), QStringLiteral("jsx"),
+        QStringLiteral("ts"), QStringLiteral("tsx"), QStringLiteral("html"), QStringLiteral("htm"),
+        QStringLiteral("css"), QStringLiteral("scss"), QStringLiteral("less"),
+        QStringLiteral("diff"), QStringLiteral("patch"), QStringLiteral("cmake"),
+        QStringLiteral("rs"), QStringLiteral("go"), QStringLiteral("rb"), QStringLiteral("php"),
+        QStringLiteral("lua"), QStringLiteral("swift"), QStringLiteral("cs"),
+        QStringLiteral("r"), QStringLiteral("pl"), QStringLiteral("awk"), QStringLiteral("sed"),
+        QStringLiteral("vim"), QStringLiteral("nix"), QStringLiteral("zig"),
+        QStringLiteral("tex"), QStringLiteral("rst"), QStringLiteral("adoc"),
+        QStringLiteral("desktop"), QStringLiteral("service"), QStringLiteral("gradle"),
+        QStringLiteral("pro"), QStringLiteral("pri")
+    };
+    return kTextExts.contains(ext);
+}
+
+bool isKnownBinaryExt(const QString& ext)
+{
+    static const QSet<QString> kBinExts = {
+        QStringLiteral("pdf"), QStringLiteral("apk"), QStringLiteral("aab"),
+        QStringLiteral("zip"), QStringLiteral("tar"), QStringLiteral("gz"),
+        QStringLiteral("tgz"), QStringLiteral("bz2"), QStringLiteral("xz"),
+        QStringLiteral("zst"), QStringLiteral("7z"), QStringLiteral("rar"),
+        QStringLiteral("so"), QStringLiteral("a"), QStringLiteral("o"), QStringLiteral("obj"),
+        QStringLiteral("dll"), QStringLiteral("exe"), QStringLiteral("dylib"),
+        QStringLiteral("basalt"), QStringLiteral("gguf"), QStringLiteral("safetensors"),
+        QStringLiteral("dex"), QStringLiteral("bin"), QStringLiteral("class"),
+        QStringLiteral("jar"), QStringLiteral("wasm"), QStringLiteral("elf"),
+        QStringLiteral("db"), QStringLiteral("sqlite"), QStringLiteral("sqlite3"),
+        QStringLiteral("doc"), QStringLiteral("docx"), QStringLiteral("xls"),
+        QStringLiteral("xlsx"), QStringLiteral("ppt"), QStringLiteral("pptx"),
+        QStringLiteral("odt"), QStringLiteral("ods"), QStringLiteral("odp"),
+        QStringLiteral("mp3"), QStringLiteral("wav"), QStringLiteral("flac"),
+        QStringLiteral("ogg"), QStringLiteral("opus"), QStringLiteral("m4a"),
+        QStringLiteral("ttf"), QStringLiteral("otf"), QStringLiteral("woff"), QStringLiteral("woff2"),
+        QStringLiteral("ico"), QStringLiteral("bmp"), QStringLiteral("tiff"),
+        QStringLiteral("psd"), QStringLiteral("iso"), QStringLiteral("img"),
+        QStringLiteral("pkg"), QStringLiteral("deb"), QStringLiteral("rpm")
+    };
+    return kBinExts.contains(ext);
+}
+
+bool isKnownTextFileName(const QString& fileName)
+{
+    static const QSet<QString> kTextNames = {
+        QStringLiteral("PKGBUILD"), QStringLiteral("Makefile"), QStringLiteral("GNUmakefile"),
+        QStringLiteral("Dockerfile"), QStringLiteral("Containerfile"), QStringLiteral("CMakeLists.txt"),
+        QStringLiteral("LICENSE"), QStringLiteral("README"), QStringLiteral("CHANGELOG"),
+        QStringLiteral("AUTHORS"), QStringLiteral("NOTICE"), QStringLiteral("INSTALL"),
+        QStringLiteral(".gitignore"), QStringLiteral(".gitattributes"), QStringLiteral(".editorconfig"),
+        QStringLiteral(".bashrc"), QStringLiteral(".zshrc"), QStringLiteral(".profile")
+    };
+    return kTextNames.contains(fileName);
+}
+
+bool isValidUtf8TextSample(const QByteArray& rawSample, bool reachedEof)
+{
+    if (rawSample.isEmpty()) return true;
+    if (rawSample.contains('\0')) return false;
+
+    // Trim an incomplete trailing multi-byte UTF-8 sequence when reading a fixed-size prefix
+    QByteArray sample = rawSample;
+    if (!reachedEof && sample.size() >= 4) {
+        int trim = 0;
+        while (trim < 3 && !sample.isEmpty()) {
+            const unsigned char last = static_cast<unsigned char>(sample.at(sample.size() - 1));
+            if ((last & 0x80) == 0) break; // ASCII
+            sample.chop(1);
+            ++trim;
+            if ((last & 0xC0) == 0xC0) break; // reached start byte of cut sequence
+        }
+    }
+
+    QStringDecoder decoder(QStringDecoder::Utf8);
+    const QString decoded = decoder.decode(sample);
+    if (decoder.hasError()) return false;
+
+    int suspiciousControl = 0;
+    for (int i = 0; i < sample.size(); ++i) {
+        const unsigned char b = static_cast<unsigned char>(sample.at(i));
+        if (b < 0x20 && b != '\t' && b != '\n' && b != '\r' && b != '\f' && b != '\v') {
+            ++suspiciousControl;
+        }
+    }
+    if (suspiciousControl > 0 && (suspiciousControl * 100 > sample.size())) {
+        return false;
+    }
+    Q_UNUSED(decoded);
+    return true;
+}
+
+bool probeFileIsUtf8Text(const QString& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    constexpr qint64 ProbeBytes = 4096;
+    const QByteArray sample = f.read(ProbeBytes);
+    const bool eof = f.atEnd();
+    return isValidUtf8TextSample(sample, eof);
+}
+
+QVariantMap classifyAttachmentFromPath(const QString& filePathOrUrl, int inlineFileMaxKb)
+{
+    const QString path = decodeLocalPath(filePathOrUrl);
+    if (path.isEmpty()) return {};
+
+    const QFileInfo fi(path);
+    if (!fi.exists()) return {};
+
+    const QString absPath = fi.absoluteFilePath();
+    const QString displayName = fi.fileName().isEmpty() ? absPath : fi.fileName();
+
+    if (fi.isDir()) {
+        return QVariantMap{
+            {QStringLiteral("kind"), QStringLiteral("folder")},
+            {QStringLiteral("attachMode"), QStringLiteral("path")},
+            {QStringLiteral("path"), absPath},
+            {QStringLiteral("name"), displayName},
+            {QStringLiteral("sizeBytes"), qint64(0)},
+            {QStringLiteral("sizeText"), QStringLiteral("Pasta")},
+            {QStringLiteral("isTextFile"), false},
+            {QStringLiteral("canToggleMode"), false},
+            {QStringLiteral("autoPathHint"), QString()},
+            {QStringLiteral("content"), QString()},
+            {QStringLiteral("estimatedTokens"), approxTokensForChars(absPath.size() + 120)}
+        };
+    }
+
+    if (!fi.isFile()) return {};
+
+    const QString ext = fi.suffix().toLower();
+    const qint64 sizeBytes = fi.size();
+    const QString sizeText = humanSizeStr(sizeBytes);
+
+    if (isImageExt(ext)) {
+        return QVariantMap{
+            {QStringLiteral("kind"), QStringLiteral("image")},
+            {QStringLiteral("attachMode"), QStringLiteral("multimodal")},
+            {QStringLiteral("path"), absPath},
+            {QStringLiteral("name"), displayName},
+            {QStringLiteral("sizeBytes"), sizeBytes},
+            {QStringLiteral("sizeText"), sizeText},
+            {QStringLiteral("isTextFile"), false},
+            {QStringLiteral("canToggleMode"), false},
+            {QStringLiteral("autoPathHint"), QString()},
+            {QStringLiteral("content"), QString()},
+            {QStringLiteral("estimatedTokens"), 512}
+        };
+    }
+
+    if (isVideoExt(ext)) {
+        return QVariantMap{
+            {QStringLiteral("kind"), QStringLiteral("video")},
+            {QStringLiteral("attachMode"), QStringLiteral("multimodal")},
+            {QStringLiteral("path"), absPath},
+            {QStringLiteral("name"), displayName},
+            {QStringLiteral("sizeBytes"), sizeBytes},
+            {QStringLiteral("sizeText"), sizeText},
+            {QStringLiteral("isTextFile"), false},
+            {QStringLiteral("canToggleMode"), false},
+            {QStringLiteral("autoPathHint"), QString()},
+            {QStringLiteral("content"), QString()},
+            {QStringLiteral("estimatedTokens"), 1536}
+        };
+    }
+
+    bool isText = false;
+    if (isKnownBinaryExt(ext)) {
+        isText = false;
+    } else if (isKnownTextExt(ext) || isKnownTextFileName(displayName)) {
+        isText = true;
+    } else {
+        // Extensionless or unrecognized extension: lightweight <= 4 KiB UTF-8 probe
+        isText = probeFileIsUtf8Text(absPath);
+    }
+
+    const qint64 maxInlineBytes = static_cast<qint64>(qMax(1, inlineFileMaxKb)) * 1024;
+    if (isText) {
+        if (sizeBytes <= maxInlineBytes) {
+            QFile f(absPath);
+            if (f.open(QIODevice::ReadOnly)) {
+                const QByteArray raw = f.read(maxInlineBytes + 1);
+                if (isValidUtf8TextSample(raw, true)) {
+                    const QString content = QString::fromUtf8(raw);
+                    return QVariantMap{
+                        {QStringLiteral("kind"), QStringLiteral("file")},
+                        {QStringLiteral("attachMode"), QStringLiteral("content")},
+                        {QStringLiteral("path"), absPath},
+                        {QStringLiteral("name"), displayName},
+                        {QStringLiteral("sizeBytes"), sizeBytes},
+                        {QStringLiteral("sizeText"), sizeText},
+                        {QStringLiteral("isTextFile"), true},
+                        {QStringLiteral("canToggleMode"), true},
+                        {QStringLiteral("autoPathHint"), QString()},
+                        {QStringLiteral("content"), content},
+                        {QStringLiteral("estimatedTokens"), approxTokensForChars(content.size() + absPath.size() + 80)}
+                    };
+                }
+                // File with text-like extension actually contained binary bytes -> treat safely as binary path ref
+                isText = false;
+            }
+        } else {
+            // Large text file (> inlineFileMaxKb): auto-convert to path reference without reading whole file
+            return QVariantMap{
+                {QStringLiteral("kind"), QStringLiteral("file")},
+                {QStringLiteral("attachMode"), QStringLiteral("path")},
+                {QStringLiteral("path"), absPath},
+                {QStringLiteral("name"), displayName},
+                {QStringLiteral("sizeBytes"), sizeBytes},
+                {QStringLiteral("sizeText"), sizeText},
+                {QStringLiteral("isTextFile"), true},
+                {QStringLiteral("canToggleMode"), true},
+                {QStringLiteral("autoPathHint"), QStringLiteral("Arquivo grande — enviado só o caminho para leitura sob demanda")},
+                {QStringLiteral("content"), QString()},
+                {QStringLiteral("estimatedTokens"), approxTokensForChars(absPath.size() + 120)}
+            };
+        }
+    }
+
+    // Binary or unreadable file: path reference only
+    return QVariantMap{
+        {QStringLiteral("kind"), QStringLiteral("file")},
+        {QStringLiteral("attachMode"), QStringLiteral("path")},
+        {QStringLiteral("path"), absPath},
+        {QStringLiteral("name"), displayName},
+        {QStringLiteral("sizeBytes"), sizeBytes},
+        {QStringLiteral("sizeText"), sizeText},
+        {QStringLiteral("isTextFile"), false},
+        {QStringLiteral("canToggleMode"), false},
+        {QStringLiteral("autoPathHint"), QString()},
+        {QStringLiteral("content"), QString()},
+        {QStringLiteral("estimatedTokens"), approxTokensForChars(absPath.size() + 120)}
+    };
+}
+
+QString makeToolErrorSignature(const ToolCallState& st)
+{
+    const QString argsNorm = st.argumentsJson.simplified().left(256);
+    const QString errNorm = st.output.simplified().left(160);
+    return st.name + QLatin1Char('|') + argsNorm + QLatin1Char('|') + errNorm;
+}
+
+QString makeToolCallSignature(const ToolCallState& st)
+{
+    const QString argsNorm = st.argumentsJson.simplified().left(256);
+    return st.name + QLatin1Char('|') + argsNorm;
+}
+
+bool isMutatingToolName(const QString& name)
+{
+    return name == QStringLiteral("edit_file")
+        || name == QStringLiteral("write_file")
+        || name == QStringLiteral("artifact")
+        || name == QStringLiteral("export_file")
+        || name == QStringLiteral("save_memory")
+        || name == QStringLiteral("delete_memory");
+}
+
+QString normalizeLoopText(const QString& raw)
+{
+    QString s = raw.simplified().toLower();
+    s.remove(QLatin1Char('*'));
+    s.remove(QLatin1Char('`'));
+    return s.trimmed();
+}
+
+QSet<QString> extractLoopWords(const QString& norm)
+{
+    QSet<QString> out;
+    QString cur;
+    for (int i = 0; i < norm.size() && out.size() < 64; ++i) {
+        const QChar c = norm.at(i);
+        if (c.isLetterOrNumber()) {
+            cur.append(c);
+        } else if (!cur.isEmpty()) {
+            if (cur.size() >= 3) out.insert(cur);
+            cur.clear();
+        }
+    }
+    if (cur.size() >= 3 && out.size() < 64) {
+        out.insert(cur);
+    }
+    return out;
+}
+
+bool isRepetitiveStepOutput(const QString& prevContent,
+                            const QString& curContent,
+                            const QString& prevReasoning,
+                            const QString& curReasoning)
+{
+    const QString pReas = normalizeLoopText(prevReasoning);
+    const QString cReas = normalizeLoopText(curReasoning);
+    if (pReas.size() >= 36 && cReas.size() >= 36 && pReas.left(36) == cReas.left(36)) {
+        return true;
+    }
+
+    const QString pTxt = normalizeLoopText(prevContent);
+    const QString cTxt = normalizeLoopText(curContent);
+    if (pTxt.size() >= 32 && cTxt.size() >= 32) {
+        if (pTxt.left(32) == cTxt.left(32)) {
+            return true;
+        }
+        const QSet<QString> a = extractLoopWords(pTxt);
+        const QSet<QString> b = extractLoopWords(cTxt);
+        if (a.size() >= 6 && b.size() >= 6) {
+            int inter = 0;
+            for (const QString& w : a) {
+                if (b.contains(w)) ++inter;
+            }
+            const int uni = a.size() + b.size() - inter;
+            if (uni > 0 && (static_cast<double>(inter) / static_cast<double>(uni)) >= 0.65) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+QString stripLeadingNewlines(const QString& s)
+{
+    int i = 0;
+    while (i < s.size() && (s.at(i) == QLatin1Char('\n') || s.at(i) == QLatin1Char('\r'))) {
+        ++i;
+    }
+    return i > 0 ? s.mid(i) : s;
+}
+
+QString formatDeltaWithParagraphBreak(const QString& existing, const QString& delta)
+{
+    if (existing.trimmed().isEmpty() || delta.isEmpty()) return delta;
+
+    int trailingNl = 0;
+    for (int i = existing.size() - 1; i >= 0; --i) {
+        if (existing.at(i) == QLatin1Char('\n')) {
+            ++trailingNl;
+        } else if (existing.at(i) == QLatin1Char('\r')) {
+            continue;
+        } else {
+            break;
+        }
+    }
+
+    int leadingNl = 0;
+    for (int i = 0; i < delta.size(); ++i) {
+        if (delta.at(i) == QLatin1Char('\n')) {
+            ++leadingNl;
+        } else if (delta.at(i) == QLatin1Char('\r')) {
+            continue;
+        } else {
+            break;
+        }
+    }
+
+    const int needed = qMax(0, 2 - (trailingNl + leadingNl));
+    if (needed == 0) return delta;
+    return QString(needed, QLatin1Char('\n')) + delta;
+}
+
+bool detectStreamingRepetitionTail(const QString& text, int* cleanCutPosOut = nullptr, QString* sampleOut = nullptr)
+{
+    if (text.size() < 420) return false;
+
+    const int windowLen = qMin(text.size(), 2048);
+    const int windowStart = text.size() - windowLen;
+    const QStringView tail = QStringView(text).mid(windowStart, windowLen);
+
+    for (int p = 2; p <= 180; ++p) {
+        if (p * 6 > tail.size()) break;
+        const QStringView unit = tail.right(p);
+
+        // Require meaningful letters (ignores horizontal rules, table borders, spaces, hex zeros)
+        int letters = 0;
+        for (int i = 0; i < p; ++i) {
+            if (unit.at(i).isLetter()) ++letters;
+        }
+        if (letters < 2) continue;
+
+        int repeats = 1;
+        int pos = tail.size() - p;
+        while (pos >= p && tail.mid(pos - p, p) == unit) {
+            ++repeats;
+            pos -= p;
+        }
+
+        const int totalChars = repeats * p;
+        const bool isLoop = (p <= 24)
+            ? (repeats >= 16 && totalChars >= 320)
+            : (repeats >= 8 && totalChars >= 500);
+        if (!isLoop) continue;
+
+        // Walk further back in full text if the loop started before our 2048-char window
+        int fullStart = windowStart + pos;
+        while (fullStart >= p && QStringView(text).mid(fullStart - p, p) == unit) {
+            fullStart -= p;
+        }
+
+        if (cleanCutPosOut) {
+            *cleanCutPosOut = fullStart;
+        }
+        if (sampleOut) {
+            *sampleOut = unit.toString().simplified().left(48);
+        }
+        return true;
+    }
+    return false;
+}
+
+QString formatHistoricalAssistantContent(const MessageRecord& m)
+{
+    QString body = m.content;
+    QString toolSummaryLine;
+
+    if (!m.toolCallsJson.isEmpty() && m.toolCallsJson != QStringLiteral("[]")) {
+        const QJsonArray tcs = QJsonDocument::fromJson(m.toolCallsJson.toUtf8()).array();
+        if (!tcs.isEmpty()) {
+            QStringList items;
+            const int maxShown = 10;
+            for (int i = 0; i < tcs.size() && items.size() < maxShown; ++i) {
+                const QJsonObject tc = tcs.at(i).toObject();
+                const QString name = tc.value(QStringLiteral("name")).toString();
+                if (name.isEmpty()) continue;
+                const QJsonObject argObj = QJsonDocument::fromJson(tc.value(QStringLiteral("arguments")).toString().toUtf8()).object();
+                QString target = argObj.value(QStringLiteral("path")).toString();
+                if (target.isEmpty()) target = argObj.value(QStringLiteral("command")).toString().simplified().left(48);
+                if (target.isEmpty()) target = argObj.value(QStringLiteral("pattern")).toString().simplified().left(32);
+                const QString status = tc.value(QStringLiteral("status")).toString();
+                QString label = target.isEmpty() ? name : QStringLiteral("%1(%2)").arg(name, target);
+                if (status == QStringLiteral("error")) label += QStringLiteral(" [erro]");
+                else if (status == QStringLiteral("interrupted")) label += QStringLiteral(" [interrompido]");
+                items.append(label);
+            }
+            if (!items.isEmpty()) {
+                const QString extra = (tcs.size() > maxShown)
+                    ? QStringLiteral(" ... (+%1)").arg(tcs.size() - maxShown)
+                    : QString();
+                toolSummaryLine = QStringLiteral("[Ferramentas reais executadas neste turno (%1): %2%3]")
+                                      .arg(tcs.size())
+                                      .arg(items.join(QStringLiteral(", ")), extra);
+            }
+
+            // Prefer final text segment(s) after the last tool call so we don't replay dozens of
+            // intermediate "Vou fazer X:\n\nAgora vou fazer Y:" narrations without tool calls
+            if (!m.segmentsJson.isEmpty() && m.segmentsJson != QStringLiteral("[]")) {
+                const QJsonArray segs = QJsonDocument::fromJson(m.segmentsJson.toUtf8()).array();
+                int lastToolIdx = -1;
+                for (int i = 0; i < segs.size(); ++i) {
+                    if (segs.at(i).toObject().value(QStringLiteral("type")).toString() == QStringLiteral("tool")) {
+                        lastToolIdx = i;
+                    }
+                }
+                if (lastToolIdx >= 0) {
+                    QStringList finalTexts;
+                    for (int i = lastToolIdx + 1; i < segs.size(); ++i) {
+                        const QJsonObject seg = segs.at(i).toObject();
+                        if (seg.value(QStringLiteral("type")).toString() == QStringLiteral("text")) {
+                            const QString t = seg.value(QStringLiteral("text")).toString().trimmed();
+                            if (!t.isEmpty()) finalTexts.append(t);
+                        }
+                    }
+                    const QString finalJoined = finalTexts.join(QStringLiteral("\n\n"));
+                    if (finalJoined.size() >= 20) {
+                        body = finalJoined;
+                    }
+                }
+            }
+        }
+    }
+
+    // Sanitize any previously persisted runaway repetition tail (e.g. corrupted interrupted bubble)
+    int cutPos = -1;
+    if (detectStreamingRepetitionTail(body, &cutPos) && cutPos >= 0 && cutPos < body.size()) {
+        body = body.left(cutPos).trimmed();
+        if (!body.isEmpty()) body += QStringLiteral("\n\n");
+        body += QStringLiteral("[... trecho repetitivo removido automaticamente do histórico ...]");
+    }
+
+    if (!toolSummaryLine.isEmpty()) {
+        if (body.trimmed().isEmpty()) {
+            return toolSummaryLine;
+        }
+        return toolSummaryLine + QStringLiteral("\n\n") + body;
+    }
+    return body;
 }
 } // namespace
 
@@ -31,6 +595,8 @@ AppController::AppController(AppSettings* settings,
                              MessageModel* messageModel,
                              MemoryManager* memory,
                              AgentRunner* agent,
+                             ArtifactManager* artifacts,
+                             ActivityTracker* activity,
                              QObject* parent)
     : QObject(parent)
     , m_settings(settings)
@@ -40,48 +606,147 @@ AppController::AppController(AppSettings* settings,
     , m_messageModel(messageModel)
     , m_memory(memory)
     , m_agent(agent)
+    , m_artifacts(artifacts)
+    , m_activity(activity)
 {
     m_currentEffort = m_settings->defaultEffort();
     m_currentContextLimit = m_settings->defaultContextLimit();
     m_currentExecutionMode = m_settings->defaultExecutionMode();
     m_currentWebSearch = m_settings->defaultWebSearch();
+    m_currentArtifactsEnabled = m_settings->artifactsEnabled();
+    m_currentMarkdownSummaryEnabled = m_settings->defaultMarkdownSummary();
     m_currentAgentMode = (m_currentExecutionMode == QStringLiteral("agent") || m_currentExecutionMode == QStringLiteral("plan"));
 
+    connect(m_settings, &AppSettings::settingsChanged, this, [this]() {
+        bool chatPrefChanged = false;
+        if (m_currentArtifactsOverride < 0 && m_currentArtifactsEnabled != m_settings->artifactsEnabled()) {
+            m_currentArtifactsEnabled = m_settings->artifactsEnabled();
+            chatPrefChanged = true;
+        }
+        if (m_currentMdSummaryOverride < 0 && m_currentMarkdownSummaryEnabled != m_settings->defaultMarkdownSummary()) {
+            m_currentMarkdownSummaryEnabled = m_settings->defaultMarkdownSummary();
+            chatPrefChanged = true;
+        }
+        if (chatPrefChanged) {
+            emit chatSettingsChanged();
+        }
+        emit contextUsageChanged();
+    });
+
+    m_streamFlushTimer.setInterval(StreamFlushIntervalMs);
+    m_streamFlushTimer.setSingleShot(false);
+    connect(&m_streamFlushTimer, &QTimer::timeout, this, [this]() {
+        flushStreamingBuffers(true);
+    });
+
+    m_dbCheckpointTimer.setInterval(DbCheckpointIntervalMs);
+    m_dbCheckpointTimer.setSingleShot(false);
+    connect(&m_dbCheckpointTimer, &QTimer::timeout, this, [this]() {
+        checkpointStreamingMessage();
+    });
+
+    // Coalesce SSE deltas in C++ buffers — NEVER push per-token updates to QML!
     connect(m_llm, &LlmClient::reasoningDelta, this, [this](const QString& text) {
-        if (m_streamingRow >= 0) {
-            m_messageModel->appendReasoningDelta(m_streamingRow, text);
-            emit scrollToBottomRequested();
+        if (m_streamingRow < 0 || m_stopRequested.load(std::memory_order_acquire) || text.isEmpty()) return;
+        m_pendingReasoningDelta += text;
+        m_streamedTurnChars += text.size();
+        m_checkpointDirty = true;
+        if (!m_streamFlushTimer.isActive()) {
+            m_streamFlushTimer.start();
         }
     });
 
     connect(m_llm, &LlmClient::contentDelta, this, [this](const QString& text) {
-        if (m_streamingRow >= 0) {
-            m_messageModel->appendContentDelta(m_streamingRow, text);
-            emit scrollToBottomRequested();
+        if (m_streamingRow < 0 || m_stopRequested.load(std::memory_order_acquire) || text.isEmpty()) return;
+        m_pendingContentDelta += text;
+        m_streamedTurnChars += text.size();
+        m_checkpointDirty = true;
+        if (!m_streamFlushTimer.isActive()) {
+            m_streamFlushTimer.start();
+        }
+    });
+
+    connect(m_llm, &LlmClient::usageReceived, this, [this](int promptTokens, int completionTokens, int, int) {
+        if (promptTokens > 0 || completionTokens > 0) {
+            calibrateFromServerUsage(promptTokens, completionTokens);
         }
     });
 
     connect(m_llm, &LlmClient::streamMetrics, this, [this](double tps, qint64 elapsedMs, int) {
-        m_liveTokPerSec = tps;
-        m_liveElapsedMs = elapsedMs;
-        emit liveMetricsChanged();
+        if (m_streamingRow < 0 || m_stopRequested.load(std::memory_order_acquire)) return;
+        m_pendingLiveTps = tps;
+        m_pendingLiveElapsedMs = elapsedMs;
+        m_metricsDirty = true;
+        if (!m_streamFlushTimer.isActive()) {
+            m_streamFlushTimer.start();
+        }
     });
 
     connect(m_llm, &LlmClient::streamFinished, this, [this](const SseResult& res, double tps, qint64 elapsedMs) {
-        if (m_streamingRow < 0) return;
+        if (m_turnPhase == TurnPhase::Compacting || m_streamingRow < 0 || m_stopRequested.load(std::memory_order_acquire)) return;
+
+        // Flush any remaining buffered deltas before processing completion or tool calls
+        flushStreamingBuffers(false);
+
+        if (res.promptTokens > 0 || res.completionTokens > 0) {
+            calibrateFromServerUsage(res.promptTokens, res.completionTokens);
+        }
 
         if (!res.toolCalls.isEmpty() && res.finishReason != QStringLiteral("aborted")) {
             ++m_agentStepCount;
+            emit agentPauseChanged();
 
-            // Append assistant tool_calls message to ephemeral turn conversation
+            // Close the text/reasoning segments of this step before appending tool calls
+            closeOpenTextAndReasoningSegments();
+
+            // Normalize tool call IDs so every tool call across multi-step turns has a unique ID
             QJsonArray tcJson;
-            for (const auto& tc : res.toolCalls) {
+            QVector<ToolCallAcc> normalizedCalls = res.toolCalls;
+            QSet<QString> usedIds;
+            for (const auto& existing : m_accumulatedToolStates) {
+                usedIds.insert(existing.id);
+            }
+            for (auto& tc : normalizedCalls) {
+                if (tc.id.isEmpty() || usedIds.contains(tc.id)) {
+                    tc.id = QStringLiteral("call_%1_%2").arg(m_agentStepCount).arg(tc.index);
+                    while (usedIds.contains(tc.id)) {
+                        tc.id += QLatin1Char('_');
+                    }
+                }
+                usedIds.insert(tc.id);
                 QJsonObject fn{{QStringLiteral("name"), tc.name},
                                {QStringLiteral("arguments"), tc.arguments}};
-                tcJson.append(QJsonObject{{QStringLiteral("id"), tc.id.isEmpty() ? QStringLiteral("call_%1").arg(tc.index) : tc.id},
+                tcJson.append(QJsonObject{{QStringLiteral("id"), tc.id},
                                           {QStringLiteral("type"), QStringLiteral("function")},
                                           {QStringLiteral("function"), fn}});
+                m_activeSegments.append({QStringLiteral("tool"), QString(), tc.id});
             }
+
+            m_messageModel->setSegmentsJson(m_streamingRow, serializeActiveSegments());
+            m_checkpointDirty = true;
+            // Persist current streamed text/reasoning + new tool segments immediately before starting tools
+            checkpointStreamingMessage();
+
+            // Track repetitive monologue/reasoning loops across non-mutating tool steps
+            bool stepHasMutatingTool = false;
+            for (const auto& tc : normalizedCalls) {
+                if (isMutatingToolName(tc.name)) {
+                    stepHasMutatingTool = true;
+                    break;
+                }
+            }
+            if (stepHasMutatingTool) {
+                m_consecutiveRepetitiveSteps = 0;
+            } else if ((!m_lastStepContent.isEmpty() || !m_lastStepReasoning.isEmpty())
+                       && isRepetitiveStepOutput(m_lastStepContent, res.content, m_lastStepReasoning, res.reasoning)) {
+                ++m_consecutiveRepetitiveSteps;
+            } else {
+                m_consecutiveRepetitiveSteps = 0;
+            }
+            m_lastStepContent = res.content;
+            m_lastStepReasoning = res.reasoning;
+
+            // Append assistant tool_calls message to ephemeral turn conversation
             QJsonObject asstMsg;
             asstMsg.insert(QStringLiteral("role"), QStringLiteral("assistant"));
             asstMsg.insert(QStringLiteral("content"), res.content);
@@ -90,9 +755,14 @@ AppController::AppController(AppSettings* settings,
             m_activeTurnConversation.append(asstMsg);
 
             AgentRunner::Context ctx;
+            ctx.chatId = m_currentChatId;
             ctx.projectId = m_currentProjectId;
             ctx.memoryMode = memoryModeFromString(m_currentMemoryMode);
             ctx.executionMode = m_currentExecutionMode;
+            ctx.mdSummaryEnabled = m_currentMarkdownSummaryEnabled;
+            ctx.syncMarkdownArtifacts = m_currentArtifactsEnabled || m_currentMarkdownSummaryEnabled;
+            ctx.defaultShellTimeoutSec = m_settings->agentShellTimeoutSec();
+            ctx.maxOutputBytes = 12 * 1024;
             if (m_currentProjectId.has_value()) {
                 const auto pOpt = m_db->getProject(*m_currentProjectId);
                 if (pOpt.has_value()) {
@@ -102,11 +772,12 @@ AppController::AppController(AppSettings* settings,
             }
 
             const int baseOffset = m_accumulatedToolStates.size();
+            setTurnPhase(TurnPhase::ExecutingTools);
             m_agent->startBatch(
-                res.toolCalls,
+                normalizedCalls,
                 ctx,
                 [this, baseOffset](const QVector<ToolCallState>& batchStates, const QVector<QPair<QString, QString>>& batchSources) {
-                    if (m_streamingRow < 0) return;
+                    if (m_streamingRow < 0 || m_stopRequested.load(std::memory_order_acquire)) return;
                     QVector<ToolCallState> combined = m_accumulatedToolStates.mid(0, baseOffset);
                     combined.append(batchStates);
                     m_accumulatedToolStates = combined;
@@ -121,13 +792,20 @@ AppController::AppController(AppSettings* settings,
 
                     m_messageModel->setToolCallsJson(m_streamingRow, QString::fromUtf8(QJsonDocument(ToolRegistry::toJsonArray(m_accumulatedToolStates)).toJson(QJsonDocument::Compact)));
                     m_messageModel->setSourcesJson(m_streamingRow, QString::fromUtf8(QJsonDocument(srcArr).toJson(QJsonDocument::Compact)));
+                    m_checkpointDirty = true;
+                    // Checkpoint immediately on every tool state transition so zero progress is ever lost
+                    checkpointStreamingMessage();
                     emit scrollToBottomRequested();
                 },
-                [this](const QJsonArray& toolResultMessages) {
-                    if (m_streamingRow < 0) return;
+                [this, baseOffset](const QJsonArray& toolResultMessages) {
+                    if (m_streamingRow < 0 || m_stopRequested.load(std::memory_order_acquire)) return;
+
+                    int toolDeltaTok = 0;
                     for (const auto& tm : toolResultMessages) {
                         m_activeTurnConversation.append(tm);
+                        toolDeltaTok += LlmClient::estimateMessageTokens(tm.toObject());
                     }
+
                     // Capture sources permanently into m_accumulatedSources
                     const auto curSrcArr = QJsonDocument::fromJson(m_messageModel->recordAt(m_streamingRow).sourcesJson.toUtf8()).array();
                     m_accumulatedSources.clear();
@@ -135,47 +813,791 @@ AppController::AppController(AppSettings* settings,
                         const auto o = item.toObject();
                         m_accumulatedSources.append({o.value(QStringLiteral("title")).toString(), o.value(QStringLiteral("url")).toString()});
                     }
+
+                    // Track if any completed tool in this batch already updated a Markdown session summary
+                    for (int idx = baseOffset; idx < m_accumulatedToolStates.size(); ++idx) {
+                        const auto& st = m_accumulatedToolStates.at(idx);
+                        if (st.status != QStringLiteral("done")) continue;
+                        if (st.name == QStringLiteral("artifact")
+                            && st.meta.value(QStringLiteral("kind")).toString() == QStringLiteral("markdown")
+                            && st.meta.value(QStringLiteral("isSessionSummary")).toBool()) {
+                            m_turnMdSummaryUpdated = true;
+                        } else if ((st.name == QStringLiteral("write_file") || st.name == QStringLiteral("edit_file"))
+                                   && st.argumentsJson.contains(QStringLiteral("RESUMO_SESSAO.md"), Qt::CaseInsensitive)) {
+                            m_turnMdSummaryUpdated = true;
+                        }
+                    }
+
+                    // Immediately persist completed tool batch to SQLite
+                    m_checkpointDirty = true;
+                    checkpointStreamingMessage();
+
+                    // Update live context estimate with ONLY the delta of new tool results
+                    if (toolDeltaTok > 0) {
+                        m_unmeasuredDeltaTokens += toolDeltaTok;
+                        const int fullEst = estimateFullPayloadTokens();
+                        m_usedContextTokens = (m_serverBaseContextTokens > 0)
+                            ? qMax(m_serverBaseContextTokens + m_unmeasuredDeltaTokens, fullEst)
+                            : fullEst;
+                        m_turnBaseTokens = m_usedContextTokens;
+                        m_streamedTurnChars = 0;
+                        m_contextUsageIsExact = false;
+                        if (m_currentChatId > 0) {
+                            m_db->updateChatContextUsage(m_currentChatId, m_lastPromptTokens, m_lastCompletionTokens, m_usedContextTokens);
+                        }
+                        emit contextUsageChanged();
+                    }
+
+                    // Circuit breaker #1: stuck-loop detector (3 identical consecutive tool errors OR 3 identical consecutive tool calls)
+                    QString stuckToolName;
+                    QString repeatedCallToolName;
+                    for (int idx = baseOffset; idx < m_accumulatedToolStates.size(); ++idx) {
+                        const auto& st = m_accumulatedToolStates.at(idx);
+                        const QString callSig = makeToolCallSignature(st);
+                        if (callSig == m_lastToolCallSignature) {
+                            ++m_consecutiveIdenticalCalls;
+                        } else {
+                            m_lastToolCallSignature = callSig;
+                            m_consecutiveIdenticalCalls = 1;
+                        }
+                        if (m_consecutiveIdenticalCalls >= 6 && repeatedCallToolName.isEmpty()) {
+                            repeatedCallToolName = st.name;
+                        }
+
+                        if (st.status == QStringLiteral("error")) {
+                            const QString sig = makeToolErrorSignature(st);
+                            if (sig == m_lastErrorToolSignature) {
+                                ++m_consecutiveIdenticalErrors;
+                            } else {
+                                m_lastErrorToolSignature = sig;
+                                m_consecutiveIdenticalErrors = 1;
+                            }
+                            if (m_consecutiveIdenticalErrors >= 3) {
+                                stuckToolName = st.name;
+                                break;
+                            }
+                        } else if (st.status == QStringLiteral("done")) {
+                            m_lastErrorToolSignature.clear();
+                            m_consecutiveIdenticalErrors = 0;
+                        }
+                    }
+
+                    if (!stuckToolName.isEmpty()) {
+                        m_pausedFromLoop = true;
+                        pauseAgentTurn(
+                            QStringLiteral("Loop travado detectado: a ferramenta '%1' falhou 3× seguidas com o mesmo erro (%2 passo(s) executados). Revise os detalhes ou clique para continuar.")
+                                .arg(stuckToolName)
+                                .arg(m_agentStepCount),
+                            true);
+                        return;
+                    }
+
+                    if (!repeatedCallToolName.isEmpty()) {
+                        m_pausedFromLoop = true;
+                        pauseAgentTurn(
+                            QStringLiteral("Loop repetitivo detectado: a ferramenta '%1' foi chamada %2× seguidas com os mesmos argumentos (%3 passo(s) executados). Clique em Continuar para redirecionar o agente.")
+                                .arg(repeatedCallToolName)
+                                .arg(m_consecutiveIdenticalCalls)
+                                .arg(m_agentStepCount),
+                            true);
+                        return;
+                    }
+
+                    if (m_consecutiveRepetitiveSteps >= 3) {
+                        m_pausedFromLoop = true;
+                        pauseAgentTurn(
+                            QStringLiteral("Loop repetitivo detectado no raciocínio/resposta por 3 passos seguidos sem alterações em arquivos (%1 passo(s) executados). Clique em Continuar para focar o agente na próxima ação.")
+                                .arg(m_agentStepCount),
+                            true);
+                        return;
+                    }
+
+                    // Circuit breaker #2: configurable max steps per turn (only active when toggle enabled)
+                    const bool stepLimitEnabled = m_settings && m_settings->agentStepLimitEnabled();
+                    const int effectiveStepLimit = stepLimitEnabled
+                        ? (m_currentTurnStepLimit > 0 ? m_currentTurnStepLimit : m_settings->agentMaxSteps())
+                        : 0;
+                    if (stepLimitEnabled && effectiveStepLimit > 0 && m_agentStepCount >= effectiveStepLimit) {
+                        const QString lastToolName = !m_accumulatedToolStates.isEmpty()
+                            ? m_accumulatedToolStates.last().name
+                            : QStringLiteral("ferramenta");
+                        pauseAgentTurn(
+                            QStringLiteral("Limite de %1 passo(s) atingido (%2 chamada(s) de ferramenta executadas; última: %3).")
+                                .arg(effectiveStepLimit)
+                                .arg(m_accumulatedToolStates.size())
+                                .arg(lastToolName),
+                            true);
+                        return;
+                    }
+
                     sendAgentFollowUp();
                 });
             return;
         }
 
+        // Handle finish_reason == "length" explicitly — NEVER silently stop pretending the turn succeeded!
+        if (res.finishReason == QStringLiteral("length")) {
+            closeOpenTextAndReasoningSegments();
+            const QString segsJson = serializeActiveSegments();
+            m_messageModel->setSegmentsJson(m_streamingRow, segsJson);
+            MessageRecord rec = m_messageModel->recordAt(m_streamingRow);
+            rec.segmentsJson = segsJson;
+            rec.promptTokens = res.promptTokens;
+            rec.completionTokens = res.completionTokens;
+            rec.tokPerSec = tps;
+            rec.elapsedMs = elapsedMs;
+            m_db->updateMessage(rec);
+            m_messageModel->updateMessageRecord(m_streamingRow, rec);
+
+            m_liveTokPerSec = tps;
+            m_liveElapsedMs = elapsedMs;
+            emit liveMetricsChanged();
+
+            if (res.promptTokens > 0 || res.completionTokens > 0) {
+                calibrateFromServerUsage(res.promptTokens, res.completionTokens);
+            } else {
+                recomputeContextEstimate(true);
+            }
+
+            m_pausedFromLength = true;
+            m_pausedPartialContent = res.content;
+            const int maxTok = m_settings ? m_settings->maxTokens() : 0;
+            QString reason;
+            if (res.content.trimmed().isEmpty()) {
+                reason = (maxTok > 0)
+                    ? QStringLiteral("Limite de saída (Max Tok = %1) atingido durante o pensamento antes de gerar resposta ou editar arquivos. Defina Max Tok = 0 (Ilimitado) em Contexto & Amostragem e clique em Continuar.").arg(maxTok)
+                    : QStringLiteral("Geração interrompida por limite de tokens (finish_reason=length) durante o pensamento sem resposta. Clique em Continuar para retomar.");
+            } else {
+                reason = (maxTok > 0)
+                    ? QStringLiteral("Resposta interrompida ao atingir o limite Max Tok (%1). Aumente Max Tok (ou defina 0 = Ilimitado) e clique em Continuar.").arg(maxTok)
+                    : QStringLiteral("Resposta interrompida ao atingir o limite de tokens da janela de contexto. Clique em Continuar para retomar.");
+            }
+            pauseAgentTurn(reason, true);
+            return;
+        }
+
         // Finalize assistant message in DB & model
+        m_streamFlushTimer.stop();
+        m_dbCheckpointTimer.stop();
+        closeOpenTextAndReasoningSegments();
+
+        const bool wasAborted = (res.finishReason == QStringLiteral("aborted"));
+        const QString finalStatus = wasAborted ? QStringLiteral("interrupted") : QStringLiteral("done");
+
+        const QString finalSegmentsJson = serializeActiveSegments();
+        m_messageModel->setSegmentsJson(m_streamingRow, finalSegmentsJson);
+
         MessageRecord rec = m_messageModel->recordAt(m_streamingRow);
+        rec.segmentsJson = finalSegmentsJson;
         rec.promptTokens = res.promptTokens;
         rec.completionTokens = res.completionTokens;
         rec.tokPerSec = tps;
         rec.elapsedMs = elapsedMs;
+        rec.status = finalStatus;
         m_db->updateMessage(rec);
-        m_messageModel->finishStreaming(m_streamingRow, res.promptTokens, res.completionTokens, tps, elapsedMs);
+        m_messageModel->finishStreaming(m_streamingRow, res.promptTokens, res.completionTokens, tps, elapsedMs, finalStatus);
+
+        // If the user switched "Resumo .md" ON mid-stream (after the final request was already dispatched)
+        // and the model hadn't already updated RESUMO_SESSAO.md in this turn, sync the final clean markdown response
+        // into the single canonical session file so the live toggle ALWAYS takes effect before answering finishes!
+        if (!wasAborted
+            && m_currentMarkdownSummaryEnabled
+            && !m_turnMdSummaryUpdated
+            && m_mdSummaryToggledDuringTurn
+            && !m_turnMdSummaryAtDispatch
+            && m_artifacts) {
+            QString finalSummaryBody = rec.content.trimmed();
+            if (!m_activeSegments.isEmpty()) {
+                int lastToolIdx = -1;
+                for (int i = 0; i < m_activeSegments.size(); ++i) {
+                    if (m_activeSegments.at(i).type == QStringLiteral("tool")) {
+                        lastToolIdx = i;
+                    }
+                }
+                if (lastToolIdx >= 0) {
+                    QStringList tailTexts;
+                    for (int i = lastToolIdx + 1; i < m_activeSegments.size(); ++i) {
+                        if (m_activeSegments.at(i).type == QStringLiteral("text")) {
+                            const QString t = m_activeSegments.at(i).text.trimmed();
+                            if (!t.isEmpty()) tailTexts.append(t);
+                        }
+                    }
+                    if (!tailTexts.isEmpty()) {
+                        finalSummaryBody = tailTexts.join(QStringLiteral("\n\n"));
+                    }
+                }
+            }
+            if (finalSummaryBody.size() >= 80) {
+                const QString summaryTitle = m_currentChatTitle.trimmed().isEmpty()
+                    ? QStringLiteral("Resumo da Sessão")
+                    : m_currentChatTitle.trimmed();
+                m_artifacts->upsertSessionSummaryMarkdown(
+                    m_currentChatId,
+                    m_currentProjectId,
+                    summaryTitle,
+                    finalSummaryBody,
+                    QStringLiteral("Resumo da sessão atualizado ao ativar .md"));
+            }
+        }
 
         m_streamingRow = -1;
-        m_isGenerating = false;
+        m_activeTurnConversation = QJsonArray();
+        m_turnMdSummaryUpdated = false;
+        m_mdSummaryToggledDuringTurn = false;
+        m_turnMdSummaryAtDispatch = false;
+        m_midTurnCompactedSinceLastStep = false;
+        m_pendingContinuation.clear();
+        if (m_activity) m_activity->setAgentIdle();
         m_liveTokPerSec = tps;
         m_liveElapsedMs = elapsedMs;
         emit liveMetricsChanged();
-        emit generatingChanged();
-        recomputeContextEstimate();
+        setTurnPhase(TurnPhase::Idle);
+
+        if (res.promptTokens > 0 || res.completionTokens > 0) {
+            calibrateFromServerUsage(res.promptTokens, res.completionTokens);
+        } else {
+            recomputeContextEstimate(true);
+        }
+
+        // Auto-drain next queued message if turn finished normally
+        if (!wasAborted && !m_agentPaused) {
+            scheduleDrainQueuedMessage();
+        }
     });
 
     connect(m_llm, &LlmClient::streamError, this, [this](const QString& msg) {
+        if (m_turnPhase == TurnPhase::Compacting || m_stopRequested.load(std::memory_order_acquire)) return;
+        m_streamFlushTimer.stop();
+        m_dbCheckpointTimer.stop();
+        flushStreamingBuffers(false);
+
         m_lastError = msg;
         emit errorChanged();
         if (m_streamingRow >= 0) {
+            closeOpenTextAndReasoningSegments();
             MessageRecord rec = m_messageModel->recordAt(m_streamingRow);
             if (rec.content.isEmpty()) {
                 rec.content = QStringLiteral("[Erro: %1]").arg(msg);
-                m_db->updateMessage(rec);
-                m_messageModel->updateMessageRecord(m_streamingRow, rec);
+                if (!m_activeSegments.isEmpty()) {
+                    m_activeSegments.append({QStringLiteral("text"), rec.content, QString()});
+                }
             }
-            m_messageModel->finishStreaming(m_streamingRow, 0, 0, 0.0, m_liveElapsedMs);
+            rec.segmentsJson = serializeActiveSegments();
+            rec.status = QStringLiteral("error");
+            rec.elapsedMs = m_liveElapsedMs;
+            m_db->updateMessage(rec);
+            m_messageModel->updateMessageRecord(m_streamingRow, rec);
+            m_messageModel->finishStreaming(m_streamingRow, rec.promptTokens, rec.completionTokens, m_liveTokPerSec, m_liveElapsedMs, QStringLiteral("error"));
         }
         m_streamingRow = -1;
-        m_isGenerating = false;
-        emit generatingChanged();
+        m_activeTurnConversation = QJsonArray();
+        m_midTurnCompactedSinceLastStep = false;
+        m_pendingContinuation.clear();
+        if (m_activity) m_activity->setAgentIdle();
+        setTurnPhase(TurnPhase::Idle);
+        recomputeContextEstimate(true);
     });
 
     reloadAll();
+}
+
+double AppController::contextFillRatio() const
+{
+    if (m_usedContextTokens <= 0) return 0.0;
+    return qBound(0.0, static_cast<double>(m_usedContextTokens) / static_cast<double>(qMax(1, m_currentContextLimit)), 1.0);
+}
+
+int AppController::effectiveOutputReserve() const
+{
+    if (m_currentContextLimit >= 65536) {
+        return 16384;
+    }
+    return qMax(2048, m_currentContextLimit / 4);
+}
+
+int AppController::hardContextLimit() const
+{
+    return qMax(4096, m_currentContextLimit - effectiveOutputReserve());
+}
+
+int AppController::compactTriggerTokens() const
+{
+    const int hard = hardContextLimit();
+    if (!m_settings) {
+        return qBound(4096, static_cast<int>((static_cast<qint64>(m_currentContextLimit) * 88) / 100), hard);
+    }
+    const int fixed = m_settings->autoCompactFixedTokens();
+    if (fixed > 0) {
+        return qBound(4096, fixed, hard);
+    }
+    const int pct = qBound(50, m_settings->autoCompactThresholdPercent(), 95);
+    const int byPct = static_cast<int>((static_cast<qint64>(m_currentContextLimit) * pct) / 100);
+    return qBound(4096, byPct, hard);
+}
+
+void AppController::setCompactionSummaryTimeoutMs(int ms)
+{
+    m_compactionSummaryTimeoutMs = qBound(250, ms, 120000);
+}
+
+QString AppController::turnPhaseName() const
+{
+    switch (m_turnPhase) {
+        case TurnPhase::Idle: return QStringLiteral("idle");
+        case TurnPhase::Compacting: return QStringLiteral("compacting");
+        case TurnPhase::Streaming: return QStringLiteral("streaming");
+        case TurnPhase::ExecutingTools: return QStringLiteral("executing_tools");
+    }
+    return QStringLiteral("idle");
+}
+
+void AppController::setTurnPhase(TurnPhase phase)
+{
+    const bool phaseChanged = (m_turnPhase != phase);
+    m_turnPhase = phase;
+    const bool nextGenerating = (phase != TurnPhase::Idle);
+    const bool genChanged = (m_isGenerating != nextGenerating);
+    m_isGenerating = nextGenerating;
+    if (phaseChanged) {
+        emit turnPhaseChanged();
+    }
+    if (genChanged) {
+        emit generatingChanged();
+    }
+}
+
+QString AppController::formatCompactTokenCount(int tokens)
+{
+    const int v = qMax(0, tokens);
+    if (v < 1000) return QString::number(v);
+    if (v < 100000) return QString::number(static_cast<double>(v) / 1000.0, 'f', 1) + QStringLiteral("k");
+    return QString::number(qRound(static_cast<double>(v) / 1000.0)) + QStringLiteral("k");
+}
+
+QJsonArray AppController::sanitizeToolSequence(const QJsonArray& seq)
+{
+    QJsonArray clean;
+    int i = 0;
+    const int n = seq.size();
+    while (i < n) {
+        const QJsonObject obj = seq.at(i).toObject();
+        const QString role = obj.value(QStringLiteral("role")).toString();
+        if (role == QStringLiteral("tool")) {
+            // Never allow an orphan tool result without a preceding assistant(tool_calls)
+            ++i;
+            continue;
+        }
+        if (role == QStringLiteral("assistant")) {
+            const QJsonArray tcs = obj.value(QStringLiteral("tool_calls")).toArray();
+            if (!tcs.isEmpty()) {
+                QSet<QString> expectedIds;
+                for (const auto& tc : tcs) {
+                    const QString id = tc.toObject().value(QStringLiteral("id")).toString();
+                    if (!id.isEmpty()) expectedIds.insert(id);
+                }
+                QVector<QJsonObject> matchedTools;
+                QSet<QString> foundIds;
+                int j = i + 1;
+                while (j < n && seq.at(j).toObject().value(QStringLiteral("role")).toString() == QStringLiteral("tool")) {
+                    const QJsonObject toolObj = seq.at(j).toObject();
+                    const QString tid = toolObj.value(QStringLiteral("tool_call_id")).toString();
+                    if (expectedIds.contains(tid) && !foundIds.contains(tid)) {
+                        foundIds.insert(tid);
+                        matchedTools.append(toolObj);
+                    }
+                    ++j;
+                }
+                // Only keep complete atomic assistant(tool_calls) -> tool(results) pairs
+                if (!expectedIds.isEmpty() && foundIds.size() == expectedIds.size()) {
+                    clean.append(obj);
+                    for (const auto& tm : matchedTools) {
+                        clean.append(tm);
+                    }
+                }
+                i = j;
+                continue;
+            }
+        }
+        clean.append(obj);
+        ++i;
+    }
+    return clean;
+}
+
+void AppController::flushStreamingNow()
+{
+    flushStreamingBuffers(true);
+}
+
+QString AppController::serializeActiveSegments() const
+{
+    if (m_activeSegments.isEmpty()) {
+        return QStringLiteral("[]");
+    }
+    QJsonArray arr;
+    for (const auto& seg : m_activeSegments) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("type"), seg.type);
+        if (seg.type == QStringLiteral("tool")) {
+            obj.insert(QStringLiteral("toolCallId"), seg.toolCallId);
+        } else {
+            obj.insert(QStringLiteral("text"), seg.text);
+        }
+        arr.append(obj);
+    }
+    return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+}
+
+void AppController::hydrateActiveSegmentsFromJson(const QString& json)
+{
+    m_activeSegments.clear();
+    m_openReasoningSegmentIdx = -1;
+    m_openTextSegmentIdx = -1;
+    const QJsonArray arr = QJsonDocument::fromJson(json.toUtf8()).array();
+    for (const auto& item : arr) {
+        const QJsonObject obj = item.toObject();
+        const QString type = obj.value(QStringLiteral("type")).toString();
+        if (type == QStringLiteral("tool")) {
+            m_activeSegments.append({type, QString(), obj.value(QStringLiteral("toolCallId")).toString()});
+        } else if (type == QStringLiteral("text") || type == QStringLiteral("reasoning")) {
+            m_activeSegments.append({type, obj.value(QStringLiteral("text")).toString(), QString()});
+        }
+    }
+}
+
+void AppController::closeOpenTextAndReasoningSegments()
+{
+    if (m_openTextSegmentIdx >= 0 && m_openTextSegmentIdx < m_activeSegments.size()) {
+        if (m_activeSegments.at(m_openTextSegmentIdx).text.trimmed().isEmpty()) {
+            m_activeSegments.removeAt(m_openTextSegmentIdx);
+            if (m_openReasoningSegmentIdx > m_openTextSegmentIdx) {
+                --m_openReasoningSegmentIdx;
+            }
+        }
+    }
+    if (m_openReasoningSegmentIdx >= 0 && m_openReasoningSegmentIdx < m_activeSegments.size()) {
+        if (m_activeSegments.at(m_openReasoningSegmentIdx).text.trimmed().isEmpty()) {
+            m_activeSegments.removeAt(m_openReasoningSegmentIdx);
+        }
+    }
+    m_openTextSegmentIdx = -1;
+    m_openReasoningSegmentIdx = -1;
+    m_needContentStepBreak = true;
+    m_needReasoningStepBreak = true;
+}
+
+void AppController::flushStreamingBuffers(bool emitScroll)
+{
+    const bool hasDeltas = (!m_pendingReasoningDelta.isEmpty() || !m_pendingContentDelta.isEmpty());
+    if (m_streamingRow >= 0 && hasDeltas) {
+        const MessageRecord currentRec = m_messageModel->recordAt(m_streamingRow);
+        QString reasoningToAppend;
+        QString contentToAppend;
+        bool segmentsTouched = false;
+
+        if (!m_pendingReasoningDelta.isEmpty()) {
+            QString rDelta = m_pendingReasoningDelta;
+            m_pendingReasoningDelta.clear();
+            if (m_openReasoningSegmentIdx < 0) {
+                const QString cleaned = stripLeadingNewlines(rDelta);
+                if (!cleaned.isEmpty()) {
+                    m_openTextSegmentIdx = -1;
+                    m_activeSegments.append({QStringLiteral("reasoning"), cleaned, QString()});
+                    m_openReasoningSegmentIdx = m_activeSegments.size() - 1;
+                    segmentsTouched = true;
+                    if (m_needReasoningStepBreak) {
+                        reasoningToAppend = formatDeltaWithParagraphBreak(currentRec.reasoningContent, cleaned);
+                        m_needReasoningStepBreak = false;
+                    } else {
+                        reasoningToAppend = cleaned;
+                    }
+                }
+            } else {
+                m_activeSegments[m_openReasoningSegmentIdx].text += rDelta;
+                segmentsTouched = true;
+                reasoningToAppend = rDelta;
+            }
+        }
+
+        if (!m_pendingContentDelta.isEmpty()) {
+            QString cDelta = m_pendingContentDelta;
+            m_pendingContentDelta.clear();
+            if (m_openTextSegmentIdx < 0) {
+                const QString cleaned = stripLeadingNewlines(cDelta);
+                if (!cleaned.isEmpty()) {
+                    if (m_openReasoningSegmentIdx >= 0
+                        && m_openReasoningSegmentIdx < m_activeSegments.size()
+                        && m_activeSegments.at(m_openReasoningSegmentIdx).text.trimmed().isEmpty()) {
+                        m_activeSegments.removeAt(m_openReasoningSegmentIdx);
+                    }
+                    m_openReasoningSegmentIdx = -1;
+                    m_activeSegments.append({QStringLiteral("text"), cleaned, QString()});
+                    m_openTextSegmentIdx = m_activeSegments.size() - 1;
+                    segmentsTouched = true;
+                    if (m_needContentStepBreak) {
+                        contentToAppend = formatDeltaWithParagraphBreak(currentRec.content, cleaned);
+                        m_needContentStepBreak = false;
+                    } else {
+                        contentToAppend = cleaned;
+                    }
+                }
+            } else {
+                m_activeSegments[m_openTextSegmentIdx].text += cDelta;
+                segmentsTouched = true;
+                contentToAppend = cDelta;
+            }
+        }
+
+        if (!reasoningToAppend.isEmpty() || !contentToAppend.isEmpty() || segmentsTouched) {
+            m_messageModel->appendStreamDeltas(
+                m_streamingRow,
+                reasoningToAppend,
+                contentToAppend,
+                segmentsTouched ? serializeActiveSegments() : QString());
+
+            // Update live streaming context usage smoothly every flush (~45ms)
+            const int liveEst = m_turnBaseTokens + approxTokensForChars(m_streamedTurnChars);
+            if (liveEst != m_usedContextTokens) {
+                m_usedContextTokens = liveEst;
+                m_contextUsageIsExact = false;
+                emit contextUsageChanged();
+            }
+            if (emitScroll) {
+                emit scrollToBottomRequested();
+            }
+
+            // Live degeneration/repetition guard (catches infinite ", Adie, Adie..." loops during streaming)
+            if (m_isGenerating && !m_stopRequested.load(std::memory_order_acquire)
+                && (m_streamedTurnChars - m_lastRepetitionCheckChars >= 256)) {
+                m_lastRepetitionCheckChars = static_cast<int>(m_streamedTurnChars);
+                if (checkStreamingRepetitionLoop()) {
+                    return;
+                }
+            }
+        }
+    }
+
+    if (m_metricsDirty) {
+        m_metricsDirty = false;
+        m_liveTokPerSec = m_pendingLiveTps;
+        m_liveElapsedMs = m_pendingLiveElapsedMs;
+        emit liveMetricsChanged();
+    }
+
+    if (!m_isGenerating && m_pendingReasoningDelta.isEmpty() && m_pendingContentDelta.isEmpty() && !m_metricsDirty) {
+        m_streamFlushTimer.stop();
+    }
+}
+
+void AppController::checkpointStreamingMessage()
+{
+    if (m_streamingRow < 0 || !m_checkpointDirty) return;
+    flushStreamingBuffers(false);
+    if (m_streamingRow < 0) return;
+
+    MessageRecord rec = m_messageModel->recordAt(m_streamingRow);
+    if (rec.id <= 0) return;
+    rec.elapsedMs = m_liveElapsedMs;
+    rec.tokPerSec = m_liveTokPerSec;
+    rec.status = QStringLiteral("streaming");
+    m_db->updateMessage(rec);
+    if (m_currentChatId > 0 && m_usedContextTokens > 0) {
+        m_db->updateChatContextUsage(m_currentChatId, m_lastPromptTokens, m_lastCompletionTokens, m_usedContextTokens);
+    }
+    m_checkpointDirty = false;
+}
+
+void AppController::pauseAgentTurn(const QString& reason, bool canContinue)
+{
+    m_streamFlushTimer.stop();
+    m_dbCheckpointTimer.stop();
+    flushStreamingBuffers(false);
+
+    if (m_streamingRow >= 0) {
+        MessageRecord rec = m_messageModel->recordAt(m_streamingRow);
+        rec.elapsedMs = m_liveElapsedMs;
+        rec.tokPerSec = m_liveTokPerSec;
+        rec.status = QStringLiteral("done");
+        m_db->updateMessage(rec);
+        m_messageModel->finishStreaming(m_streamingRow, rec.promptTokens, rec.completionTokens, m_liveTokPerSec, m_liveElapsedMs, QStringLiteral("done"));
+        m_pausedStreamingRow = m_streamingRow;
+        m_pausedChatId = m_currentChatId;
+    }
+
+    m_streamingRow = -1;
+    m_pendingContinuation.clear();
+    m_agentPaused = true;
+    m_agentPauseReason = reason;
+    m_agentPauseCanContinue = canContinue;
+    if (m_activity) m_activity->setAgentIdle();
+
+    setTurnPhase(TurnPhase::Idle);
+    emit agentPauseChanged();
+    emit scrollToBottomRequested();
+}
+
+bool AppController::checkStreamingRepetitionLoop()
+{
+    if (m_streamingRow < 0 || m_streamingRow >= m_messageModel->rowCount()) return false;
+
+    int targetSegIdx = -1;
+    bool isReasoningLoop = false;
+    if (m_openTextSegmentIdx >= 0 && m_openTextSegmentIdx < m_activeSegments.size()) {
+        targetSegIdx = m_openTextSegmentIdx;
+    } else if (m_openReasoningSegmentIdx >= 0 && m_openReasoningSegmentIdx < m_activeSegments.size()) {
+        targetSegIdx = m_openReasoningSegmentIdx;
+        isReasoningLoop = true;
+    }
+    if (targetSegIdx < 0) return false;
+
+    const QString& segText = m_activeSegments.at(targetSegIdx).text;
+    int cutPos = -1;
+    QString unitSample;
+    if (!detectStreamingRepetitionTail(segText, &cutPos, &unitSample)) {
+        return false;
+    }
+
+    qWarning().noquote() << QStringLiteral("[LoopGuard] Live repetition loop detected (%1, unit='%2', len=%3, cut=%4)")
+                                .arg(isReasoningLoop ? QStringLiteral("reasoning") : QStringLiteral("content"))
+                                .arg(unitSample)
+                                .arg(segText.size())
+                                .arg(cutPos);
+
+    // Block further SSE deltas/finished callbacks from the aborted stream before aborting
+    m_stopRequested.store(true, std::memory_order_release);
+    m_streamFlushTimer.stop();
+    m_dbCheckpointTimer.stop();
+    m_pendingReasoningDelta.clear();
+    m_pendingContentDelta.clear();
+    m_llm->abort();
+
+    // Trim runaway repeated tail so the chat bubble & DB stay clean and fast
+    const int removedChars = qMax(0, segText.size() - qMax(0, cutPos));
+    const QString cleanedSeg = segText.left(qMax(0, cutPos)).trimmed();
+    m_activeSegments[targetSegIdx].text = cleanedSeg;
+    closeOpenTextAndReasoningSegments();
+
+    MessageRecord rec = m_messageModel->recordAt(m_streamingRow);
+    if (isReasoningLoop) {
+        if (removedChars > 0 && removedChars < rec.reasoningContent.size()) {
+            rec.reasoningContent.chop(removedChars);
+            rec.reasoningContent = rec.reasoningContent.trimmed();
+        }
+    } else {
+        if (removedChars > 0 && removedChars < rec.content.size()) {
+            rec.content.chop(removedChars);
+            rec.content = rec.content.trimmed();
+        }
+    }
+    rec.segmentsJson = serializeActiveSegments();
+    m_db->updateMessage(rec);
+    m_messageModel->updateMessageRecord(m_streamingRow, rec);
+
+    m_pausedFromLoop = true;
+    const QString reason = QStringLiteral(
+        "Loop de repetição detectado durante a geração (trecho \"%1\" repetido em ciclo; %2 caracteres repetitivos descartados). "
+        "Clique em Continuar para redirecionar ou envie uma nova instrução.")
+        .arg(unitSample.isEmpty() ? QStringLiteral("...") : unitSample)
+        .arg(removedChars);
+    pauseAgentTurn(reason, true);
+    return true;
+}
+
+void AppController::clearAgentPauseState()
+{
+    const bool wasPaused = m_agentPaused || !m_agentPauseReason.isEmpty() || m_agentPauseCanContinue;
+    m_agentPaused = false;
+    m_agentPauseCanContinue = false;
+    m_agentPauseReason.clear();
+    m_pausedStreamingRow = -1;
+    m_pausedChatId = 0;
+    m_pausedFromLength = false;
+    m_pausedFromLoop = false;
+    m_pausedPartialContent.clear();
+    if (wasPaused) {
+        emit agentPauseChanged();
+    }
+}
+
+void AppController::continueAgentSteps(int extraSteps)
+{
+    if (!m_agentPaused || m_isGenerating) return;
+    if (m_pausedChatId != m_currentChatId || m_pausedStreamingRow < 0 || m_pausedStreamingRow >= m_messageModel->rowCount()) {
+        clearAgentPauseState();
+        return;
+    }
+
+    const bool resumeFromLength = m_pausedFromLength;
+    const bool resumeFromLoop = m_pausedFromLoop;
+    const QString partialContent = m_pausedPartialContent;
+
+    m_streamingRow = m_pausedStreamingRow;
+    m_pausedStreamingRow = -1;
+    m_pausedChatId = 0;
+    m_pausedFromLength = false;
+    m_pausedFromLoop = false;
+    m_pausedPartialContent.clear();
+
+    if (m_settings && m_settings->agentStepLimitEnabled()) {
+        const int bonus = extraSteps > 0 ? extraSteps : 15;
+        m_currentTurnStepLimit = m_agentStepCount + bonus;
+    } else {
+        m_currentTurnStepLimit = 0;
+    }
+    m_lastErrorToolSignature.clear();
+    m_consecutiveIdenticalErrors = 0;
+    m_lastToolCallSignature.clear();
+    m_consecutiveIdenticalCalls = 0;
+    m_lastStepContent.clear();
+    m_lastStepReasoning.clear();
+    m_consecutiveRepetitiveSteps = 0;
+    m_lastRepetitionCheckChars = 0;
+
+    if (resumeFromLength && !partialContent.trimmed().isEmpty()) {
+        m_activeTurnConversation.append(QJsonObject{
+            {QStringLiteral("role"), QStringLiteral("assistant")},
+            {QStringLiteral("content"), partialContent}
+        });
+        m_activeTurnConversation.append(QJsonObject{
+            {QStringLiteral("role"), QStringLiteral("user")},
+            {QStringLiteral("content"), QStringLiteral("Continue exatamente de onde parou, sem repetir o que já foi escrito.")}
+        });
+    } else if (resumeFromLoop) {
+        m_activeTurnConversation.append(QJsonObject{
+            {QStringLiteral("role"), QStringLiteral("user")},
+            {QStringLiteral("content"), QStringLiteral("[RETOMADA]: Pare de repetir a mesma resposta ou chamada de ferramenta. Execute diretamente a próxima ação concreta (ex.: editar arquivo) ou apresente sua conclusão final objetiva.")}
+        });
+    }
+
+    m_agentPaused = false;
+    m_agentPauseCanContinue = false;
+    m_agentPauseReason.clear();
+
+    m_stopRequested.store(false, std::memory_order_release);
+    if (m_activeSegments.isEmpty()) {
+        hydrateActiveSegmentsFromJson(m_messageModel->recordAt(m_streamingRow).segmentsJson);
+    }
+    m_openReasoningSegmentIdx = -1;
+    m_openTextSegmentIdx = -1;
+    m_needContentStepBreak = true;
+    m_needReasoningStepBreak = true;
+    setTurnPhase(TurnPhase::Streaming);
+    m_streamedTurnChars = 0;
+    m_turnBaseTokens = m_usedContextTokens;
+    m_messageModel->setStreamingState(m_streamingRow, true, QStringLiteral("streaming"));
+    m_checkpointDirty = true;
+    checkpointStreamingMessage();
+
+    m_streamFlushTimer.start();
+    m_dbCheckpointTimer.start();
+
+    emit agentPauseChanged();
+    sendAgentFollowUp();
+}
+
+void AppController::dismissAgentPause()
+{
+    clearAgentPauseState();
 }
 
 void AppController::reloadAll()
@@ -266,7 +1688,8 @@ void AppController::selectProject(qint64 projectId)
 
 void AppController::selectChat(qint64 chatId)
 {
-    if (m_isGenerating) stopGeneration();
+    if (m_isGenerating || m_isCompacting) stopGeneration();
+    clearAgentPauseState();
     const auto chatOpt = m_db->getChat(chatId);
     if (!chatOpt.has_value()) return;
 
@@ -280,12 +1703,41 @@ void AppController::selectChat(qint64 chatId)
         m_currentExecutionMode = chatOpt->agentModeEnabled ? QStringLiteral("agent") : QStringLiteral("chat");
     }
     m_currentAgentMode = (m_currentExecutionMode == QStringLiteral("agent") || m_currentExecutionMode == QStringLiteral("plan"));
+    m_currentArtifactsOverride = chatOpt->artifactsEnabledOverride;
+    m_currentMdSummaryOverride = chatOpt->mdSummaryEnabledOverride;
+    m_currentArtifactsEnabled = (m_currentArtifactsOverride >= 0)
+        ? (m_currentArtifactsOverride != 0)
+        : m_settings->artifactsEnabled();
+    m_currentMarkdownSummaryEnabled = (m_currentMdSummaryOverride >= 0)
+        ? (m_currentMdSummaryOverride != 0)
+        : m_settings->defaultMarkdownSummary();
     m_currentContextLimit = chatOpt->contextLimit;
 
+    // Restore persisted token usage & compaction state for this chat
+    m_lastPromptTokens = chatOpt->lastPromptTokens;
+    m_lastCompletionTokens = chatOpt->lastCompletionTokens;
+    m_serverBaseContextTokens = chatOpt->contextTokensUsed;
+    m_compactedBeforeMessageId = chatOpt->compactedBeforeMessageId;
+    m_compactionSummary = chatOpt->compactionSummary;
+    m_compactionCount = chatOpt->compactionCount;
+    ++m_compactionGeneration;
+    m_pendingContinuation.clear();
+    m_isCompacting = false;
+    m_compactionStatusText.clear();
+    setTurnPhase(TurnPhase::Idle);
+    m_unmeasuredDeltaTokens = 0;
+    m_midTurnCompactedSinceLastStep = false;
+    m_hardCapPayloadTokens = 0;
+    m_pendingAttachmentTokens = 0;
+    m_streamedTurnChars = 0;
+    m_activeTurnConversation = QJsonArray();
+
+    QString projWorkingDir;
     if (chatOpt->projectId.has_value()) {
         const auto pOpt = m_db->getProject(*chatOpt->projectId);
         m_currentProjectId = chatOpt->projectId;
         m_currentProjectName = pOpt ? pOpt->name : QString();
+        projWorkingDir = pOpt ? pOpt->workingDir : QString();
         m_currentMemoryMode = !chatOpt->memoryModeOverride.isEmpty()
             ? chatOpt->memoryModeOverride
             : (pOpt ? memoryModeToString(pOpt->memoryMode) : QStringLiteral("project_only"));
@@ -297,15 +1749,22 @@ void AppController::selectChat(qint64 chatId)
             : QStringLiteral("global_only");
     }
 
+    m_currentWorkingDir = projWorkingDir;
+    if (m_artifacts) m_artifacts->setActiveChat(m_currentChatId, m_currentProjectId, projWorkingDir);
+    if (m_activity) m_activity->setActiveChat(m_currentChatId, projWorkingDir);
+
     loadChatsForContext();
     loadMessagesForCurrentChat();
     emit currentContextChanged();
     emit chatSettingsChanged();
+    emit compactionStateChanged();
+    emit queuedMessagesChanged();
 }
 
 void AppController::newChat(qint64 projectId)
 {
-    if (m_isGenerating) stopGeneration();
+    if (m_isGenerating || m_isCompacting) stopGeneration();
+    clearAgentPauseState();
 
     ChatRecord c;
     QString projExecMode;
@@ -324,6 +1783,9 @@ void AppController::newChat(qint64 projectId)
     c.executionMode = projExecMode.isEmpty() ? m_settings->defaultExecutionMode() : projExecMode;
     c.agentModeEnabled = (c.executionMode == QStringLiteral("agent") || c.executionMode == QStringLiteral("plan"));
     c.contextLimit = m_settings->defaultContextLimit();
+    c.lastPromptTokens = 0;
+    c.lastCompletionTokens = 0;
+    c.contextTokensUsed = 0;
     const int64_t newId = m_db->createChat(c);
     if (newId > 0) {
         loadChatsForContext();
@@ -335,9 +1797,15 @@ void AppController::deleteChat(qint64 chatId)
 {
     if (chatId <= 0) return;
     const bool deletingCurrent = (chatId == m_currentChatId);
+    if (deletingCurrent) {
+        if (m_isGenerating || m_isCompacting) stopGeneration();
+        clearAgentPauseState();
+    }
     m_db->deleteChat(chatId);
+    const bool removedQueue = (m_queuedByChat.remove(chatId) > 0);
     loadChatsForContext();
     if (deletingCurrent) {
+        if (removedQueue) emit queuedMessagesChanged();
         m_currentChatId = 0;
         const auto& list = m_currentProjectId.has_value() ? m_projectChats : m_standaloneChats;
         if (!list.isEmpty()) {
@@ -436,6 +1904,7 @@ void AppController::updateProject(qint64 id,
     if (m_currentProjectId == id) {
         m_currentProjectName = p.name;
         emit currentContextChanged();
+        recomputeContextEstimate(false);
     }
 }
 
@@ -446,6 +1915,7 @@ void AppController::updateProjectInstructions(qint64 id, const QString& instruct
     pOpt->instructions = instructions;
     m_db->updateProject(*pOpt);
     reloadAll();
+    if (m_currentProjectId == id) recomputeContextEstimate(false);
 }
 
 bool AppController::addProjectContextFile(qint64 id, const QString& filePathOrUrl)
@@ -477,6 +1947,7 @@ bool AppController::addProjectContextFile(qint64 id, const QString& filePathOrUr
     pOpt->contextFilesJson = QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
     if (!m_db->updateProject(*pOpt)) return false;
     reloadAll();
+    if (m_currentProjectId == id) recomputeContextEstimate(false);
     return true;
 }
 
@@ -499,6 +1970,7 @@ bool AppController::removeProjectContextFile(qint64 id, const QString& filePath)
     pOpt->contextFilesJson = QString::fromUtf8(QJsonDocument(next).toJson(QJsonDocument::Compact));
     if (!m_db->updateProject(*pOpt)) return false;
     reloadAll();
+    if (m_currentProjectId == id) recomputeContextEstimate(false);
     return true;
 }
 
@@ -517,32 +1989,66 @@ void AppController::deleteProject(qint64 projectId)
 
 QVariantMap AppController::prepareAttachmentFromPath(const QString& filePathOrUrl)
 {
-    QString path = filePathOrUrl.trimmed();
-    const QUrl url(path);
-    if (url.isLocalFile()) {
-        path = url.toLocalFile();
-    }
-    const QFileInfo fi(path);
-    if (!fi.exists() || !fi.isFile()) return {};
+    const int maxKb = m_settings ? m_settings->inlineFileMaxKb() : 64;
+    return classifyAttachmentFromPath(filePathOrUrl, maxKb);
+}
 
-    const QString ext = fi.suffix().toLower();
-    QString kind;
-    if (ext == QStringLiteral("png") || ext == QStringLiteral("jpg")
-        || ext == QStringLiteral("jpeg") || ext == QStringLiteral("webp")) {
-        kind = QStringLiteral("image");
-    } else if (ext == QStringLiteral("mp4") || ext == QStringLiteral("mkv") || ext == QStringLiteral("webm")) {
-        kind = QStringLiteral("video");
-    } else {
-        return {};
+void AppController::prepareAttachmentsAsync(const QStringList& pathsOrUrls)
+{
+    if (pathsOrUrls.isEmpty()) return;
+    const int maxKb = m_settings ? m_settings->inlineFileMaxKb() : 64;
+    QPointer<AppController> guard(this);
+    QThreadPool::globalInstance()->start([guard, pathsOrUrls, maxKb]() {
+        QVariantList results;
+        results.reserve(pathsOrUrls.size());
+        for (const QString& item : pathsOrUrls) {
+            const QVariantMap meta = classifyAttachmentFromPath(item, maxKb);
+            if (!meta.isEmpty() && !meta.value(QStringLiteral("path")).toString().isEmpty()) {
+                results.append(meta);
+            }
+        }
+        if (!guard || results.isEmpty()) return;
+        QMetaObject::invokeMethod(guard.data(), [guard, results]() {
+            if (!guard) return;
+            emit guard->attachmentsPrepared(results);
+        }, Qt::QueuedConnection);
+    });
+}
+
+QVariantMap AppController::toggleAttachmentMode(const QVariantMap& attachment)
+{
+    QVariantMap next = attachment;
+    const QString kind = next.value(QStringLiteral("kind")).toString();
+    const bool isTextFile = next.value(QStringLiteral("isTextFile")).toBool();
+    if (kind != QStringLiteral("file") || !isTextFile) {
+        return next;
     }
 
-    return QVariantMap{
-        {QStringLiteral("kind"), kind},
-        {QStringLiteral("path"), fi.absoluteFilePath()},
-        {QStringLiteral("name"), fi.fileName()},
-        {QStringLiteral("sizeBytes"), fi.size()},
-        {QStringLiteral("sizeText"), humanSizeStr(fi.size())}
-    };
+    const QString absPath = next.value(QStringLiteral("path")).toString();
+    const QString currentMode = next.value(QStringLiteral("attachMode")).toString();
+    if (currentMode == QStringLiteral("content")) {
+        next.insert(QStringLiteral("attachMode"), QStringLiteral("path"));
+        next.insert(QStringLiteral("content"), QString());
+        next.insert(QStringLiteral("estimatedTokens"), approxTokensForChars(absPath.size() + 120));
+        return next;
+    }
+
+    // Switch path -> content (safety cap 2 MiB to protect RAM budget even if user forces a huge log)
+    constexpr qint64 ManualInlineCap = 2 * 1024 * 1024;
+    QFile f(absPath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        return next;
+    }
+    const QByteArray raw = f.read(ManualInlineCap);
+    const bool truncated = !f.atEnd();
+    QString content = QString::fromUtf8(raw);
+    if (truncated) {
+        content += QStringLiteral("\n\n[... conteúdo truncado em 2 MiB por segurança de memória; use read_file para o restante ...]");
+    }
+    next.insert(QStringLiteral("attachMode"), QStringLiteral("content"));
+    next.insert(QStringLiteral("content"), content);
+    next.insert(QStringLiteral("estimatedTokens"), approxTokensForChars(content.size() + absPath.size() + 80));
+    return next;
 }
 
 QVariantMap AppController::captureClipboardImage()
@@ -560,22 +2066,53 @@ QVariantMap AppController::captureClipboardImage()
     const QFileInfo fi(outPath);
     return QVariantMap{
         {QStringLiteral("kind"), QStringLiteral("image")},
+        {QStringLiteral("attachMode"), QStringLiteral("multimodal")},
         {QStringLiteral("path"), fi.absoluteFilePath()},
         {QStringLiteral("name"), fi.fileName()},
         {QStringLiteral("sizeBytes"), fi.size()},
-        {QStringLiteral("sizeText"), humanSizeStr(fi.size())}
+        {QStringLiteral("sizeText"), humanSizeStr(fi.size())},
+        {QStringLiteral("isTextFile"), false},
+        {QStringLiteral("canToggleMode"), false},
+        {QStringLiteral("autoPathHint"), QString()},
+        {QStringLiteral("content"), QString()},
+        {QStringLiteral("estimatedTokens"), 512}
     };
+}
+
+void AppController::setPendingAttachmentsCount(int imageCount, int videoCount)
+{
+    const int est = qMax(0, imageCount) * 512 + qMax(0, videoCount) * 1536;
+    if (m_pendingAttachmentTokens == est) return;
+    m_pendingAttachmentTokens = est;
+    recomputeContextEstimate(false);
+}
+
+void AppController::setPendingAttachments(const QVariantList& attachments)
+{
+    QJsonArray arr;
+    for (const auto& item : attachments) {
+        arr.append(QJsonObject::fromVariantMap(item.toMap()));
+    }
+    const int est = estimateAttachmentListTokens(arr);
+    if (m_pendingAttachmentTokens == est) return;
+    m_pendingAttachmentTokens = est;
+    recomputeContextEstimate(false);
 }
 
 void AppController::loadMessagesForCurrentChat()
 {
     if (m_currentChatId <= 0) {
         m_messageModel->clear();
-        recomputeContextEstimate();
+        m_usedContextTokens = 0;
+        m_lastPromptTokens = 0;
+        m_lastCompletionTokens = 0;
+        m_serverBaseContextTokens = 0;
+        m_contextUsageIsExact = false;
+        emit contextUsageChanged();
         return;
     }
     m_messageModel->setMessages(m_db->listMessages(m_currentChatId));
-    recomputeContextEstimate();
+    recomputeContextEstimate(false);
     emit scrollToBottomRequested();
 }
 
@@ -589,8 +2126,13 @@ void AppController::persistActiveChatSettings()
     c.webSearchEnabled = m_currentWebSearch;
     c.agentModeEnabled = m_currentAgentMode;
     c.executionMode = m_currentExecutionMode;
+    c.artifactsEnabledOverride = m_currentArtifactsOverride;
+    c.mdSummaryEnabledOverride = m_currentMdSummaryOverride;
     c.contextLimit = m_currentContextLimit;
     c.memoryModeOverride = m_currentMemoryMode;
+    c.lastPromptTokens = m_lastPromptTokens;
+    c.lastCompletionTokens = m_lastCompletionTokens;
+    c.contextTokensUsed = m_usedContextTokens;
     m_db->updateChat(c);
 }
 
@@ -631,12 +2173,37 @@ void AppController::setCurrentExecutionMode(const QString& mode)
     emit chatSettingsChanged();
 }
 
-void AppController::setCurrentContextLimit(int limit)
+void AppController::setCurrentArtifactsEnabled(bool enabled)
 {
-    if (m_currentContextLimit == limit) return;
-    m_currentContextLimit = qBound(4096, limit, 262144);
+    if (m_currentArtifactsEnabled == enabled && m_currentArtifactsOverride == (enabled ? 1 : 0)) return;
+    m_currentArtifactsEnabled = enabled;
+    m_currentArtifactsOverride = enabled ? 1 : 0;
     persistActiveChatSettings();
     emit chatSettingsChanged();
+    emit contextUsageChanged();
+}
+
+void AppController::setCurrentMarkdownSummaryEnabled(bool enabled)
+{
+    if (m_currentMarkdownSummaryEnabled == enabled && m_currentMdSummaryOverride == (enabled ? 1 : 0)) return;
+    m_currentMarkdownSummaryEnabled = enabled;
+    m_currentMdSummaryOverride = enabled ? 1 : 0;
+    if (m_isGenerating || m_isCompacting) {
+        m_mdSummaryToggledDuringTurn = true;
+    }
+    persistActiveChatSettings();
+    emit chatSettingsChanged();
+    emit contextUsageChanged();
+}
+
+void AppController::setCurrentContextLimit(int limit)
+{
+    const int bounded = qBound(4096, limit, 262144);
+    if (m_currentContextLimit == bounded) return;
+    m_currentContextLimit = bounded;
+    persistActiveChatSettings();
+    emit chatSettingsChanged();
+    emit contextUsageChanged();
 }
 
 void AppController::setCurrentMemoryMode(const QString& mode)
@@ -651,7 +2218,8 @@ void AppController::sendUserMessage(const QString& text, const QVariantList& att
 {
     const QString trimmed = text.trimmed();
     if (trimmed.isEmpty() && attachments.isEmpty()) return;
-    if (m_isGenerating) return;
+    if (m_isGenerating || m_isCompacting) return;
+    clearAgentPauseState();
     if (m_currentChatId <= 0) newChat(m_currentProjectId.value_or(0));
 
     QJsonArray attArr;
@@ -659,41 +2227,329 @@ void AppController::sendUserMessage(const QString& text, const QVariantList& att
         attArr.append(QJsonObject::fromVariantMap(item.toMap()));
     }
 
+    // Persist user message to SQLite WAL immediately BEFORE calling the LLM API
     MessageRecord userMsg;
     userMsg.chatId = m_currentChatId;
     userMsg.role = QStringLiteral("user");
     userMsg.content = trimmed;
     userMsg.attachmentsJson = QString::fromUtf8(QJsonDocument(attArr).toJson(QJsonDocument::Compact));
+    userMsg.status = QStringLiteral("done");
     userMsg.id = m_db->insertMessage(userMsg);
     m_messageModel->appendMessage(userMsg, false);
 
+    m_pendingAttachmentTokens = 0;
+    m_hardCapPayloadTokens = 0;
+
     if (m_messageModel->rowCount() == 1 && (m_currentChatTitle == QStringLiteral("Novo Chat") || m_currentChatTitle.startsWith(QStringLiteral("Chat em ")))) {
-        QString autoTitle = trimmed.isEmpty() ? QStringLiteral("Mídia anexada") : trimmed.left(42).simplified();
-        if (trimmed.length() > 42) autoTitle += QStringLiteral("...");
+        QString autoTitle = trimmed.left(42).simplified();
+        if (autoTitle.isEmpty()) {
+            const QString firstName = !attArr.isEmpty() ? attArr.first().toObject().value(QStringLiteral("name")).toString() : QString();
+            autoTitle = firstName.isEmpty() ? QStringLiteral("Anexo enviado") : firstName.left(42);
+        } else if (trimmed.length() > 42) {
+            autoTitle += QStringLiteral("...");
+        }
         renameChat(m_currentChatId, autoTitle);
     }
 
-    startLlmTurn();
+    // Immediately advance context usage bar using ONLY the delta of this new user message
+    const int newUserTokens = approxTokensForChars(trimmed.size()) + estimateAttachmentListTokens(attArr) + 12;
+    m_unmeasuredDeltaTokens += newUserTokens;
+    const int fullEst = estimateFullPayloadTokens();
+    if (m_serverBaseContextTokens > 0) {
+        m_usedContextTokens = qMax(m_serverBaseContextTokens + m_unmeasuredDeltaTokens, fullEst);
+    } else {
+        m_usedContextTokens = fullEst;
+    }
+    m_turnBaseTokens = m_usedContextTokens;
+    m_streamedTurnChars = 0;
+    m_contextUsageIsExact = false;
+    if (m_currentChatId > 0) {
+        m_db->updateChatContextUsage(m_currentChatId, m_lastPromptTokens, m_lastCompletionTokens, m_usedContextTokens);
+    }
+    emit contextUsageChanged();
+
+    startLlmTurn(userMsg.id);
 }
 
-void AppController::startLlmTurn()
+QVariantList AppController::queuedMessages() const
+{
+    QVariantList out;
+    const auto items = m_queuedByChat.value(m_currentChatId);
+    out.reserve(items.size());
+    for (const auto& qm : items) {
+        QString preview = qm.text.simplified();
+        if (preview.isEmpty() && !qm.attachments.isEmpty()) {
+            const QString firstName = qm.attachments.first().toMap().value(QStringLiteral("name")).toString();
+            preview = firstName.isEmpty()
+                ? QStringLiteral("[%1 anexo(s)]").arg(qm.attachments.size())
+                : QStringLiteral("[Anexo: %1]").arg(firstName);
+        }
+        out.append(QVariantMap{
+            {QStringLiteral("id"), qm.id},
+            {QStringLiteral("text"), qm.text},
+            {QStringLiteral("preview"), preview},
+            {QStringLiteral("attachmentCount"), qm.attachments.size()},
+            {QStringLiteral("attachments"), qm.attachments},
+            {QStringLiteral("createdAtMs"), qm.createdAtMs}
+        });
+    }
+    return out;
+}
+
+int AppController::queuedMessageCount() const
+{
+    return m_queuedByChat.value(m_currentChatId).size();
+}
+
+qint64 AppController::enqueueMessage(const QString& text, const QVariantList& attachments)
+{
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty() && attachments.isEmpty()) return 0;
+    if (m_currentChatId <= 0) newChat(m_currentProjectId.value_or(0));
+
+    // If idle and nothing ahead in queue, send immediately
+    if (!m_isGenerating && !m_isCompacting && m_queuedByChat.value(m_currentChatId).isEmpty()) {
+        sendUserMessage(trimmed, attachments);
+        return 0;
+    }
+
+    QueuedMessage qm;
+    qm.id = m_nextQueueId++;
+    qm.text = trimmed;
+    qm.attachments = attachments;
+    qm.createdAtMs = QDateTime::currentMSecsSinceEpoch();
+    m_queuedByChat[m_currentChatId].append(qm);
+    emit queuedMessagesChanged();
+    return qm.id;
+}
+
+void AppController::forceSendMessage(const QString& text, const QVariantList& attachments)
+{
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty() && attachments.isEmpty()) return;
+    if (m_currentChatId <= 0) newChat(m_currentProjectId.value_or(0));
+
+    if (m_isGenerating || m_isCompacting) {
+        stopGeneration();
+    }
+    sendUserMessage(trimmed, attachments);
+}
+
+void AppController::forceSendQueuedMessage(qint64 queueId)
+{
+    if (m_currentChatId <= 0 || queueId <= 0) return;
+    auto& queue = m_queuedByChat[m_currentChatId];
+    int foundIdx = -1;
+    for (int i = 0; i < queue.size(); ++i) {
+        if (queue.at(i).id == queueId) {
+            foundIdx = i;
+            break;
+        }
+    }
+    if (foundIdx < 0) return;
+
+    const QueuedMessage item = queue.takeAt(foundIdx);
+    if (queue.isEmpty()) {
+        m_queuedByChat.remove(m_currentChatId);
+    }
+    emit queuedMessagesChanged();
+
+    if (m_isGenerating || m_isCompacting) {
+        stopGeneration();
+    }
+    sendUserMessage(item.text, item.attachments);
+}
+
+void AppController::removeQueuedMessage(qint64 queueId)
+{
+    if (m_currentChatId <= 0 || queueId <= 0) return;
+    auto it = m_queuedByChat.find(m_currentChatId);
+    if (it == m_queuedByChat.end()) return;
+    auto& queue = it.value();
+    for (int i = 0; i < queue.size(); ++i) {
+        if (queue.at(i).id == queueId) {
+            queue.removeAt(i);
+            if (queue.isEmpty()) {
+                m_queuedByChat.erase(it);
+            }
+            emit queuedMessagesChanged();
+            return;
+        }
+    }
+}
+
+void AppController::updateQueuedMessage(qint64 queueId, const QString& newText)
+{
+    if (m_currentChatId <= 0 || queueId <= 0) return;
+    auto it = m_queuedByChat.find(m_currentChatId);
+    if (it == m_queuedByChat.end()) return;
+    auto& queue = it.value();
+    for (int i = 0; i < queue.size(); ++i) {
+        if (queue.at(i).id == queueId) {
+            const QString trimmed = newText.trimmed();
+            if (trimmed.isEmpty() && queue.at(i).attachments.isEmpty()) {
+                queue.removeAt(i);
+                if (queue.isEmpty()) {
+                    m_queuedByChat.erase(it);
+                }
+            } else {
+                queue[i].text = trimmed;
+            }
+            emit queuedMessagesChanged();
+            return;
+        }
+    }
+}
+
+void AppController::clearQueuedMessages()
+{
+    if (m_currentChatId <= 0) return;
+    if (m_queuedByChat.remove(m_currentChatId) > 0) {
+        emit queuedMessagesChanged();
+    }
+}
+
+void AppController::scheduleDrainQueuedMessage()
+{
+    const int64_t chatId = m_currentChatId;
+    if (chatId <= 0 || m_queuedByChat.value(chatId).isEmpty()) return;
+
+    QPointer<AppController> guard(this);
+    QMetaObject::invokeMethod(this, [guard, chatId]() {
+        if (!guard) return;
+        guard->drainNextQueuedMessage(chatId);
+    }, Qt::QueuedConnection);
+}
+
+void AppController::drainNextQueuedMessage(int64_t expectedChatId)
+{
+    if (expectedChatId <= 0 || m_currentChatId != expectedChatId) return;
+    if (m_isGenerating || m_isCompacting || m_agentPaused || m_stopRequested.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    auto it = m_queuedByChat.find(expectedChatId);
+    if (it == m_queuedByChat.end() || it.value().isEmpty()) return;
+
+    const QueuedMessage next = it.value().takeFirst();
+    if (it.value().isEmpty()) {
+        m_queuedByChat.erase(it);
+    }
+    emit queuedMessagesChanged();
+    sendUserMessage(next.text, next.attachments);
+}
+
+void AppController::compactContextNow()
+{
+    if (m_isGenerating || m_isCompacting || m_currentChatId <= 0 || m_messageModel->rowCount() == 0) {
+        return;
+    }
+    clearError();
+    clearAgentPauseState();
+    m_stopRequested.store(false, std::memory_order_release);
+    const uint64_t gen = ++m_compactionGeneration;
+    m_pendingContinuation.clear();
+    setTurnPhase(TurnPhase::Compacting);
+    beginCompaction(CompactionOrigin::Manual, true, 0, gen);
+}
+
+bool AppController::shouldCompactBeforeSend(int nextPayloadTokens) const
+{
+    if (nextPayloadTokens <= 0) return false;
+    const int hard = hardContextLimit();
+    if (nextPayloadTokens >= hard) {
+        return true; // Hard ceiling ALWAYS protects even if autoCompactEnabled is false
+    }
+    if (m_settings && m_settings->autoCompactEnabled()) {
+        return nextPayloadTokens >= compactTriggerTokens();
+    }
+    return false;
+}
+
+void AppController::startLlmTurn(int64_t pendingUserMessageId)
 {
     clearError();
+    clearAgentPauseState();
+    m_stopRequested.store(false, std::memory_order_release);
+    m_midTurnCompactedSinceLastStep = false;
+
+    // Pre-Flight Context Guard #1: before dispatching any user turn
+    const int nextPayloadEst = qMax(m_usedContextTokens, estimateFullPayloadTokens());
+    if (shouldCompactBeforeSend(nextPayloadEst)) {
+        const uint64_t gen = ++m_compactionGeneration;
+        m_pendingContinuation.kind = PendingContinuation::Kind::ResumeUserTurn;
+        m_pendingContinuation.chatId = m_currentChatId;
+        m_pendingContinuation.userMessageId = pendingUserMessageId;
+        m_pendingContinuation.stepIndex = 0;
+        m_pendingContinuation.generation = gen;
+
+        setTurnPhase(TurnPhase::Compacting);
+        beginCompaction(CompactionOrigin::PreUserSend, false, pendingUserMessageId, gen);
+        return;
+    }
+
+    dispatchLlmTurnAfterPreflight();
+}
+
+void AppController::dispatchLlmTurnAfterPreflight()
+{
+    if (m_stopRequested.load(std::memory_order_acquire)) {
+        m_pendingContinuation.clear();
+        setTurnPhase(TurnPhase::Idle);
+        return;
+    }
+
+    // Insert streaming assistant row in SQLite immediately for crash recovery
     MessageRecord assistantMsg;
     assistantMsg.chatId = m_currentChatId;
     assistantMsg.role = QStringLiteral("assistant");
+    assistantMsg.status = QStringLiteral("streaming");
     assistantMsg.id = m_db->insertMessage(assistantMsg);
     m_streamingRow = m_messageModel->appendMessage(assistantMsg, true);
 
     m_agentStepCount = 0;
+    m_currentTurnStepLimit = (m_settings && m_settings->agentStepLimitEnabled())
+        ? m_settings->agentMaxSteps()
+        : 0;
+    m_lastErrorToolSignature.clear();
+    m_consecutiveIdenticalErrors = 0;
+    m_lastToolCallSignature.clear();
+    m_consecutiveIdenticalCalls = 0;
+    m_lastStepContent.clear();
+    m_lastStepReasoning.clear();
+    m_consecutiveRepetitiveSteps = 0;
+    m_lastRepetitionCheckChars = 0;
+    m_pausedFromLength = false;
+    m_pausedFromLoop = false;
+    m_pausedPartialContent.clear();
     m_activeTurnConversation = QJsonArray();
+    m_turnArtifactNotices = m_artifacts ? m_artifacts->consumeManualEditNotices(m_currentChatId) : QString();
+    m_turnMdSummaryUpdated = false;
+    m_mdSummaryToggledDuringTurn = false;
+    m_turnMdSummaryAtDispatch = false;
     m_accumulatedToolStates.clear();
     m_accumulatedSources.clear();
+    m_activeSegments.clear();
+    m_openReasoningSegmentIdx = -1;
+    m_openTextSegmentIdx = -1;
+    m_needContentStepBreak = false;
+    m_needReasoningStepBreak = false;
 
-    m_isGenerating = true;
+    m_pendingReasoningDelta.clear();
+    m_pendingContentDelta.clear();
+    m_metricsDirty = false;
+    m_checkpointDirty = false;
+    m_streamedTurnChars = 0;
+    m_lastRepetitionCheckChars = 0;
+    m_turnBaseTokens = qMax(m_usedContextTokens, estimateFullPayloadTokens());
+
+    setTurnPhase(TurnPhase::Streaming);
     m_liveTokPerSec = 0.0;
     m_liveElapsedMs = 0;
-    emit generatingChanged();
+    m_streamFlushTimer.start();
+    m_dbCheckpointTimer.start();
+
+    emit agentPauseChanged();
     emit liveMetricsChanged();
     emit scrollToBottomRequested();
 
@@ -702,7 +2558,29 @@ void AppController::startLlmTurn()
 
 void AppController::sendAgentFollowUp()
 {
-    QJsonArray messages = buildApiMessages();
+    if (m_stopRequested.load(std::memory_order_acquire)) return;
+
+    // Pre-Flight Context Guard #2: before EVERY step inside the AgentRunner loop
+    if (!m_midTurnCompactedSinceLastStep && !m_activeTurnConversation.isEmpty()) {
+        const int nextPayloadEst = qMax(m_usedContextTokens, estimateFullPayloadTokens());
+        if (shouldCompactBeforeSend(nextPayloadEst)) {
+            const uint64_t gen = ++m_compactionGeneration;
+            m_pendingContinuation.kind = PendingContinuation::Kind::ResumeAgentStep;
+            m_pendingContinuation.chatId = m_currentChatId;
+            m_pendingContinuation.userMessageId = 0;
+            m_pendingContinuation.stepIndex = m_agentStepCount;
+            m_pendingContinuation.generation = gen;
+
+            setTurnPhase(TurnPhase::Compacting);
+            beginCompaction(CompactionOrigin::MidAgentStep, false, 0, gen);
+            return;
+        }
+    }
+    m_midTurnCompactedSinceLastStep = false;
+
+    m_activeTurnConversation = sanitizeToolSequence(m_activeTurnConversation);
+
+    QJsonArray messages = buildApiMessages(false, 0);
     for (const auto& extra : m_activeTurnConversation) {
         messages.append(extra);
     }
@@ -715,26 +2593,784 @@ void AppController::sendAgentFollowUp()
     opts.topK = m_settings->topK();
     opts.maxTokens = m_settings->maxTokens();
     opts.contextLimit = m_currentContextLimit;
-    opts.tools = ToolRegistry::schemasFor(m_currentAgentMode, m_currentWebSearch, memMode != MemoryMode::Off);
+    opts.tools = ToolRegistry::schemasFor(m_currentAgentMode,
+                                          m_currentWebSearch,
+                                          memMode != MemoryMode::Off,
+                                          m_currentArtifactsEnabled || m_currentMarkdownSummaryEnabled);
 
+    m_turnMdSummaryAtDispatch = m_currentMarkdownSummaryEnabled;
+    setTurnPhase(TurnPhase::Streaming);
+    m_lastRepetitionCheckChars = static_cast<int>(m_streamedTurnChars);
     m_llm->sendChatCompletion(messages, opts);
 }
 
-QJsonArray AppController::buildApiMessages() const
+QJsonArray AppController::buildCompactionSummaryPrompt(CompactionOrigin origin,
+                                                       int64_t excludeFromMessageId) const
 {
-    QJsonArray arr;
+    // Preserve 100% of Basalt-Ada's cached KV prefix:
+    // reuse the exact same system prompt + active history up to before the pending user message,
+    // and only append a short continuity summary request at the end!
+    QJsonArray msgs = buildApiMessages(/*forTokenEstimation=*/false, excludeFromMessageId);
 
+    if (origin == CompactionOrigin::MidAgentStep && !m_activeTurnConversation.isEmpty()) {
+        const QJsonArray cleanTurn = sanitizeToolSequence(m_activeTurnConversation);
+        for (const auto& item : cleanTurn) {
+            msgs.append(item);
+        }
+    }
+
+    const QString summaryRequest = QStringLiteral(
+        "[SOLICITAÇÃO INTERNA DE COMPACTAÇÃO DE CONTEXTO]\n"
+        "Antes de continuar a resposta, gere um Resumo Estruturado de Continuidade objetivo, direto e fiel aos fatos "
+        "(em português, sem emojis, sem invenções e sem chamar ferramentas), contendo exatamente estas 5 seções:\n"
+        "1. **Objetivo original do usuário**\n"
+        "2. **O que já foi concluído e validado**\n"
+        "3. **Arquivos lidos/alterados e comandos relevantes**\n"
+        "4. **Decisões técnicas, descobertas e problemas encontrados**\n"
+        "5. **Estado atual exato e próximo passo imediato**");
+
+    msgs.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                            {QStringLiteral("content"), summaryRequest}});
+    return msgs;
+}
+
+QString AppController::buildDeterministicCompactionSummary(const QVector<MessageRecord>& msgsToCompact,
+                                                           const QJsonArray& turnItemsToCompact) const
+{
+    QString firstGoal;
+    QString latestGoal;
+    QStringList recentAssistantNotes;
+    QStringList touchedTools;
+    QSet<QString> seenTools;
+    QStringList latestToolOutcomes;
+
+    auto extractGoalSnippet = [](const MessageRecord& m) -> QString {
+        QString s = m.content.trimmed().simplified();
+        if (s.isEmpty() && !m.attachmentsJson.isEmpty() && m.attachmentsJson != QStringLiteral("[]")) {
+            const QJsonArray att = QJsonDocument::fromJson(m.attachmentsJson.toUtf8()).array();
+            QStringList names;
+            for (const auto& a : att) {
+                const QString n = a.toObject().value(QStringLiteral("name")).toString();
+                if (!n.isEmpty()) names.append(n);
+            }
+            if (!names.isEmpty()) {
+                s = QStringLiteral("[Anexos: %1]").arg(names.join(QStringLiteral(", ")));
+            }
+        }
+        return s;
+    };
+
+    for (const auto& m : msgsToCompact) {
+        if (m.role == QStringLiteral("user")) {
+            const QString g = extractGoalSnippet(m);
+            if (!g.isEmpty()) {
+                if (firstGoal.isEmpty()) firstGoal = g.left(500);
+                latestGoal = g.left(350);
+            }
+        } else if (m.role == QStringLiteral("assistant")) {
+            const QString c = m.content.trimmed().simplified();
+            if (!c.isEmpty()) {
+                recentAssistantNotes.append(c.left(280));
+                if (recentAssistantNotes.size() > 3) recentAssistantNotes.removeFirst();
+            }
+            if (!m.toolCallsJson.isEmpty() && m.toolCallsJson != QStringLiteral("[]")) {
+                const QJsonArray tcs = QJsonDocument::fromJson(m.toolCallsJson.toUtf8()).array();
+                for (const auto& tcVal : tcs) {
+                    const QJsonObject tc = tcVal.toObject();
+                    const QString name = tc.value(QStringLiteral("name")).toString();
+                    const QString args = tc.value(QStringLiteral("arguments")).toString();
+                    const QJsonObject argObj = QJsonDocument::fromJson(args.toUtf8()).object();
+                    QString target = argObj.value(QStringLiteral("path")).toString();
+                    if (target.isEmpty()) target = argObj.value(QStringLiteral("command")).toString().left(90);
+                    if (target.isEmpty()) target = argObj.value(QStringLiteral("pattern")).toString().left(60);
+                    const QString entry = target.isEmpty() ? name : QStringLiteral("%1 (%2)").arg(name, target);
+                    if (!entry.isEmpty() && !seenTools.contains(entry) && touchedTools.size() < 24) {
+                        seenTools.insert(entry);
+                        touchedTools.append(entry);
+                    }
+                }
+            }
+        }
+    }
+
+    for (const auto& item : turnItemsToCompact) {
+        const QJsonObject obj = item.toObject();
+        const QString role = obj.value(QStringLiteral("role")).toString();
+        if (role == QStringLiteral("assistant")) {
+            const QString c = obj.value(QStringLiteral("content")).toString().trimmed().simplified();
+            if (!c.isEmpty()) {
+                recentAssistantNotes.append(c.left(240));
+                if (recentAssistantNotes.size() > 3) recentAssistantNotes.removeFirst();
+            }
+            const QJsonArray tcs = obj.value(QStringLiteral("tool_calls")).toArray();
+            for (const auto& tcVal : tcs) {
+                const QJsonObject fn = tcVal.toObject().value(QStringLiteral("function")).toObject();
+                const QString name = fn.value(QStringLiteral("name")).toString();
+                const QJsonObject argObj = QJsonDocument::fromJson(fn.value(QStringLiteral("arguments")).toString().toUtf8()).object();
+                QString target = argObj.value(QStringLiteral("path")).toString();
+                if (target.isEmpty()) target = argObj.value(QStringLiteral("command")).toString().left(90);
+                const QString entry = target.isEmpty() ? name : QStringLiteral("%1 (%2)").arg(name, target);
+                if (!entry.isEmpty() && !seenTools.contains(entry) && touchedTools.size() < 24) {
+                    seenTools.insert(entry);
+                    touchedTools.append(entry);
+                }
+            }
+        } else if (role == QStringLiteral("tool")) {
+            const QString name = obj.value(QStringLiteral("name")).toString(
+                obj.value(QStringLiteral("tool_call_id")).toString());
+            const QString out = obj.value(QStringLiteral("content")).toString();
+            latestToolOutcomes.append(LlmClient::condenseToolOutputOneLine(name, out));
+            if (latestToolOutcomes.size() > 5) latestToolOutcomes.removeFirst();
+        }
+    }
+
+    QString summary;
+    summary += QStringLiteral("1. **Objetivo original do usuário**\n");
+    if (!firstGoal.isEmpty()) {
+        summary += QStringLiteral("- %1\n").arg(firstGoal);
+    }
+    if (!latestGoal.isEmpty() && latestGoal != firstGoal) {
+        summary += QStringLiteral("- Solicitação mais recente: %1\n").arg(latestGoal);
+    }
+    if (firstGoal.isEmpty() && !m_compactionSummary.trimmed().isEmpty()) {
+        summary += QStringLiteral("- Continuidade do checkpoint anterior.\n");
+    }
+
+    summary += QStringLiteral("\n2. **O que já foi concluído e validado**\n");
+    if (!recentAssistantNotes.isEmpty()) {
+        for (const QString& note : recentAssistantNotes) {
+            summary += QStringLiteral("- %1\n").arg(note);
+        }
+    } else {
+        summary += QStringLiteral("- %1 mensagem(ns) e %2 passo(s) anteriores consolidados localmente.\n")
+                       .arg(msgsToCompact.size())
+                       .arg(turnItemsToCompact.size());
+    }
+
+    summary += QStringLiteral("\n3. **Arquivos lidos/alterados e comandos relevantes**\n");
+    if (!touchedTools.isEmpty()) {
+        for (const QString& t : touchedTools) {
+            summary += QStringLiteral("- %1\n").arg(t);
+        }
+    } else {
+        summary += QStringLiteral("- Nenhuma ferramenta registrada no trecho compactado.\n");
+    }
+
+    summary += QStringLiteral("\n4. **Últimos resultados de ferramentas / descobertas**\n");
+    if (!latestToolOutcomes.isEmpty()) {
+        for (const QString& o : latestToolOutcomes) {
+            summary += QStringLiteral("- %1\n").arg(o);
+        }
+    } else {
+        summary += QStringLiteral("- Compactação determinística local executada para respeitar o teto rígido de contexto.\n");
+    }
+
+    summary += QStringLiteral("\n5. **Estado atual exato e próximo passo imediato**\n");
+    summary += QStringLiteral("- Retomar exatamente a partir das mensagens/passos mais recentes preservados abaixo sem repetir etapas já concluídas.");
+
+    if (!m_compactionSummary.trimmed().isEmpty() && firstGoal.isEmpty()) {
+        summary += QStringLiteral("\n\n**Resumo prévio herdado:**\n%1").arg(m_compactionSummary.left(1200));
+    }
+
+    return summary;
+}
+
+void AppController::beginCompaction(CompactionOrigin origin,
+                                    bool manual,
+                                    int64_t pendingUserMessageId,
+                                    uint64_t gen)
+{
+    const int64_t chatId = m_currentChatId;
+    const int hardLimit = hardContextLimit();
+    const int beforeTokens = qMax(m_usedContextTokens, estimateFullPayloadTokens());
+
+    const char* originLabel = (origin == CompactionOrigin::Manual)
+        ? "Manual"
+        : (origin == CompactionOrigin::PreUserSend ? "PreUserSend" : "MidAgentStep");
+    qInfo().noquote() << QStringLiteral("[AutoCompact] trigger origin=%1 chatId=%2 tokens=%3 trigger=%4 limit=%5 pendingUserMsgId=%6")
+                             .arg(QLatin1String(originLabel))
+                             .arg(chatId)
+                             .arg(beforeTokens)
+                             .arg(compactTriggerTokens())
+                             .arg(m_currentContextLimit)
+                             .arg(pendingUserMessageId);
+
+    // Gather currently active post-compaction messages from m_messageModel.
+    // STRICT INVARIANT #1: When PreUserSend has a pendingUserMessageId, NEVER include it
+    // (or anything >= pendingUserMessageId) in the compactable pool!
+    QVector<MessageRecord> activeMsgs;
+    int pendingUserTokens = 0;
+    const int rowCount = m_messageModel->rowCount();
+    for (int i = 0; i < rowCount; ++i) {
+        if (i == m_streamingRow) continue;
+        const auto m = m_messageModel->recordAt(i);
+        if (m.role != QStringLiteral("user") && m.role != QStringLiteral("assistant")) continue;
+        if (m_compactedBeforeMessageId > 0 && m.id <= m_compactedBeforeMessageId) continue;
+        if (origin == CompactionOrigin::PreUserSend && pendingUserMessageId > 0 && m.id >= pendingUserMessageId) {
+            if (m.id == pendingUserMessageId) {
+                const QJsonArray att = QJsonDocument::fromJson(m.attachmentsJson.toUtf8()).array();
+                pendingUserTokens = approxTokensForChars(m.content.size())
+                    + (att.isEmpty() ? 0 : estimateAttachmentListTokens(att))
+                    + 16;
+            }
+            continue;
+        }
+        activeMsgs.append(m);
+    }
+
+    const int configuredKeep = m_settings ? qBound(1, m_settings->autoCompactKeepRecentMessages(), 20) : 4;
+    QVector<MessageRecord> msgsToSummarize;
+    QJsonArray turnItemsToSummarize;
+    QJsonArray keptActiveTurnTail;
+    int64_t newCutoffMessageId = m_compactedBeforeMessageId;
+
+    if (origin == CompactionOrigin::MidAgentStep) {
+        // Compact all historical activeMsgs + finalized current streaming message + older atomic tool groups
+        msgsToSummarize = activeMsgs;
+        if (m_streamingRow >= 0 && m_streamingRow < m_messageModel->rowCount()) {
+            const auto streamingRec = m_messageModel->recordAt(m_streamingRow);
+            newCutoffMessageId = streamingRec.id;
+        } else if (!activeMsgs.isEmpty()) {
+            newCutoffMessageId = activeMsgs.last().id;
+        }
+
+        const QJsonArray cleanTurn = sanitizeToolSequence(m_activeTurnConversation);
+
+        // Partition cleanTurn into atomic groups (STRICT INVARIANT #2: never split assistant(tool_calls) -> tool(result))
+        struct GroupRange { int start; int end; int tokens; };
+        QVector<GroupRange> groups;
+        int idx = 0;
+        const int n = cleanTurn.size();
+        while (idx < n) {
+            const QJsonObject obj = cleanTurn.at(idx).toObject();
+            const QString role = obj.value(QStringLiteral("role")).toString();
+            int end = idx + 1;
+            if (role == QStringLiteral("assistant") && !obj.value(QStringLiteral("tool_calls")).toArray().isEmpty()) {
+                while (end < n && cleanTurn.at(end).toObject().value(QStringLiteral("role")).toString() == QStringLiteral("tool")) {
+                    ++end;
+                }
+            }
+            int tok = 0;
+            for (int k = idx; k < end; ++k) {
+                tok += LlmClient::estimateMessageTokens(cleanTurn.at(k).toObject());
+            }
+            groups.append({idx, end, tok});
+            idx = end;
+        }
+
+        // Keep trailing 1..2 atomic groups only if they stay genuinely compact (<= ~18k tokens)
+        const int maxKeepGroups = qMin(qMin(configuredKeep, 2), qMax(0, groups.size() - 1));
+        int keptGroups = 0;
+        int keptTok = 0;
+        const int tailBudget = qMin(18000, qMax(2048, hardLimit / 10));
+        for (int g = groups.size() - 1; g >= 0 && keptGroups < maxKeepGroups; --g) {
+            if (keptTok + groups.at(g).tokens > tailBudget) break;
+            keptTok += groups.at(g).tokens;
+            ++keptGroups;
+        }
+
+        const int splitGroupIdx = groups.size() - keptGroups;
+        for (int g = 0; g < splitGroupIdx; ++g) {
+            for (int k = groups.at(g).start; k < groups.at(g).end; ++k) {
+                turnItemsToSummarize.append(cleanTurn.at(k));
+            }
+        }
+        for (int g = splitGroupIdx; g < groups.size(); ++g) {
+            for (int k = groups.at(g).start; k < groups.at(g).end; ++k) {
+                keptActiveTurnTail.append(cleanTurn.at(k));
+            }
+        }
+        keptActiveTurnTail = sanitizeToolSequence(keptActiveTurnTail);
+    } else {
+        // PreUserSend or Manual
+        // Note: For PreUserSend with pendingUserMessageId > 0, activeMsgs ONLY contains messages strictly BEFORE pendingUserMessageId!
+        const bool pendingExcluded = (origin == CompactionOrigin::PreUserSend && pendingUserMessageId > 0);
+        const int minKeep = (origin == CompactionOrigin::PreUserSend && !pendingExcluded) ? 1 : 0;
+        int keepCount = 0;
+        if (origin == CompactionOrigin::Manual) {
+            keepCount = (activeMsgs.size() > configuredKeep) ? configuredKeep : 0;
+        } else if (pendingExcluded) {
+            const int maxKeepHist = qMax(0, configuredKeep - 1);
+            keepCount = qMin(maxKeepHist, qMax(0, activeMsgs.size() - 1));
+        } else {
+            keepCount = qMin(configuredKeep, qMax(minKeep, activeMsgs.size() - 1));
+            if (activeMsgs.size() <= 1) keepCount = activeMsgs.size();
+        }
+
+        // Tighten kept-history budget so post-compaction payload actually drops sharply (e.g. 234k -> < 25k)
+        const int keptHistoryBudget = qMin(18000, qMax(4096, hardLimit / 8));
+        const int baseAndSummaryEst = approxTokensForChars(buildSystemPrompt().size()) + 2000;
+        auto keptTokensForCount = [&](int kCount) -> int {
+            int sum = 0;
+            for (int i = activeMsgs.size() - kCount; i < activeMsgs.size(); ++i) {
+                const auto& m = activeMsgs.at(i);
+                const QJsonArray att = QJsonDocument::fromJson(m.attachmentsJson.toUtf8()).array();
+                sum += approxTokensForChars(m.content.size())
+                     + (att.isEmpty() ? 0 : estimateAttachmentListTokens(att))
+                     + 16;
+            }
+            return sum;
+        };
+
+        while (keepCount > minKeep && (baseAndSummaryEst + pendingUserTokens + keptTokensForCount(keepCount) > keptHistoryBudget)) {
+            --keepCount;
+        }
+
+        const int compactCount = activeMsgs.size() - keepCount;
+        for (int i = 0; i < compactCount; ++i) {
+            msgsToSummarize.append(activeMsgs.at(i));
+        }
+        if (compactCount > 0) {
+            newCutoffMessageId = activeMsgs.at(compactCount - 1).id;
+        }
+    }
+
+    // Double-check Invariant #1: cutoff can NEVER swallow pendingUserMessageId
+    if (origin == CompactionOrigin::PreUserSend && pendingUserMessageId > 0 && newCutoffMessageId >= pendingUserMessageId) {
+        newCutoffMessageId = m_compactedBeforeMessageId;
+        for (const auto& m : activeMsgs) {
+            if (m.id < pendingUserMessageId) {
+                newCutoffMessageId = qMax(newCutoffMessageId, m.id);
+            }
+        }
+    }
+
+    // Build KV-cache-preserving summary prompt (reuses exact system + cached history prefix before pendingUserMessageId)
+    const int64_t excludeFromId = (origin == CompactionOrigin::PreUserSend && pendingUserMessageId > 0)
+        ? pendingUserMessageId
+        : 0;
+    const QJsonArray summaryPrompt = buildCompactionSummaryPrompt(origin, excludeFromId);
+    const int summaryReqTokens = LlmClient::estimatePayloadTokens(summaryPrompt);
+    const bool hasAnythingToSummarize = (!msgsToSummarize.isEmpty() || !turnItemsToSummarize.isEmpty() || !m_compactionSummary.isEmpty());
+    const bool nearOrAboveCeiling = (beforeTokens + 2048 >= m_currentContextLimit)
+        || (summaryReqTokens + 2048 >= m_currentContextLimit);
+
+    // Show clear status immediately when entering Compacting
+    m_isCompacting = true;
+    m_compactionStatusText = QStringLiteral("Compactando contexto (%1 → ...) e salvando na memória...")
+                                 .arg(formatCompactTokenCount(beforeTokens));
+    emit compactionStateChanged();
+
+    // Camada 3 immediate fast-path: if nothing to summarize or currentTokens + 2048 >= effectiveContextLimit,
+    // skip LLM summary call (zero risk of OOM/SIGKILL/overflow) and apply deterministic local compaction immediately!
+    if (!hasAnythingToSummarize || nearOrAboveCeiling) {
+        qInfo().noquote() << QStringLiteral("[AutoCompact] summary fallback (fast-path) chatId=%1 reason=%2")
+                                 .arg(chatId)
+                                 .arg(!hasAnythingToSummarize ? QStringLiteral("no_history_to_summarize")
+                                                              : QStringLiteral("near_or_above_context_ceiling"));
+        const QString detSummary = buildDeterministicCompactionSummary(msgsToSummarize, turnItemsToSummarize);
+        finalizeCompaction(origin,
+                           manual,
+                           /*forcedFallback=*/true,
+                           beforeTokens,
+                           newCutoffMessageId,
+                           pendingUserMessageId,
+                           gen,
+                           detSummary,
+                           keptActiveTurnTail);
+        return;
+    }
+
+    // Camada 1: Asynchronous KV-cache-preserving LLM summary (reasoning_effort="none", max_tokens=1536, temp=0.2, no tools, 35s timeout)
+    QPointer<AppController> guard(this);
+    m_llm->requestCompactionSummary(
+        summaryPrompt,
+        m_compactionSummaryTimeoutMs,
+        [guard, chatId, origin, manual, beforeTokens, newCutoffMessageId, pendingUserMessageId, gen,
+         msgsToSummarize, turnItemsToSummarize, keptActiveTurnTail](
+            bool ok, const QString& summary, const QString& err) {
+            if (!guard) return;
+            if (guard->m_compactionGeneration != gen
+                || guard->m_currentChatId != chatId
+                || guard->m_stopRequested.load(std::memory_order_acquire)) {
+                qInfo().noquote() << QStringLiteral("[AutoCompact] summary ignored (cancelled/stale) chatId=%1 gen=%2")
+                                         .arg(chatId)
+                                         .arg(gen);
+                return;
+            }
+            if (ok && !summary.trimmed().isEmpty()) {
+                qInfo().noquote() << QStringLiteral("[AutoCompact] summary ok chatId=%1 chars=%2")
+                                         .arg(chatId)
+                                         .arg(summary.trimmed().size());
+                guard->finalizeCompaction(origin,
+                                          manual,
+                                          /*forcedFallback=*/false,
+                                          beforeTokens,
+                                          newCutoffMessageId,
+                                          pendingUserMessageId,
+                                          gen,
+                                          summary.trimmed(),
+                                          keptActiveTurnTail);
+            } else {
+                // Camada 3 fallback: NEVER silently die on HTTP 4xx/5xx, socket close / SIGKILL, timeout or empty body
+                qInfo().noquote() << QStringLiteral("[AutoCompact] summary fallback chatId=%1 reason=%2")
+                                         .arg(chatId)
+                                         .arg(err.isEmpty() ? QStringLiteral("empty_response") : err);
+                const QString detSummary = guard->buildDeterministicCompactionSummary(msgsToSummarize, turnItemsToSummarize);
+                guard->finalizeCompaction(origin,
+                                          manual,
+                                          /*forcedFallback=*/true,
+                                          beforeTokens,
+                                          newCutoffMessageId,
+                                          pendingUserMessageId,
+                                          gen,
+                                          detSummary,
+                                          keptActiveTurnTail);
+            }
+        });
+}
+
+void AppController::finalizeCompaction(CompactionOrigin origin,
+                                       bool manual,
+                                       bool forcedFallback,
+                                       int beforeTokens,
+                                       int64_t cutoffMessageId,
+                                       int64_t pendingUserMessageId,
+                                       uint64_t gen,
+                                       const QString& summary,
+                                       const QJsonArray& keptActiveTurnTail)
+{
+    if (gen != m_compactionGeneration || m_stopRequested.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    const int hardLimit = hardContextLimit();
+    const int hardTarget75 = static_cast<int>(static_cast<qint64>(hardLimit) * 75 / 100);
+
+    // If compacting mid-turn, finalize the pre-compaction streaming bubble cleanly so history stays 100% preserved
+    if (origin == CompactionOrigin::MidAgentStep && m_streamingRow >= 0 && m_streamingRow < m_messageModel->rowCount()) {
+        m_streamFlushTimer.stop();
+        m_dbCheckpointTimer.stop();
+        flushStreamingBuffers(false);
+        closeOpenTextAndReasoningSegments();
+
+        MessageRecord prevRec = m_messageModel->recordAt(m_streamingRow);
+        prevRec.segmentsJson = serializeActiveSegments();
+        prevRec.elapsedMs = m_liveElapsedMs;
+        prevRec.tokPerSec = m_liveTokPerSec;
+        prevRec.status = QStringLiteral("done");
+        m_db->updateMessage(prevRec);
+        m_messageModel->setSegmentsJson(m_streamingRow, prevRec.segmentsJson);
+        m_messageModel->finishStreaming(m_streamingRow, prevRec.promptTokens, prevRec.completionTokens, m_liveTokPerSec, m_liveElapsedMs, QStringLiteral("done"));
+
+        if (prevRec.id > cutoffMessageId) {
+            cutoffMessageId = prevRec.id;
+        }
+        m_streamingRow = -1;
+        m_activeTurnConversation = sanitizeToolSequence(keptActiveTurnTail);
+    }
+
+    // STRICT INVARIANT #1: cutoffMessageId MUST remain strictly < pendingUserMessageId
+    if (origin == CompactionOrigin::PreUserSend && pendingUserMessageId > 0 && cutoffMessageId >= pendingUserMessageId) {
+        int64_t safeCutoff = m_compactedBeforeMessageId;
+        for (int i = 0; i < m_messageModel->rowCount(); ++i) {
+            const auto m = m_messageModel->recordAt(i);
+            if ((m.role == QStringLiteral("user") || m.role == QStringLiteral("assistant"))
+                && m.id < pendingUserMessageId) {
+                safeCutoff = qMax(safeCutoff, m.id);
+            }
+        }
+        cutoffMessageId = safeCutoff;
+    }
+
+    m_compactedBeforeMessageId = qMax(m_compactedBeforeMessageId, cutoffMessageId);
+    m_compactionSummary = summary.trimmed();
+    ++m_compactionCount;
+
+    // Camada 3 safety check: guarantee post-compaction payload stays strictly below hardLimit * 0.75
+    auto enforcePostCompactionBudget = [&]() {
+        int est = estimateFullPayloadTokens();
+        if (est <= hardTarget75) return;
+
+        forcedFallback = true;
+
+        // 1. Condense large tool outputs in m_activeTurnConversation to 1-line summaries
+        for (int i = 0; i < m_activeTurnConversation.size(); ++i) {
+            QJsonObject obj = m_activeTurnConversation.at(i).toObject();
+            if (obj.value(QStringLiteral("role")).toString() == QStringLiteral("tool")) {
+                const QString c = obj.value(QStringLiteral("content")).toString();
+                if (c.size() > 360) {
+                    const QString name = obj.value(QStringLiteral("name")).toString(
+                        obj.value(QStringLiteral("tool_call_id")).toString());
+                    obj.insert(QStringLiteral("content"), LlmClient::condenseToolOutputOneLine(name, c));
+                    m_activeTurnConversation[i] = obj;
+                }
+            }
+        }
+        est = estimateFullPayloadTokens();
+        if (est <= hardTarget75) return;
+
+        // 2. Drop oldest atomic groups from m_activeTurnConversation without splitting tool_call/tool pairs
+        while (!m_activeTurnConversation.isEmpty() && estimateFullPayloadTokens() > hardTarget75) {
+            const QJsonObject first = m_activeTurnConversation.at(0).toObject();
+            int dropEnd = 1;
+            if (first.value(QStringLiteral("role")).toString() == QStringLiteral("assistant")
+                && !first.value(QStringLiteral("tool_calls")).toArray().isEmpty()) {
+                while (dropEnd < m_activeTurnConversation.size()
+                       && m_activeTurnConversation.at(dropEnd).toObject().value(QStringLiteral("role")).toString() == QStringLiteral("tool")) {
+                    ++dropEnd;
+                }
+            }
+            for (int d = 0; d < dropEnd; ++d) {
+                m_activeTurnConversation.removeFirst();
+            }
+        }
+        m_activeTurnConversation = sanitizeToolSequence(m_activeTurnConversation);
+        est = estimateFullPayloadTokens();
+        if (est <= hardTarget75) return;
+
+        // 3. Advance compaction cutoff across older kept DB messages while NEVER swallowing pendingUserMessageId
+        QVector<MessageRecord> remaining;
+        for (int i = 0; i < m_messageModel->rowCount(); ++i) {
+            if (i == m_streamingRow) continue;
+            const auto m = m_messageModel->recordAt(i);
+            if (m.role != QStringLiteral("user") && m.role != QStringLiteral("assistant")) continue;
+            if (m_compactedBeforeMessageId > 0 && m.id <= m_compactedBeforeMessageId) continue;
+            if (origin == CompactionOrigin::PreUserSend && pendingUserMessageId > 0 && m.id >= pendingUserMessageId) continue;
+            remaining.append(m);
+        }
+        const int keepFloor = (origin == CompactionOrigin::PreUserSend && pendingUserMessageId <= 0 && !remaining.isEmpty()) ? 1 : 0;
+        int dropIdx = 0;
+        while ((remaining.size() - dropIdx) > keepFloor && estimateFullPayloadTokens() > hardTarget75) {
+            m_compactedBeforeMessageId = remaining.at(dropIdx).id;
+            ++dropIdx;
+        }
+        if (estimateFullPayloadTokens() > hardTarget75) {
+            m_hardCapPayloadTokens = hardTarget75;
+        }
+    };
+
+    enforcePostCompactionBudget();
+
+    // Camada 1.3: Automatically save checkpoint to active Memory scope (respecting strict isolation)
+    bool savedToMemory = false;
+    QString savedMemoryScope;
+    if (m_settings && m_settings->autoCompactSaveToMemory() && m_memory) {
+        const MemoryMode memMode = memoryModeFromString(m_currentMemoryMode);
+        if (memMode == MemoryMode::ProjectOnly) {
+            if (m_currentProjectId.has_value() && *m_currentProjectId > 0) {
+                savedToMemory = (m_memory->upsertChatCheckpoint(
+                                     QStringLiteral("project"), m_currentProjectId, m_currentChatId, m_currentChatTitle, m_compactionSummary) > 0);
+                savedMemoryScope = QStringLiteral("project");
+            }
+        } else if (memMode == MemoryMode::GlobalAndProject) {
+            if (m_currentProjectId.has_value() && *m_currentProjectId > 0) {
+                savedToMemory = (m_memory->upsertChatCheckpoint(
+                                     QStringLiteral("project"), m_currentProjectId, m_currentChatId, m_currentChatTitle, m_compactionSummary) > 0);
+                savedMemoryScope = QStringLiteral("project");
+            } else {
+                savedToMemory = (m_memory->upsertChatCheckpoint(
+                                     QStringLiteral("global"), std::nullopt, m_currentChatId, m_currentChatTitle, m_compactionSummary) > 0);
+                savedMemoryScope = QStringLiteral("global");
+            }
+        } else if (memMode == MemoryMode::GlobalOnly) {
+            savedToMemory = (m_memory->upsertChatCheckpoint(
+                                 QStringLiteral("global"), std::nullopt, m_currentChatId, m_currentChatTitle, m_compactionSummary) > 0);
+            savedMemoryScope = QStringLiteral("global");
+        }
+        // MemoryMode::Off -> strictly zero leakage to global or project memory
+    }
+
+    const int afterTokens = estimateFullPayloadTokens();
+
+    QJsonObject meta;
+    meta.insert(QStringLiteral("beforeTokens"), beforeTokens);
+    meta.insert(QStringLiteral("afterTokens"), afterTokens);
+    meta.insert(QStringLiteral("savedToMemory"), savedToMemory);
+    meta.insert(QStringLiteral("memoryScope"), savedMemoryScope);
+    meta.insert(QStringLiteral("manual"), manual);
+    meta.insert(QStringLiteral("forced"), forcedFallback);
+    meta.insert(QStringLiteral("compactionNumber"), m_compactionCount);
+
+    MessageRecord dividerMsg;
+    dividerMsg.chatId = m_currentChatId;
+    dividerMsg.role = QStringLiteral("compaction");
+    dividerMsg.content = m_compactionSummary;
+    dividerMsg.segmentsJson = QString::fromUtf8(QJsonDocument(meta).toJson(QJsonDocument::Compact));
+    dividerMsg.status = QStringLiteral("done");
+
+    // Camada 2: Atomic SQLite commit (compaction_summary + compacted_before_message_id + context_tokens_used + visual divider)
+    if (m_currentChatId > 0) {
+        dividerMsg.id = m_db->commitCompactionAtomic(
+            m_currentChatId,
+            m_compactedBeforeMessageId,
+            m_compactionSummary,
+            m_compactionCount,
+            afterTokens,
+            dividerMsg);
+    }
+    m_messageModel->appendMessage(dividerMsg, false);
+
+    // Immediately drop context usage bar to post-compaction real active payload size
+    m_lastPromptTokens = 0;
+    m_lastCompletionTokens = 0;
+    m_serverBaseContextTokens = 0;
+    m_unmeasuredDeltaTokens = 0;
+    m_streamedTurnChars = 0;
+    m_usedContextTokens = afterTokens;
+    m_turnBaseTokens = afterTokens;
+    m_contextUsageIsExact = false;
+    emit contextUsageChanged();
+
+    qInfo().noquote() << QStringLiteral("[AutoCompact] persisted chatId=%1 cutoffMsgId=%2 beforeTokens=%3 newTokens=%4 savedToMemory=%5 forced=%6")
+                             .arg(m_currentChatId)
+                             .arg(m_compactedBeforeMessageId)
+                             .arg(beforeTokens)
+                             .arg(afterTokens)
+                             .arg(savedToMemory ? 1 : 0)
+                             .arg(forcedFallback ? 1 : 0);
+
+    emit contextCompacted(beforeTokens, afterTokens, savedToMemory, forcedFallback);
+    emit scrollToBottomRequested();
+
+    const bool hasContinuation = (m_pendingContinuation.isActive()
+                                  && m_pendingContinuation.generation == gen
+                                  && m_pendingContinuation.chatId == m_currentChatId);
+
+    if (!hasContinuation) {
+        // Manual compaction: fire-and-forget /v1/trim and return cleanly to Idle
+        if (m_llm) {
+            m_llm->trimVram(/*silent=*/true);
+        }
+        m_isCompacting = false;
+        m_compactionStatusText.clear();
+        emit compactionStateChanged();
+        setTurnPhase(TurnPhase::Idle);
+        scheduleDrainQueuedMessage();
+        return;
+    }
+
+    // Continuation guaranteed: fire bounded POST /v1/trim (max 450ms, never blocks/aborts on failure)
+    // and ALWAYS dispatch resumePendingContinuation(gen) via Qt::QueuedConnection!
+    // Note: m_isGenerating stays true throughout so the Stop button never flickers.
+    QPointer<AppController> guard(this);
+    auto scheduleResume = [guard, gen]() {
+        if (!guard) return;
+        QMetaObject::invokeMethod(guard.data(), [guard, gen]() {
+            if (!guard) return;
+            guard->resumePendingContinuation(gen);
+        }, Qt::QueuedConnection);
+    };
+
+    if (m_llm) {
+        m_llm->trimVramBounded(450, scheduleResume);
+    } else {
+        scheduleResume();
+    }
+}
+
+void AppController::resumePendingContinuation(uint64_t gen)
+{
+    if (gen != m_compactionGeneration || m_stopRequested.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (!m_pendingContinuation.isActive() || m_pendingContinuation.generation != gen
+        || m_pendingContinuation.chatId != m_currentChatId) {
+        if (m_isCompacting) {
+            m_isCompacting = false;
+            m_compactionStatusText.clear();
+            emit compactionStateChanged();
+        }
+        setTurnPhase(TurnPhase::Idle);
+        return;
+    }
+
+    const PendingContinuation cont = m_pendingContinuation;
+    m_pendingContinuation.clear();
+
+    // Clear compacting banner right as streaming begins; m_isGenerating stays true with zero flicker!
+    m_isCompacting = false;
+    m_compactionStatusText.clear();
+    emit compactionStateChanged();
+
+    if (cont.kind == PendingContinuation::Kind::ResumeUserTurn) {
+        qInfo().noquote() << QStringLiteral("[AutoCompact] resuming user turn chatId=%1 userMsgId=%2")
+                                 .arg(cont.chatId)
+                                 .arg(cont.userMessageId);
+        dispatchLlmTurnAfterPreflight();
+    } else if (cont.kind == PendingContinuation::Kind::ResumeAgentStep) {
+        qInfo().noquote() << QStringLiteral("[AutoCompact] resuming agent step chatId=%1 stepIndex=%2")
+                                 .arg(cont.chatId)
+                                 .arg(cont.stepIndex);
+        // Seamlessly open continuation streaming assistant bubble below the divider and resume the agent loop
+        MessageRecord contMsg;
+        contMsg.chatId = m_currentChatId;
+        contMsg.role = QStringLiteral("assistant");
+        contMsg.status = QStringLiteral("streaming");
+        contMsg.id = m_db->insertMessage(contMsg);
+        m_streamingRow = m_messageModel->appendMessage(contMsg, true);
+
+        m_accumulatedToolStates.clear();
+        m_accumulatedSources.clear();
+        m_activeSegments.clear();
+        m_openReasoningSegmentIdx = -1;
+        m_openTextSegmentIdx = -1;
+        m_needContentStepBreak = false;
+        m_needReasoningStepBreak = false;
+        m_pendingReasoningDelta.clear();
+        m_pendingContentDelta.clear();
+        m_checkpointDirty = false;
+        m_streamedTurnChars = 0;
+        m_lastRepetitionCheckChars = 0;
+        m_turnBaseTokens = m_usedContextTokens;
+        m_midTurnCompactedSinceLastStep = true;
+
+        setTurnPhase(TurnPhase::Streaming);
+        m_streamFlushTimer.start();
+        m_dbCheckpointTimer.start();
+        emit scrollToBottomRequested();
+
+        sendAgentFollowUp();
+    }
+}
+
+QString AppController::buildSystemPrompt() const
+{
     // Lean system prompt tuned for Qwen4-35B-A3B
     QString sysPrompt = QStringLiteral(
         "Você é o assistente DFDX047 rodando localmente (CachyOS Linux / Basalt-Ada Qwen4-35B-A3B). "
-        "Seja direto, preciso e honesto; responda no idioma do usuário (português por padrão).");
+        "Seja preciso e honesto; responda no idioma do usuário (português por padrão).");
+
+    if (m_settings && m_settings->directStyleNoEmoji()) {
+        sysPrompt += QStringLiteral(
+            "\nEstilo: responda de forma direta, séria, clara e técnica, explicando tudo o que for necessário sem enchimento. "
+            "Organize a resposta com parágrafos, títulos e listas com quebras de linha limpas. "
+            "Evite emojis decorativos (use texto e estrutura, salvo se o usuário pedir explicitamente).");
+    }
+
+    if (m_currentArtifactsEnabled) {
+        sysPrompt += QStringLiteral(
+            "\nArtefatos: para criar ou iterar interfaces/protótipos (html, react, qml), SVGs, tabelas CSV ou documentos Markdown, "
+            "use a ferramenta artifact (create/update/patch; prefira patch para ajustes incrementais). "
+            "Para entregar arquivos reais (.html, .svg, .png, .md, .csv, .zip, .pdf, .docx, .xlsx), use export_file.");
+    }
+
+    if (m_currentMarkdownSummaryEnabled) {
+        const QString targetPath = m_artifacts
+            ? m_artifacts->canonicalSessionSummaryPath(m_currentChatId)
+            : QStringLiteral("RESUMO_SESSAO.md");
+        sysPrompt += QStringLiteral(
+            "\n[RESUMO .MD DA SESSÃO ATIVO]: Ao concluir sua tarefa ou gerar um resumo/relatório estruturado, "
+            "salve e atualize o arquivo único de sessão chamando `artifact` com `action=\"create\"`, `kind=\"markdown\"`, `session_summary=true` "
+            "(isso atualiza sempre o mesmo arquivo `%1` na pasta ativa sem criar duplicatas). "
+            "Só informe `file_path` diferente (ex.: `README.md`, `RELEASE_PT.md`, `RELEASE_EN.md`) quando o usuário pedir explicitamente arquivos `.md` específicos ou separados (como README ou release em vários idiomas para Git).")
+            .arg(targetPath);
+    } else if (m_mdSummaryToggledDuringTurn) {
+        sysPrompt += QStringLiteral(
+            "\n[RESUMO .MD DA SESSÃO DESLIGADO]: O usuário desativou o resumo automático em .md neste turno. "
+            "NÃO crie nem atualize `RESUMO_SESSAO.md` automaticamente (responda normalmente no chat, salvo se o usuário pedir explicitamente um arquivo).");
+    }
 
     if (m_currentExecutionMode == QStringLiteral("plan")) {
         sysPrompt += QStringLiteral(
-            " [MODO PLANO]: Primeiro investigue com ferramentas de leitura (read_file/list_dir/search_text), apresente um plano claro e objetivo ao usuário e peça confirmação antes de editar arquivos ou executar comandos no shell.");
+            "\n[MODO PLANO]: Primeiro investigue com ferramentas de leitura (read_file/list_dir/search_text), apresente um plano claro e objetivo ao usuário e peça confirmação antes de editar arquivos ou executar comandos no shell.");
     } else if (m_currentExecutionMode == QStringLiteral("agent")) {
         sysPrompt += QStringLiteral(
-            " [MODO AGENTE AUTÔNOMO SEM LIMITAÇÕES]: Você tem acesso completo e irrestrito ao terminal bash (run_shell) e ao sistema de arquivos do PC, sem limite de passos nem de tempo. Use as ferramentas diretamente quantas vezes precisar para investigar, editar, compilar, instalar e executar comandos até concluir a tarefa por completo, sem inventar saídas.");
+            "\n[MODO AGENTE AUTÔNOMO]: Você tem acesso direto ao terminal bash (run_shell) e ao sistema de arquivos do PC. "
+            "Use as ferramentas com objetividade para investigar, editar, compilar e verificar resultados reais sem inventar saídas. "
+            "Em turnos com múltiplas ferramentas, não repita saudações, status ou a resposta inicial ao usuário a cada etapa intermediária; "
+            "nunca narre ou simule saídas de comandos/arquivos em texto sem realmente chamar a ferramenta correspondente; "
+            "avance diretamente nas ações e apresente o resumo final somente ao concluir.");
     }
 
     if (m_currentProjectId.has_value()) {
@@ -773,26 +3409,54 @@ QJsonArray AppController::buildApiMessages() const
     const MemoryMode memMode = memoryModeFromString(m_currentMemoryMode);
     sysPrompt += m_memory->formatPromptBlock(memMode, m_currentProjectId);
 
+    if (!m_turnArtifactNotices.isEmpty()) {
+        sysPrompt += m_turnArtifactNotices;
+    }
+
+    return sysPrompt;
+}
+
+QJsonArray AppController::buildApiMessages(bool forTokenEstimation, int64_t excludeFromMessageId) const
+{
+    QJsonArray arr;
+
+    const QString sysPrompt = buildSystemPrompt();
     arr.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("system")},
                            {QStringLiteral("content"), sysPrompt}});
 
-    // Enforce effective context window budget (m_currentContextLimit) keeping system + newest turns
-    const int reserveOut = (m_settings->maxTokens() > 0)
-        ? qMin(m_settings->maxTokens(), m_currentContextLimit / 3)
-        : 4096;
-    const int inputBudgetTokens = qMax(1024, m_currentContextLimit - reserveOut);
-    int usedTokens = static_cast<int>(sysPrompt.size() / 4) + 32;
+    // Enforce effective context window budget (hardContextLimit) keeping system + anchor + newest post-compaction turns
+    const int inputBudgetTokens = hardContextLimit();
+    int usedTokens = LlmClient::approxTokensForChars(sysPrompt.size()) + 32;
+
+    const bool hasAnchor = !m_compactionSummary.trimmed().isEmpty();
+    QString anchorText;
+    if (hasAnchor) {
+        anchorText = QStringLiteral("[Resumo de Continuidade — Contexto Compactado #%1]\n\n%2")
+                         .arg(qMax(1, m_compactionCount))
+                         .arg(m_compactionSummary.trimmed());
+        usedTokens += LlmClient::approxTokensForChars(anchorText.size()) + 32;
+    }
 
     const bool localSrv = m_settings->isLocalHostConnection();
-    const bool preserveReasoning = (m_currentEffort != QStringLiteral("off") && m_currentEffort != QStringLiteral("none"));
+    // Do NOT re-inject giant historical reasoning_content from already-completed turns!
+    // Active multi-step tool reasoning is preserved in m_activeTurnConversation (after last user msg),
+    // matching Qwen4's native preserve_thinking=False protocol and preventing 100k+ token thinking bloat & loops.
     const int count = m_messageModel->rowCount();
     QVector<QJsonObject> historyReversed;
     for (int i = count - 1; i >= 0; --i) {
         if (i == m_streamingRow) continue;
         const auto m = m_messageModel->recordAt(i);
         if (m.role != QStringLiteral("user") && m.role != QStringLiteral("assistant")) continue;
+        if (excludeFromMessageId > 0 && m.id >= excludeFromMessageId) continue;
+        if (m_compactedBeforeMessageId > 0 && m.id <= m_compactedBeforeMessageId) break;
 
-        const int estMsgTokens = static_cast<int>((m.content.size() + (preserveReasoning ? m.reasoningContent.size() : 0)) / 4) + 16;
+        const QJsonArray att = QJsonDocument::fromJson(m.attachmentsJson.toUtf8()).array();
+        const QString effectiveContent = (m.role == QStringLiteral("assistant"))
+            ? formatHistoricalAssistantContent(m)
+            : m.content;
+        const int estMsgTokens = LlmClient::approxTokensForChars(effectiveContent.size())
+            + (att.isEmpty() ? 0 : estimateAttachmentListTokens(att))
+            + 16;
         if (!historyReversed.isEmpty() && (usedTokens + estMsgTokens > inputBudgetTokens)) {
             break;
         }
@@ -800,33 +3464,155 @@ QJsonArray AppController::buildApiMessages() const
 
         QJsonObject msgObj;
         msgObj.insert(QStringLiteral("role"), m.role);
-        const QJsonArray att = QJsonDocument::fromJson(m.attachmentsJson.toUtf8()).array();
         if (m.role == QStringLiteral("user") && !att.isEmpty()) {
-            msgObj.insert(QStringLiteral("content"), LlmClient::buildMultimodalContent(m.content, att, localSrv));
+            if (LlmClient::hasMultimodalAttachments(att)) {
+                if (forTokenEstimation) {
+                    QJsonArray estParts;
+                    for (const auto& item : att) {
+                        const QString k = item.toObject().value(QStringLiteral("kind")).toString();
+                        if (k == QStringLiteral("image")) {
+                            estParts.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("image_url")}});
+                        } else if (k == QStringLiteral("video")) {
+                            estParts.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("video_url")}});
+                        }
+                    }
+                    const QString txt = LlmClient::formatAttachmentsForPrompt(m.content, att);
+                    if (!txt.isEmpty()) {
+                        estParts.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
+                                                    {QStringLiteral("text"), txt}});
+                    }
+                    msgObj.insert(QStringLiteral("content"), estParts);
+                } else {
+                    msgObj.insert(QStringLiteral("content"), LlmClient::buildMultimodalContent(m.content, att, localSrv));
+                }
+            } else {
+                msgObj.insert(QStringLiteral("content"), LlmClient::formatAttachmentsForPrompt(m.content, att));
+            }
         } else {
-            msgObj.insert(QStringLiteral("content"), m.content);
-        }
-        if (m.role == QStringLiteral("assistant") && preserveReasoning && !m.reasoningContent.isEmpty()) {
-            msgObj.insert(QStringLiteral("reasoning_content"), m.reasoningContent);
+            msgObj.insert(QStringLiteral("content"), effectiveContent);
         }
         historyReversed.append(msgObj);
     }
 
+    if (hasAnchor) {
+        QString nextRole;
+        if (!historyReversed.isEmpty()) {
+            nextRole = historyReversed.last().value(QStringLiteral("role")).toString();
+        } else if (!m_activeTurnConversation.isEmpty()) {
+            nextRole = m_activeTurnConversation.at(0).toObject().value(QStringLiteral("role")).toString();
+        }
+
+        if (nextRole.isEmpty()) {
+            anchorText += QStringLiteral("\n\nContinue imediatamente a execução da tarefa a partir do estado atual descrito acima.");
+            arr.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                                   {QStringLiteral("content"), anchorText}});
+        } else if (nextRole == QStringLiteral("user")) {
+            arr.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                                   {QStringLiteral("content"), anchorText}});
+            arr.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("assistant")},
+                                   {QStringLiteral("content"), QStringLiteral("Contexto anterior consolidado a partir do resumo acima. Seguindo a partir deste ponto.")}});
+        } else {
+            // Next message is assistant (e.g. preserved mid-turn assistant(tool_calls) -> tool(result))
+            arr.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                                   {QStringLiteral("content"), anchorText}});
+        }
+    }
+
     for (int i = historyReversed.size() - 1; i >= 0; --i) {
         arr.append(historyReversed.at(i));
+    }
+    if (m_hardCapPayloadTokens > 0) {
+        const MemoryMode memMode = memoryModeFromString(m_currentMemoryMode);
+        const QJsonArray tools = ToolRegistry::schemasFor(
+            m_currentAgentMode,
+            m_currentWebSearch,
+            memMode != MemoryMode::Off,
+            m_currentArtifactsEnabled || m_currentMarkdownSummaryEnabled);
+        arr = LlmClient::enforceContextCeiling(arr, tools, m_hardCapPayloadTokens);
     }
     return arr;
 }
 
 void AppController::stopGeneration()
 {
+    if (!m_isGenerating && !m_isCompacting && m_turnPhase == TurnPhase::Idle
+        && !m_pendingContinuation.isActive() && m_streamingRow < 0
+        && !m_llm->isStreaming() && !m_llm->isCompactionRequestActive() && !m_agent->isBusy()) {
+        return;
+    }
+
+    m_stopRequested.store(true, std::memory_order_release);
+    ++m_compactionGeneration;
+    m_pendingContinuation.clear();
+    m_streamFlushTimer.stop();
+    m_dbCheckpointTimer.stop();
+
+    // Preserve every already-received token before aborting
+    flushStreamingBuffers(false);
+
+    // Cancel active subprocesses (PGID SIGTERM -> async SIGKILL), web replies, SSE stream, trim & compaction call
     m_agent->reset();
     m_llm->abort();
+    m_llm->abortCompaction();
+    m_llm->abortTrim();
+
+    if (m_streamingRow >= 0 && m_streamingRow < m_messageModel->rowCount()) {
+        // Mark any still-running tool calls as interrupted
+        bool toolsUpdated = false;
+        for (auto& st : m_accumulatedToolStates) {
+            if (st.status == QStringLiteral("running") || st.status == QStringLiteral("awaiting_approval")) {
+                st.status = QStringLiteral("interrupted");
+                st.summary = QStringLiteral("Interrompido pelo usuário");
+                toolsUpdated = true;
+            }
+        }
+        if (toolsUpdated) {
+            m_messageModel->setToolCallsJson(
+                m_streamingRow,
+                QString::fromUtf8(QJsonDocument(ToolRegistry::toJsonArray(m_accumulatedToolStates)).toJson(QJsonDocument::Compact)));
+        }
+
+        MessageRecord rec = m_messageModel->recordAt(m_streamingRow);
+        closeOpenTextAndReasoningSegments();
+        rec.segmentsJson = serializeActiveSegments();
+        m_messageModel->setSegmentsJson(m_streamingRow, rec.segmentsJson);
+        rec.elapsedMs = m_liveElapsedMs;
+        rec.tokPerSec = m_liveTokPerSec;
+        rec.status = QStringLiteral("interrupted");
+        m_db->updateMessage(rec);
+        m_messageModel->finishStreaming(
+            m_streamingRow,
+            rec.promptTokens,
+            rec.completionTokens,
+            m_liveTokPerSec,
+            m_liveElapsedMs,
+            QStringLiteral("interrupted"));
+    }
+
+    const bool wasCompacting = m_isCompacting;
+    m_streamingRow = -1;
+    m_isCompacting = false;
+    m_compactionStatusText.clear();
+    m_activeTurnConversation = QJsonArray();
+    m_midTurnCompactedSinceLastStep = false;
+    m_pendingReasoningDelta.clear();
+    m_pendingContentDelta.clear();
+    m_checkpointDirty = false;
+    clearAgentPauseState();
+    if (m_activity) m_activity->setAgentIdle();
+
+    if (wasCompacting) {
+        emit compactionStateChanged();
+    }
+    emit liveMetricsChanged();
+    setTurnPhase(TurnPhase::Idle);
+    recomputeContextEstimate(true);
 }
 
 void AppController::regenerateLast()
 {
-    if (m_isGenerating || m_messageModel->rowCount() == 0) return;
+    if (m_isGenerating || m_isCompacting || m_messageModel->rowCount() == 0) return;
+    clearAgentPauseState();
     const int lastRow = m_messageModel->rowCount() - 1;
     const auto lastMsg = m_messageModel->recordAt(lastRow);
     if (lastMsg.role == QStringLiteral("assistant")) {
@@ -834,13 +3620,23 @@ void AppController::regenerateLast()
         m_messageModel->removeFromRow(lastRow);
     }
     if (m_messageModel->rowCount() > 0) {
-        startLlmTurn();
+        int64_t pendingUserId = 0;
+        for (int i = m_messageModel->rowCount() - 1; i >= 0; --i) {
+            const auto rec = m_messageModel->recordAt(i);
+            if (rec.role == QStringLiteral("user")) {
+                pendingUserId = rec.id;
+                break;
+            }
+        }
+        recomputeContextEstimate(false);
+        startLlmTurn(pendingUserId);
     }
 }
 
 void AppController::editAndResend(qint64 messageId, const QString& newText)
 {
-    if (m_isGenerating) return;
+    if (m_isGenerating || m_isCompacting) return;
+    clearAgentPauseState();
     const int row = m_messageModel->findRowById(messageId);
     if (row < 0) return;
     MessageRecord rec = m_messageModel->recordAt(row);
@@ -849,22 +3645,181 @@ void AppController::editAndResend(qint64 messageId, const QString& newText)
     m_db->deleteMessagesAfter(m_currentChatId, messageId);
     m_messageModel->updateMessageRecord(row, rec);
     m_messageModel->removeFromRow(row + 1);
-    startLlmTurn();
+    if (m_compactedBeforeMessageId >= messageId) {
+        m_compactedBeforeMessageId = 0;
+        m_compactionSummary.clear();
+        m_db->updateChatCompaction(m_currentChatId, 0, QString(), m_compactionCount);
+        emit compactionStateChanged();
+    }
+    m_serverBaseContextTokens = 0;
+    m_unmeasuredDeltaTokens = 0;
+    m_lastPromptTokens = 0;
+    m_lastCompletionTokens = 0;
+    m_activeTurnConversation = QJsonArray();
+    recomputeContextEstimate(true);
+    startLlmTurn(rec.role == QStringLiteral("user") ? rec.id : 0);
 }
 
-void AppController::recomputeContextEstimate()
+int AppController::estimateAttachmentListTokens(const QJsonArray& attachments) const
 {
-    qint64 chars = 0;
-    for (int i = 0; i < m_messageModel->rowCount(); ++i) {
-        const auto m = m_messageModel->recordAt(i);
-        chars += m.content.size() + m.reasoningContent.size();
-        if (m.promptTokens > 0 && i == m_messageModel->rowCount() - 1) {
-            m_estimatedContextTokens = m.promptTokens + m.completionTokens;
-            emit contextUsageChanged();
-            return;
+    int tok = 0;
+    for (const auto& item : attachments) {
+        const QJsonObject obj = item.toObject();
+        const QString kind = obj.value(QStringLiteral("kind")).toString();
+        if (kind == QStringLiteral("video")) {
+            tok += 1536;
+        } else if (kind == QStringLiteral("image")) {
+            tok += 512;
+        } else if (kind == QStringLiteral("folder")) {
+            const QString path = obj.value(QStringLiteral("path")).toString();
+            tok += approxTokensForChars(path.size() + 120);
+        } else if (kind == QStringLiteral("file")) {
+            const QString attachMode = obj.value(QStringLiteral("attachMode")).toString();
+            const QString path = obj.value(QStringLiteral("path")).toString();
+            if (attachMode == QStringLiteral("content")) {
+                const QString content = obj.value(QStringLiteral("content")).toString();
+                const qint64 chars = !content.isEmpty()
+                    ? content.size()
+                    : obj.value(QStringLiteral("sizeBytes")).toVariant().toLongLong();
+                tok += approxTokensForChars(chars + path.size() + 80);
+            } else {
+                tok += approxTokensForChars(path.size() + 120);
+            }
+        } else {
+            tok += 512;
         }
     }
-    m_estimatedContextTokens = static_cast<int>(chars / 4);
+    return tok;
+}
+
+int AppController::estimateFullPayloadTokens() const
+{
+    const int rowCount = m_messageModel->rowCount();
+    if (rowCount == 0 && m_pendingAttachmentTokens == 0 && m_compactionSummary.trimmed().isEmpty()) {
+        return 0;
+    }
+
+    // Estimate the EXACT next payload that will be sent to /v1/chat/completions:
+    // system prompt + memories + compaction summary anchor + post-compaction messages
+    // + active turn conversation (ONLY while generating or paused; NEVER double-counting m_streamingRow or old toolCallsJson!)
+    QJsonArray payload = buildApiMessages(/*forTokenEstimation=*/true);
+    if (m_isGenerating || m_agentPaused) {
+        for (const auto& item : m_activeTurnConversation) {
+            payload.append(item);
+        }
+    }
+
+    const MemoryMode memMode = memoryModeFromString(m_currentMemoryMode);
+    const QJsonArray tools = ToolRegistry::schemasFor(
+        m_currentAgentMode,
+        m_currentWebSearch,
+        memMode != MemoryMode::Off,
+        m_currentArtifactsEnabled || m_currentMarkdownSummaryEnabled);
+
+    return LlmClient::estimatePayloadTokens(payload, tools) + m_pendingAttachmentTokens;
+}
+
+void AppController::calibrateFromServerUsage(int promptTokens, int completionTokens)
+{
+    if (promptTokens <= 0 && completionTokens <= 0) return;
+
+    // Direct replacement (NEVER += promptTokens): prompt_tokens already represents the entire window of that request
+    m_lastPromptTokens = promptTokens;
+    m_lastCompletionTokens = completionTokens;
+    const int total = promptTokens + completionTokens;
+    m_serverBaseContextTokens = total;
+    m_unmeasuredDeltaTokens = 0;
+    m_streamedTurnChars = 0;
+    m_turnBaseTokens = total;
+    m_usedContextTokens = total + m_pendingAttachmentTokens;
+    m_contextUsageIsExact = (m_pendingAttachmentTokens == 0);
+
+    if (m_currentChatId > 0) {
+        m_db->updateChatContextUsage(m_currentChatId, m_lastPromptTokens, m_lastCompletionTokens, total);
+    }
+    emit contextUsageChanged();
+}
+
+void AppController::recomputeContextEstimate(bool persistToDb)
+{
+    const int rowCount = m_messageModel->rowCount();
+    if (rowCount == 0 && m_pendingAttachmentTokens == 0 && m_compactionSummary.trimmed().isEmpty()) {
+        m_usedContextTokens = 0;
+        m_lastPromptTokens = 0;
+        m_lastCompletionTokens = 0;
+        m_serverBaseContextTokens = 0;
+        m_unmeasuredDeltaTokens = 0;
+        m_contextUsageIsExact = false;
+        if (persistToDb && m_currentChatId > 0) {
+            m_db->updateChatContextUsage(m_currentChatId, 0, 0, 0);
+        }
+        emit contextUsageChanged();
+        return;
+    }
+
+    // Scan post-compaction messages backwards for the latest exact server usage calibration
+    int latestMsgServerTotal = 0;
+    int latestPrompt = 0;
+    int latestComp = 0;
+    int unmeasuredDelta = 0;
+    bool hasLaterUnmeasuredMsgs = false;
+
+    for (int i = rowCount - 1; i >= 0; --i) {
+        const auto m = m_messageModel->recordAt(i);
+        if (m.role == QStringLiteral("compaction")) {
+            break;
+        }
+        if (m_compactedBeforeMessageId > 0 && m.id <= m_compactedBeforeMessageId) {
+            break;
+        }
+        if (m.role == QStringLiteral("assistant") && m.status == QStringLiteral("done")
+            && (m.promptTokens > 0 || m.completionTokens > 0)) {
+            latestMsgServerTotal = m.promptTokens + m.completionTokens;
+            latestPrompt = m.promptTokens;
+            latestComp = m.completionTokens;
+            break;
+        }
+        if (m.role == QStringLiteral("user") || m.role == QStringLiteral("assistant")) {
+            if (!m.content.isEmpty()
+                || (!m.attachmentsJson.isEmpty() && m.attachmentsJson != QStringLiteral("[]"))) {
+                hasLaterUnmeasuredMsgs = true;
+                const QJsonArray att = QJsonDocument::fromJson(m.attachmentsJson.toUtf8()).array();
+                unmeasuredDelta += approxTokensForChars(m.content.size())
+                    + (att.isEmpty() ? 0 : estimateAttachmentListTokens(att))
+                    + 12;
+            }
+        }
+    }
+
+    const int fullEst = estimateFullPayloadTokens();
+
+    if (latestMsgServerTotal > 0 && !hasLaterUnmeasuredMsgs && m_pendingAttachmentTokens == 0) {
+        m_usedContextTokens = latestMsgServerTotal;
+        m_lastPromptTokens = latestPrompt;
+        m_lastCompletionTokens = latestComp;
+        m_serverBaseContextTokens = latestMsgServerTotal;
+        m_unmeasuredDeltaTokens = 0;
+        m_contextUsageIsExact = (latestPrompt > 0);
+    } else if (latestMsgServerTotal > 0) {
+        m_usedContextTokens = latestMsgServerTotal + unmeasuredDelta + m_pendingAttachmentTokens;
+        m_lastPromptTokens = latestPrompt;
+        m_lastCompletionTokens = latestComp;
+        m_serverBaseContextTokens = latestMsgServerTotal;
+        m_unmeasuredDeltaTokens = unmeasuredDelta;
+        m_contextUsageIsExact = false;
+    } else {
+        // Fresh chat, right after compaction, or previous turn failed without server usage -> use exact active payload estimate
+        m_usedContextTokens = fullEst;
+        m_serverBaseContextTokens = 0;
+        m_unmeasuredDeltaTokens = 0;
+        m_lastPromptTokens = 0;
+        m_lastCompletionTokens = 0;
+        m_contextUsageIsExact = false;
+    }
+
+    if (persistToDb && m_currentChatId > 0) {
+        m_db->updateChatContextUsage(m_currentChatId, m_lastPromptTokens, m_lastCompletionTokens, m_usedContextTokens);
+    }
     emit contextUsageChanged();
 }
 

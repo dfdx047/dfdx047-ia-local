@@ -168,7 +168,7 @@ Item {
 
                 ColumnLayout {
                     id: settingsCol
-                    width: Math.min(Math.max(0, geralScroll.width - 40), 860)
+                    width: Math.min(Math.max(0, geralScroll.width - 40), 1180)
                     x: Math.max(20, (geralScroll.width - width) / 2)
                     y: 20
                     spacing: 14
@@ -213,12 +213,245 @@ Item {
                                     currentIndex: Math.max(0, model.indexOf(settings.defaultEffort))
                                     onActivated: function(idx) { settings.defaultEffort = model[idx] }
                                 }
+
+                                Label { text: "Limite de passos do Agente por turno:"; color: Theme.textSecondary; font.pixelSize: 12; Layout.alignment: Qt.AlignTop; topPadding: 6 }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        UiSwitch {
+                                            id: stepLimitSwitch
+                                            objectName: "agentStepLimitSwitch"
+                                            text: "Limitar passos por turno"
+                                            checked: settings.agentStepLimitEnabled
+                                            onToggled: {
+                                                if (checked && settings.agentMaxSteps <= 0) {
+                                                    settings.agentMaxSteps = 25;
+                                                }
+                                                settings.agentStepLimitEnabled = checked;
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            objectName: "agentStepLimitUnlimitedBadge"
+                                            visible: !settings.agentStepLimitEnabled
+                                            Layout.preferredHeight: 20
+                                            Layout.preferredWidth: unlimitedBadgeLbl.implicitWidth + 14
+                                            radius: 10
+                                            color: Theme.accentMuted
+                                            border.color: Theme.accentBorder
+                                            border.width: 1
+
+                                            Label {
+                                                id: unlimitedBadgeLbl
+                                                anchors.centerIn: parent
+                                                text: "Ilimitado"
+                                                color: Theme.accentText
+                                                font.pixelSize: 10
+                                                font.weight: Font.DemiBold
+                                            }
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+                                    }
+
+                                    DarkSpinBox {
+                                        id: agentMaxStepsSpin
+                                        objectName: "agentMaxStepsSpinBox"
+                                        Layout.fillWidth: true
+                                        enabled: settings.agentStepLimitEnabled
+                                        opacity: enabled ? 1.0 : 0.45
+                                        from: 0
+                                        to: 500
+                                        stepSize: 5
+                                        editable: true
+                                        value: settings.agentMaxSteps
+                                        textFromValue: function(value, locale) { return value <= 0 ? "Ilimitado" : (value + " passos"); }
+                                        valueFromText: function(text, locale) {
+                                            var t = text.trim().toLowerCase();
+                                            if (t === "ilimitado" || t === "0" || t === "") return 0;
+                                            var n = parseInt(t, 10);
+                                            return isNaN(n) ? 25 : n;
+                                        }
+                                        onValueModified: settings.agentMaxSteps = value
+                                    }
+                                }
+
+                                Label { text: "Timeout padrão de comando shell:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                DarkSpinBox {
+                                    Layout.fillWidth: true
+                                    from: 0
+                                    to: 3600
+                                    stepSize: 15
+                                    editable: true
+                                    value: settings.agentShellTimeoutSec
+                                    textFromValue: function(value, locale) { return value <= 0 ? "Ilimitado" : (value + " s"); }
+                                    valueFromText: function(text, locale) {
+                                        var t = text.trim().toLowerCase();
+                                        if (t === "ilimitado" || t === "0" || t === "") return 0;
+                                        var n = parseInt(t, 10);
+                                        return isNaN(n) ? 60 : n;
+                                    }
+                                    onValueModified: settings.agentShellTimeoutSec = value
+                                }
+
+                                Label { text: "Limite para anexar texto como Conteúdo:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                DarkSpinBox {
+                                    objectName: "inlineFileMaxKbSpinBox"
+                                    Layout.fillWidth: true
+                                    from: 4
+                                    to: 2048
+                                    stepSize: 16
+                                    editable: true
+                                    value: settings.inlineFileMaxKb
+                                    textFromValue: function(value, locale) { return value + " KiB"; }
+                                    valueFromText: function(text, locale) {
+                                        var t = text.trim().toLowerCase();
+                                        var n = parseInt(t, 10);
+                                        return isNaN(n) ? 64 : n;
+                                    }
+                                    onValueModified: settings.inlineFileMaxKb = value
+                                }
                             }
 
                             UiCheckBox {
                                 text: "Manter Pesquisa Web Nativa ativada por padrão em novos chats"
                                 checked: settings.defaultWebSearch
                                 onToggled: settings.defaultWebSearch = checked
+                            }
+
+                            UiCheckBox {
+                                text: "Estilo direto e sem emojis (tom técnico e objetivo no system prompt)"
+                                checked: settings.directStyleNoEmoji
+                                onToggled: settings.directStyleNoEmoji = checked
+                            }
+
+                            UiCheckBox {
+                                text: "Abrir painel lateral automaticamente durante ações de código e artefatos"
+                                checked: settings.autoOpenInspector
+                                onToggled: settings.autoOpenInspector = checked
+                            }
+
+                            UiCheckBox {
+                                text: "Habilitar ferramentas de Artefatos versionados e Exportação de arquivos"
+                                checked: settings.artifactsEnabled
+                                onToggled: settings.artifactsEnabled = checked
+                            }
+
+                            UiCheckBox {
+                                text: "Ativar Resumo .md de sessão (RESUMO_SESSAO.md) por padrão em novos chats"
+                                checked: settings.defaultMarkdownSummary
+                                onToggled: settings.defaultMarkdownSummary = checked
+                            }
+                        }
+                    }
+
+                    // Auto-Compact & Hard Context Ceiling Card
+                    GlassSurface {
+                        objectName: "autoCompactSettingsCard"
+                        variant: "card"
+                        Layout.fillWidth: true
+                        implicitHeight: autoCompactCol.implicitHeight + 28
+
+                        ColumnLayout {
+                            id: autoCompactCol
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                            anchors.margins: 14
+                            spacing: 10
+
+                            RowLayout {
+                                spacing: 8
+                                AppIcon { name: "layers"; size: Theme.iconSm; color: Theme.accent }
+                                Label { text: "Auto-Compact & Limite de Contexto"; color: Theme.textPrimary; font.weight: Font.DemiBold; font.pixelSize: 14 }
+                            }
+
+                            UiSwitch {
+                                id: autoCompactSwitch
+                                objectName: "autoCompactEnabledSwitch"
+                                text: "Compactar contexto automaticamente antes de atingir o limite"
+                                checked: settings.autoCompactEnabled
+                                onToggled: settings.autoCompactEnabled = checked
+                            }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: 14
+                                rowSpacing: 8
+                                enabled: settings.autoCompactEnabled
+                                opacity: enabled ? 1.0 : 0.5
+
+                                Label { text: "Limiar percentual de compactação:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                DarkSpinBox {
+                                    objectName: "autoCompactThresholdPercentSpinBox"
+                                    Layout.fillWidth: true
+                                    from: 50
+                                    to: 95
+                                    stepSize: 2
+                                    editable: true
+                                    value: settings.autoCompactThresholdPercent
+                                    textFromValue: function(value, locale) { return value + "%"; }
+                                    valueFromText: function(text, locale) {
+                                        var n = parseInt(text.trim(), 10);
+                                        return isNaN(n) ? 88 : n;
+                                    }
+                                    onValueModified: settings.autoCompactThresholdPercent = value
+                                }
+
+                                Label { text: "Teto fixo em tokens (0 = usar %):"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                DarkSpinBox {
+                                    objectName: "autoCompactFixedTokensSpinBox"
+                                    Layout.fillWidth: true
+                                    from: 0
+                                    to: 245760
+                                    stepSize: 8192
+                                    editable: true
+                                    value: settings.autoCompactFixedTokens
+                                    textFromValue: function(value, locale) { return value <= 0 ? "Automático (%)" : (value + " tok"); }
+                                    valueFromText: function(text, locale) {
+                                        var t = text.trim().toLowerCase();
+                                        if (t === "" || t === "0" || t.indexOf("auto") === 0) return 0;
+                                        var n = parseInt(t, 10);
+                                        return isNaN(n) ? 0 : n;
+                                    }
+                                    onValueModified: settings.autoCompactFixedTokens = value
+                                }
+
+                                Label { text: "Mensagens recentes preservadas:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                DarkSpinBox {
+                                    objectName: "autoCompactKeepRecentSpinBox"
+                                    Layout.fillWidth: true
+                                    from: 1
+                                    to: 20
+                                    stepSize: 1
+                                    editable: true
+                                    value: settings.autoCompactKeepRecentMessages
+                                    textFromValue: function(value, locale) { return value + (value === 1 ? " mensagem" : " mensagens"); }
+                                    valueFromText: function(text, locale) {
+                                        var n = parseInt(text.trim(), 10);
+                                        return isNaN(n) ? 4 : n;
+                                    }
+                                    onValueModified: settings.autoCompactKeepRecentMessages = value
+                                }
+                            }
+
+                            UiCheckBox {
+                                objectName: "autoCompactSaveToMemoryCheckBox"
+                                text: "Salvar resumo/checkpoint na memória ativa antes de compactar"
+                                checked: settings.autoCompactSaveToMemory
+                                onToggled: settings.autoCompactSaveToMemory = checked
+                            }
+
+                            Label {
+                                text: "Gera resumo estruturado ao atingir o gatilho (padrão 88% ≈ 231k de 256k), libera KV cache via /v1/trim e mantém todo o histórico antigo visível na tela. Trava rígida impede sempre requisições acima do limite efetivo."
+                                color: Theme.textMuted
+                                font.pixelSize: 11
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
                             }
                         }
                     }
@@ -542,6 +775,14 @@ Item {
                                     placeholderText: "Opcional: pasta sincronizada (Google Drive / rclone)"
                                     onEditingFinished: settings.backupMirrorDir = text
                                 }
+
+                                Label { text: "Pasta de Exportações:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                UiTextField {
+                                    Layout.fillWidth: true
+                                    text: settings.exportsDir
+                                    placeholderText: "/mnt/jogos/IA Local/exports"
+                                    onEditingFinished: settings.exportsDir = text
+                                }
                             }
                         }
                     }
@@ -564,7 +805,7 @@ Item {
 
                 ColumnLayout {
                     id: themesCol
-                    width: Math.min(Math.max(0, themesScroll.width - 40), 860)
+                    width: Math.min(Math.max(0, themesScroll.width - 40), 1180)
                     x: Math.max(20, (themesScroll.width - width) / 2)
                     y: 20
                     spacing: 14
@@ -1083,49 +1324,59 @@ Item {
                                 }
                             }
 
-                            RowLayout {
+                            GridLayout {
                                 Layout.fillWidth: true
-                                spacing: 8
+                                Layout.minimumWidth: 0
+                                columns: memoryTabRoot.width < 700 ? 1 : 2
+                                columnSpacing: 8
+                                rowSpacing: 8
 
-                                UiButton {
-                                    text: "Todas"
-                                    compact: true
-                                    variant: root.memoryScopeFilter === "" ? "accentOutline" : "secondary"
-                                    onClicked: { root.memoryScopeFilter = ""; root.reloadMemories() }
-                                }
-                                UiButton {
-                                    text: "Global"
-                                    compact: true
-                                    variant: root.memoryScopeFilter === "global" ? "accentOutline" : "secondary"
-                                    onClicked: { root.memoryScopeFilter = "global"; root.reloadMemories() }
-                                }
-                                DarkComboBox {
-                                    id: memProjFilterCombo
-                                    Layout.preferredWidth: 196
-                                    Layout.preferredHeight: 28
-                                    textRole: "label"
-                                    model: {
-                                        var arr = [{ id: 0, label: "Filtrar por Projeto..." }];
-                                        for (var i = 0; i < app.projects.length; ++i) {
-                                            arr.push({ id: app.projects[i].id, label: app.projects[i].name });
-                                        }
-                                        return arr;
+                                Flow {
+                                    Layout.fillWidth: memoryTabRoot.width < 700
+                                    Layout.minimumWidth: 0
+                                    spacing: 8
+
+                                    UiButton {
+                                        text: "Todas"
+                                        compact: true
+                                        variant: root.memoryScopeFilter === "" ? "accentOutline" : "secondary"
+                                        onClicked: { root.memoryScopeFilter = ""; root.reloadMemories() }
                                     }
-                                    onActivated: function(idx) {
-                                        var item = model[idx];
-                                        if (!item || item.id <= 0) {
-                                            root.memoryScopeFilter = "";
-                                            root.memoryProjectFilterId = 0;
-                                        } else {
-                                            root.memoryScopeFilter = "project";
-                                            root.memoryProjectFilterId = item.id;
+                                    UiButton {
+                                        text: "Global"
+                                        compact: true
+                                        variant: root.memoryScopeFilter === "global" ? "accentOutline" : "secondary"
+                                        onClicked: { root.memoryScopeFilter = "global"; root.reloadMemories() }
+                                    }
+                                    DarkComboBox {
+                                        id: memProjFilterCombo
+                                        width: Math.min(196, Math.max(140, memoryTabRoot.width - 220))
+                                        height: 28
+                                        textRole: "label"
+                                        model: {
+                                            var arr = [{ id: 0, label: "Filtrar por Projeto..." }];
+                                            for (var i = 0; i < app.projects.length; ++i) {
+                                                arr.push({ id: app.projects[i].id, label: app.projects[i].name });
+                                            }
+                                            return arr;
                                         }
-                                        root.reloadMemories();
+                                        onActivated: function(idx) {
+                                            var item = model[idx];
+                                            if (!item || item.id <= 0) {
+                                                root.memoryScopeFilter = "";
+                                                root.memoryProjectFilterId = 0;
+                                            } else {
+                                                root.memoryScopeFilter = "project";
+                                                root.memoryProjectFilterId = item.id;
+                                            }
+                                            root.reloadMemories();
+                                        }
                                     }
                                 }
 
                                 UiTextField {
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     Layout.preferredHeight: 30
                                     placeholderText: "Buscar memórias por título ou conteúdo..."
                                     onTextChanged: { root.memorySearch = text; root.reloadMemories() }

@@ -1,6 +1,7 @@
 #include "core/MemoryManager.h"
 #include "core/MarkdownExporter.h"
 
+#include <QDateTime>
 #include <QVariantMap>
 
 namespace dfdx {
@@ -104,6 +105,74 @@ qint64 MemoryManager::addMemory(const QString& scope,
             m_lastSavedNotice = QStringLiteral("Memória salva no Projeto %1: \"%2\"").arg(pName, rec.title);
         } else {
             m_lastSavedNotice = QStringLiteral("Memória salva na Memória Global: \"%1\"").arg(rec.title);
+        }
+        emit lastSavedNoticeChanged();
+        refresh(m_lastScopeFilter, m_lastProjectId, m_lastSearchQuery);
+    }
+    return id;
+}
+
+qint64 MemoryManager::upsertChatCheckpoint(const QString& scope,
+                                           std::optional<int64_t> projectId,
+                                           int64_t chatId,
+                                           const QString& chatTitle,
+                                           const QString& summaryContent)
+{
+    const QString trimmedSummary = summaryContent.trimmed();
+    if (trimmedSummary.isEmpty() || chatId <= 0) return 0;
+
+    const bool isProject = (scope == QStringLiteral("project") && projectId.has_value() && *projectId > 0);
+    const QString normScope = isProject ? QStringLiteral("project") : QStringLiteral("global");
+    const std::optional<int64_t> normPid = isProject ? projectId : std::nullopt;
+    const QString sourceTag = QStringLiteral("compaction:%1").arg(chatId);
+    const QString cleanTitle = chatTitle.trimmed().isEmpty()
+        ? QStringLiteral("Chat #%1").arg(chatId)
+        : chatTitle.trimmed().left(80);
+    const QString title = QStringLiteral("[Checkpoint de Sessão — %1]").arg(cleanTitle);
+    const QString stampedContent = QStringLiteral("[%1 UTC]\n%2")
+        .arg(QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyy-MM-dd HH:mm")),
+             trimmedSummary.left(6000));
+
+    // Deduplicate by chat_id source tag within scope
+    const auto existing = m_db->listMemories(normScope, normPid);
+    for (auto m : existing) {
+        if (m.source == sourceTag) {
+            m.title = title;
+            m.content = stampedContent;
+            if (m_db->updateMemory(m)) {
+                exportProjectOrGlobal(normScope, normPid);
+                if (isProject) {
+                    const auto pOpt = m_db->getProject(*normPid);
+                    const QString pName = pOpt ? pOpt->name : QString::number(*normPid);
+                    m_lastSavedNotice = QStringLiteral("Checkpoint atualizado na Memória do Projeto %1: \"%2\"").arg(pName, title);
+                } else {
+                    m_lastSavedNotice = QStringLiteral("Checkpoint atualizado na Memória Global: \"%1\"").arg(title);
+                }
+                emit lastSavedNoticeChanged();
+                refresh(m_lastScopeFilter, m_lastProjectId, m_lastSearchQuery);
+                return m.id;
+            }
+            return 0;
+        }
+    }
+
+    MemoryRecord rec;
+    rec.scope = normScope;
+    rec.projectId = normPid;
+    rec.title = title;
+    rec.content = stampedContent;
+    rec.pinned = false;
+    rec.source = sourceTag;
+
+    const int64_t id = m_db->insertMemory(rec);
+    if (id > 0) {
+        exportProjectOrGlobal(normScope, normPid);
+        if (isProject) {
+            const auto pOpt = m_db->getProject(*normPid);
+            const QString pName = pOpt ? pOpt->name : QString::number(*normPid);
+            m_lastSavedNotice = QStringLiteral("Checkpoint salvo na Memória do Projeto %1: \"%2\"").arg(pName, title);
+        } else {
+            m_lastSavedNotice = QStringLiteral("Checkpoint salvo na Memória Global: \"%1\"").arg(title);
         }
         emit lastSavedNoticeChanged();
         refresh(m_lastScopeFilter, m_lastProjectId, m_lastSearchQuery);
