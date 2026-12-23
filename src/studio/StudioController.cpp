@@ -101,6 +101,27 @@ QStringList StudioController::musicStyleChips()
     };
 }
 
+QVariantList StudioController::sfxCategoryChips()
+{
+    auto mk = [](const QString& label, const QString& prompt, double seconds) {
+        QVariantMap m;
+        m.insert(QStringLiteral("label"), label);
+        m.insert(QStringLiteral("prompt"), prompt);
+        m.insert(QStringLiteral("seconds"), seconds);
+        return QVariant(m);
+    };
+    return {
+        mk(QStringLiteral("Whoosh / Transição"), QStringLiteral("cinematic fast deep whoosh transition sound effect, clean studio foley"), 2.5),
+        mk(QStringLiteral("UI / Clique / Pop"), QStringLiteral("crisp clean modern UI pop and soft digital click notification sound, dry studio"), 1.5),
+        mk(QStringLiteral("Papel / Foley"), QStringLiteral("crisp paper page flip and light cardboard handling foley, close mic studio recording"), 3.0),
+        mk(QStringLiteral("Impacto / Hit"), QStringLiteral("deep cinematic sub bass impact hit with punchy transient, clean studio mix"), 3.0),
+        mk(QStringLiteral("Riser / Tensão"), QStringLiteral("cinematic tension riser sweep building smoothly to a sharp cutoff, dramatic trailer"), 5.0),
+        mk(QStringLiteral("Glitch / Tech"), QStringLiteral("short futuristic digital glitch stutter and sci-fi HUD beep transition, clean audio"), 2.5),
+        mk(QStringLiteral("Câmera / Tape"), QStringLiteral("mechanical DSLR camera shutter click and vintage cassette tape rewind stop, close mic"), 3.0),
+        mk(QStringLiteral("Ambiente"), QStringLiteral("subtle cozy night rain on window glass with distant soft city room tone, clean ambience"), 10.0)
+    };
+}
+
 int StudioController::alignWanFrames(int requested)
 {
     const int clamped = qMax(5, requested);
@@ -115,6 +136,8 @@ QString StudioController::outputDirFor(const QString& kind) const
         path = m_settings ? m_settings->studioImageOutDir() : QStringLiteral("/mnt/jogos/IA Local/exports/imagens");
     } else if (kind == QStringLiteral("video") || kind == QStringLiteral("videos")) {
         path = m_settings ? m_settings->studioVideoOutDir() : QStringLiteral("/mnt/jogos/IA Local/exports/videos");
+    } else if (kind == QStringLiteral("sfx")) {
+        path = m_settings ? m_settings->studioSfxOutDir() : QStringLiteral("/mnt/jogos/IA Local/exports/sfx");
     } else {
         path = m_settings ? m_settings->studioMusicOutDir() : QStringLiteral("/mnt/jogos/IA Local/exports/musicas");
     }
@@ -185,6 +208,7 @@ void StudioController::refreshHistory()
     m_imageHistory = scanHistory(QStringLiteral("image"), {QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"), QStringLiteral("webp")});
     m_videoHistory = scanHistory(QStringLiteral("video"), {QStringLiteral("mp4"), QStringLiteral("webm"), QStringLiteral("avi"), QStringLiteral("webp")});
     m_musicHistory = scanHistory(QStringLiteral("music"), {QStringLiteral("wav"), QStringLiteral("mp3"), QStringLiteral("flac"), QStringLiteral("opus"), QStringLiteral("aac")});
+    m_sfxHistory = scanHistory(QStringLiteral("sfx"), {QStringLiteral("wav"), QStringLiteral("flac"), QStringLiteral("mp3")});
     if ((m_lastImagePath.isEmpty() || !QFileInfo::exists(m_lastImagePath)) && !m_imageHistory.isEmpty()) {
         m_lastImagePath = m_imageHistory.first().toMap().value(QStringLiteral("path")).toString();
     }
@@ -194,7 +218,23 @@ void StudioController::refreshHistory()
     if ((m_lastMusicPath.isEmpty() || !QFileInfo::exists(m_lastMusicPath)) && !m_musicHistory.isEmpty()) {
         m_lastMusicPath = m_musicHistory.first().toMap().value(QStringLiteral("path")).toString();
     }
+    if ((m_lastSfxPath.isEmpty() || !QFileInfo::exists(m_lastSfxPath)) && !m_sfxHistory.isEmpty()) {
+        m_lastSfxPath = m_sfxHistory.first().toMap().value(QStringLiteral("path")).toString();
+    }
     emit resultsChanged();
+}
+
+void StudioController::selectSfxFile(const QString& filePath)
+{
+    QString clean = filePath.trimmed();
+    if (clean.startsWith(QStringLiteral("file://"))) {
+        clean = QUrl(clean).toLocalFile();
+    }
+    if (clean.isEmpty() || !QFileInfo::exists(clean)) return;
+    if (m_lastSfxPath != clean) {
+        m_lastSfxPath = clean;
+        emit resultsChanged();
+    }
 }
 
 void StudioController::refreshCapabilities()
@@ -349,10 +389,32 @@ QJsonObject StudioController::buildMusicPayload(const QVariantMap& p) const
     return o;
 }
 
+QJsonObject StudioController::buildSfxPayload(const QVariantMap& p) const
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("prompt"), p.value(QStringLiteral("prompt")).toString().trimmed());
+    o.insert(QStringLiteral("seconds"), qBound(1.0, p.value(QStringLiteral("seconds"), 3.0).toDouble(), 30.0));
+    o.insert(QStringLiteral("num_inference_steps"), qBound(20, p.value(QStringLiteral("steps"), 50).toInt(), 100));
+    o.insert(QStringLiteral("cfg_scale"), qBound(1.0, p.value(QStringLiteral("cfgScale"), 4.0).toDouble(), 15.0));
+    o.insert(QStringLiteral("sigma_shift"), qBound(1.0, p.value(QStringLiteral("sigmaShift"), 5.0).toDouble(), 15.0));
+    o.insert(QStringLiteral("seed"), static_cast<qint64>(p.value(QStringLiteral("seed"), -1).toLongLong()));
+    o.insert(QStringLiteral("batch_size"), qBound(1, p.value(QStringLiteral("batchSize"), 1).toInt(), 4));
+    o.insert(QStringLiteral("trim_silence"), p.value(QStringLiteral("trimSilence"), true).toBool());
+
+    const QString outDir = p.value(QStringLiteral("outputDir")).toString().trimmed();
+    if (!outDir.isEmpty()) {
+        o.insert(QStringLiteral("output_dir"), outDir);
+    } else if (!m_settings || m_settings->isLocalHostConnection()) {
+        o.insert(QStringLiteral("output_dir"), outputDirFor(QStringLiteral("sfx")));
+    }
+    return o;
+}
+
 static QString friendlyProfileLabel(const QString& engine, const QString& profile)
 {
     if (engine == QStringLiteral("video")) return QStringLiteral("Wan 2.2 TI2V-5B");
     if (engine == QStringLiteral("music")) return QStringLiteral("ACE-Step 1.5 XL (4B)");
+    if (engine == QStringLiteral("sfx")) return QStringLiteral("MOSS-SoundEffect v2.0");
     return (profile == QStringLiteral("flux-klein")) ? QStringLiteral("FLUX Klein") : QStringLiteral("Z-Image-Turbo");
 }
 
@@ -434,6 +496,7 @@ void StudioController::dispatchPendingJob()
     if (m_activeJobKind == QStringLiteral("image")) dispatchImageJob(m_pendingParams);
     else if (m_activeJobKind == QStringLiteral("video")) dispatchVideoJob(m_pendingParams);
     else if (m_activeJobKind == QStringLiteral("music")) dispatchMusicJob(m_pendingParams);
+    else if (m_activeJobKind == QStringLiteral("sfx")) dispatchSfxJob(m_pendingParams);
 }
 
 void StudioController::generateImage(const QVariantMap& params)
@@ -484,6 +547,16 @@ void StudioController::generateMusic(const QVariantMap& params)
         return;
     }
     beginWithAutoSwitch(QStringLiteral("music"), QStringLiteral("music"), QStringLiteral("acestep-xl"), params);
+}
+
+void StudioController::generateSfx(const QVariantMap& params)
+{
+    if (m_busy) return;
+    if (params.value(QStringLiteral("prompt")).toString().trimmed().isEmpty()) {
+        finishJob(false, QStringLiteral("Prompt vazio"), QStringLiteral("Descreva o efeito sonoro ou clique em um chip de categoria."));
+        return;
+    }
+    beginWithAutoSwitch(QStringLiteral("sfx"), QStringLiteral("sfx"), QStringLiteral("moss-sfx-v2"), params);
 }
 
 void StudioController::dispatchImageJob(const QVariantMap& params)
@@ -599,6 +672,169 @@ void StudioController::dispatchMusicJob(const QVariantMap& params)
         emit jobChanged();
         m_pollTimer.start();
     });
+}
+
+void StudioController::dispatchSfxJob(const QVariantMap& params)
+{
+    const QJsonObject payload = buildSfxPayload(params);
+    m_activeEndpoint = m_hub ? m_hub->endpointForEngine(QStringLiteral("sfx")) : QStringLiteral("http://127.0.0.1:8002");
+    m_activeOutputExt = QStringLiteral("wav");
+    const int batch = payload.value(QStringLiteral("batch_size")).toInt(1);
+    const int steps = payload.value(QStringLiteral("num_inference_steps")).toInt(50);
+    const double secs = payload.value(QStringLiteral("seconds")).toDouble(3.0);
+    m_lastSeedUsed = QString::number(payload.value(QStringLiteral("seed")).toInteger(-1));
+    m_lastMetaText = QStringLiteral("%1s · %2 steps · 48kHz/24b")
+        .arg(QString::number(secs, 'f', 1))
+        .arg(steps);
+    m_jobProgress = 0.15;
+    m_jobStatusText = batch > 1
+        ? QStringLiteral("Gerando %1 variações de SFX (MOSS v2.0)...").arg(batch)
+        : QStringLiteral("Gerando efeito sonoro 48 kHz (MOSS v2.0)...");
+    emit jobChanged();
+
+    m_timeoutTimer.start(360000);
+    QNetworkRequest req((QUrl(m_activeEndpoint + QStringLiteral("/v1/sfx/generate"))));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setTransferTimeout(350000);
+    m_activeReply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    connect(m_activeReply, &QNetworkReply::finished, this, [this, reply = m_activeReply.data(), steps]() {
+        if (!reply) return;
+        reply->deleteLater();
+        if (!m_busy) return;
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray raw = reply->readAll();
+        const auto obj = QJsonDocument::fromJson(raw).object();
+        if (reply->error() != QNetworkReply::NoError || httpCode >= 400 || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("detail")).toString(
+                obj.value(QStringLiteral("error")).toString(reply->errorString()));
+            finishJob(false, QStringLiteral("Falha ao gerar SFX (HTTP %1)").arg(httpCode),
+                      err.isEmpty() ? QString::fromUtf8(raw.left(300)) : err);
+            return;
+        }
+
+        const auto filesArr = obj.value(QStringLiteral("files")).toArray();
+        if (filesArr.isEmpty()) {
+            finishJob(false, QStringLiteral("Nenhum SFX retornado"), QStringLiteral("Servidor devolveu lista vazia."));
+            return;
+        }
+
+        const QString seedStr = QString::number(obj.value(QStringLiteral("seed")).toInteger(-1));
+        const double firstDur = filesArr.first().toObject().value(QStringLiteral("duration_s")).toDouble(0.0);
+        const QString metaStr = filesArr.size() > 1
+            ? QStringLiteral("%1 variações · %2 steps · 48kHz/24b").arg(filesArr.size()).arg(steps)
+            : QStringLiteral("%1s · %2 steps · 48kHz/24b").arg(QString::number(firstDur, 'f', 2)).arg(steps);
+
+        QVariantList localItems;
+        QVariantList remoteQueue;
+        for (int i = 0; i < filesArr.size(); ++i) {
+            const auto fo = filesArr.at(i).toObject();
+            const QString serverPath = fo.value(QStringLiteral("path")).toString();
+            const QString fileName = fo.value(QStringLiteral("filename")).toString();
+            const QString relUrl = fo.value(QStringLiteral("url")).toString();
+            QVariantMap item;
+            item.insert(QStringLiteral("path"), serverPath);
+            item.insert(QStringLiteral("filename"), fileName.isEmpty() ? QFileInfo(serverPath).fileName() : fileName);
+            item.insert(QStringLiteral("durationS"), fo.value(QStringLiteral("duration_s")).toDouble(0.0));
+            item.insert(QStringLiteral("seed"), static_cast<qint64>(fo.value(QStringLiteral("seed")).toInteger(-1)));
+            item.insert(QStringLiteral("index"), fo.value(QStringLiteral("index")).toInt(i + 1));
+            item.insert(QStringLiteral("trimmed"), fo.value(QStringLiteral("trimmed")).toBool(false));
+            item.insert(QStringLiteral("remoteUrl"), relUrl);
+
+            if (!serverPath.isEmpty() && QFileInfo::exists(serverPath)) {
+                item.insert(QStringLiteral("url"), QUrl::fromLocalFile(serverPath).toString());
+                localItems.append(item);
+            } else if (!relUrl.isEmpty()) {
+                remoteQueue.append(item);
+            }
+        }
+
+        if (remoteQueue.isEmpty()) {
+            if (localItems.isEmpty()) {
+                finishJob(false, QStringLiteral("Erro ao localizar WAV"), QStringLiteral("Arquivo gerado não encontrado."));
+                return;
+            }
+            finalizeSfxBatch(localItems, seedStr, metaStr);
+            return;
+        }
+
+        // Remote client (e.g. Mac mini M4): stream each generated WAV from /v1/audio to local outputDir
+        m_completedSfxBatch = localItems;
+        m_pendingSfxDownloads = remoteQueue;
+        m_pendingSfxSeed = seedStr;
+        m_pendingSfxMeta = metaStr;
+        m_jobProgress = 0.85;
+        m_jobStatusText = QStringLiteral("Baixando SFX do servidor (%1)...").arg(remoteQueue.size());
+        emit jobChanged();
+        downloadNextSfxRemote();
+    });
+}
+
+void StudioController::downloadNextSfxRemote()
+{
+    if (!m_busy) return;
+    if (m_pendingSfxDownloads.isEmpty()) {
+        if (m_completedSfxBatch.isEmpty()) {
+            finishJob(false, QStringLiteral("Falha no download de SFX"), QStringLiteral("Nenhum arquivo baixado."));
+            return;
+        }
+        finalizeSfxBatch(m_completedSfxBatch, m_pendingSfxSeed, m_pendingSfxMeta);
+        return;
+    }
+
+    QVariantMap item = m_pendingSfxDownloads.takeFirst().toMap();
+    const QString relUrl = item.value(QStringLiteral("remoteUrl")).toString();
+    const QString fullUrl = relUrl.startsWith(QStringLiteral("http")) ? relUrl : (m_activeEndpoint + relUrl);
+
+    QNetworkRequest req((QUrl(fullUrl)));
+    req.setTransferTimeout(60000);
+    m_activeReply = m_nam.get(req);
+    connect(m_activeReply, &QNetworkReply::finished, this, [this, reply = m_activeReply.data(), item]() mutable {
+        if (!reply) return;
+        reply->deleteLater();
+        if (!m_busy) return;
+        if (reply->error() != QNetworkReply::NoError) {
+            finishJob(false, QStringLiteral("Falha no download de SFX"), reply->errorString());
+            return;
+        }
+        const QByteArray bytes = reply->readAll();
+        if (bytes.isEmpty()) {
+            finishJob(false, QStringLiteral("WAV vazio"), QStringLiteral("Servidor devolveu 0 bytes."));
+            return;
+        }
+        const QString dir = outputDirFor(QStringLiteral("sfx"));
+        QString fname = item.value(QStringLiteral("filename")).toString().trimmed();
+        if (fname.isEmpty()) {
+            fname = QStringLiteral("sfx_%1.wav").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz")));
+        }
+        const QString outPath = dir + QLatin1Char('/') + fname;
+        QFile f(outPath);
+        if (!f.open(QIODevice::WriteOnly)) {
+            finishJob(false, QStringLiteral("Erro ao salvar WAV"), outPath);
+            return;
+        }
+        f.write(bytes);
+        f.close();
+        item.insert(QStringLiteral("path"), outPath);
+        item.insert(QStringLiteral("url"), QUrl::fromLocalFile(outPath).toString());
+        m_completedSfxBatch.append(item);
+        downloadNextSfxRemote();
+    });
+}
+
+void StudioController::finalizeSfxBatch(const QVariantList& items, const QString& seedStr, const QString& metaSummary)
+{
+    m_lastSfxBatch = items;
+    const QString firstPath = items.first().toMap().value(QStringLiteral("path")).toString();
+    m_lastSfxPath = firstPath;
+    if (!seedStr.isEmpty()) m_lastSeedUsed = seedStr;
+    m_lastMetaText = metaSummary;
+    m_pendingSfxDownloads.clear();
+    m_completedSfxBatch.clear();
+    refreshHistory();
+    emit outputReady(QStringLiteral("sfx"), firstPath);
+    finishJob(true, items.size() > 1
+        ? QStringLiteral("%1 variações de SFX concluídas!").arg(items.size())
+        : QStringLiteral("Efeito sonoro concluído!"));
 }
 
 void StudioController::pollSdJob()
@@ -794,10 +1030,12 @@ void StudioController::cancelActiveJob()
         m_activeReply->abort();
         m_activeReply.clear();
     }
-    if (!m_activeJobId.isEmpty() && m_activeJobKind != QStringLiteral("music")) {
+    if (!m_activeJobId.isEmpty() && m_activeJobKind != QStringLiteral("music") && m_activeJobKind != QStringLiteral("sfx")) {
         QNetworkRequest req((QUrl(m_activeEndpoint + QStringLiteral("/sdcpp/v1/jobs/") + m_activeJobId + QStringLiteral("/cancel"))));
         m_nam.post(req, QByteArray());
     }
+    m_pendingSfxDownloads.clear();
+    m_completedSfxBatch.clear();
     finishJob(false, QStringLiteral("Cancelado pelo usuário"));
 }
 
@@ -900,9 +1138,20 @@ QString StudioController::defaultPrefsJson() const
     mus.insert(QStringLiteral("seed"), -1);
     mus.insert(QStringLiteral("audioFormat"), QStringLiteral("wav"));
 
+    QJsonObject sfx;
+    sfx.insert(QStringLiteral("qualityPreset"), QStringLiteral("balanced"));
+    sfx.insert(QStringLiteral("seconds"), 3.0);
+    sfx.insert(QStringLiteral("steps"), 50);
+    sfx.insert(QStringLiteral("cfgScale"), 4.0);
+    sfx.insert(QStringLiteral("sigmaShift"), 5.0);
+    sfx.insert(QStringLiteral("batchSize"), 1);
+    sfx.insert(QStringLiteral("trimSilence"), true);
+    sfx.insert(QStringLiteral("seed"), -1);
+
     o.insert(QStringLiteral("image"), img);
     o.insert(QStringLiteral("video"), vid);
     o.insert(QStringLiteral("music"), mus);
+    o.insert(QStringLiteral("sfx"), sfx);
     return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
 }
 

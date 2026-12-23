@@ -131,11 +131,19 @@ QString AppSettings::studioMusicOutDir() const
         : m_studioMusicOutDir.trimmed();
 }
 
+QString AppSettings::studioSfxOutDir() const
+{
+    return m_studioSfxOutDir.trimmed().isEmpty()
+        ? (exportsDir() + QStringLiteral("/sfx"))
+        : m_studioSfxOutDir.trimmed();
+}
+
 void AppSettings::resetStudioOutDir(const QString& kind)
 {
     if (kind == QStringLiteral("image") || kind == QStringLiteral("imagens")) setStudioImageOutDir(QString());
     else if (kind == QStringLiteral("video") || kind == QStringLiteral("videos")) setStudioVideoOutDir(QString());
     else if (kind == QStringLiteral("music") || kind == QStringLiteral("musicas")) setStudioMusicOutDir(QString());
+    else if (kind == QStringLiteral("sfx")) setStudioSfxOutDir(QString());
 }
 
 QString AppSettings::serverBaseUrl() const
@@ -190,6 +198,7 @@ void AppSettings::load()
     m_studioImageOutDir = o.value(QStringLiteral("studioImageOutDir")).toString(m_studioImageOutDir);
     m_studioVideoOutDir = o.value(QStringLiteral("studioVideoOutDir")).toString(m_studioVideoOutDir);
     m_studioMusicOutDir = o.value(QStringLiteral("studioMusicOutDir")).toString(m_studioMusicOutDir);
+    m_studioSfxOutDir = o.value(QStringLiteral("studioSfxOutDir")).toString(m_studioSfxOutDir);
 
     m_temperature = o.value(QStringLiteral("temperature")).toDouble(m_temperature);
     m_topP = o.value(QStringLiteral("topP")).toDouble(m_topP);
@@ -263,6 +272,7 @@ void AppSettings::save()
     o.insert(QStringLiteral("studioImageOutDir"), m_studioImageOutDir);
     o.insert(QStringLiteral("studioVideoOutDir"), m_studioVideoOutDir);
     o.insert(QStringLiteral("studioMusicOutDir"), m_studioMusicOutDir);
+    o.insert(QStringLiteral("studioSfxOutDir"), m_studioSfxOutDir);
     o.insert(QStringLiteral("temperature"), m_temperature);
     o.insert(QStringLiteral("topP"), m_topP);
     o.insert(QStringLiteral("topK"), m_topK);
@@ -393,6 +403,7 @@ void AppSettings::setStudioPrefsJson(const QString& v) { SET_AND_SAVE(m_studioPr
 void AppSettings::setStudioImageOutDir(const QString& v) { SET_AND_SAVE(m_studioImageOutDir, v.trimmed()) }
 void AppSettings::setStudioVideoOutDir(const QString& v) { SET_AND_SAVE(m_studioVideoOutDir, v.trimmed()) }
 void AppSettings::setStudioMusicOutDir(const QString& v) { SET_AND_SAVE(m_studioMusicOutDir, v.trimmed()) }
+void AppSettings::setStudioSfxOutDir(const QString& v) { SET_AND_SAVE(m_studioSfxOutDir, v.trimmed()) }
 void AppSettings::setTemperature(double v)
 {
     const double clamped = qBound(0.0, v, 2.0);

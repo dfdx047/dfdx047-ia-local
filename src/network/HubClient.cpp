@@ -76,6 +76,8 @@ QString HubClient::endpointForEngine(const QString& engine) const
         port = 8081;
     } else if (engine == QStringLiteral("music")) {
         port = 8001;
+    } else if (engine == QStringLiteral("sfx")) {
+        port = 8002;
     }
     return QStringLiteral("%1://%2:%3").arg(scheme, host).arg(port);
 }
@@ -109,6 +111,7 @@ QString HubClient::activeLabel() const
     }
     if (m_activeEngine == QStringLiteral("video")) return QStringLiteral("Wan 2.2");
     if (m_activeEngine == QStringLiteral("music")) return QStringLiteral("ACE-Step XL");
+    if (m_activeEngine == QStringLiteral("sfx")) return QStringLiteral("MOSS SFX");
     return QStringLiteral("Offline");
 }
 

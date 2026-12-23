@@ -27,5 +27,6 @@ No **DFDX047** do Mac, abra **Configurações → Geral → Conexão**:
 - **Token do Hub:** copie o valor exibido no PC com `cat "/mnt/jogos/IA Local/configs/hub_token"` (nunca versionado no Git).
 
 ## 4. Espelho de Scripts Operacionais (`ops/`)
-Os scripts em `ops/` espelham os scripts limpos em `"/mnt/jogos/IA Local/scripts/"` (sem segredos, sem pesos, sem caches):
-- `ia-qwen4`, `ia-img`, `ia-video`, `ia-music`, `ia-stop`, `ia-update-all`, `dfdx047_hub.py`, `dfdx047-hub.service.template`.
+Os scripts em `ops/` espelham os scripts limpos em `"/mnt/jogos/IA Local/scripts/"` e `"/mnt/jogos/IA Local/sfx/server/"` (sem segredos, sem pesos, sem caches):
+- `ia-qwen4`, `ia-img`, `ia-video`, `ia-music`, `ia-sfx`, `sfx_api.py`, `ia-stop`, `ia-update-all`, `dfdx047_hub.py`, `dfdx047-hub.service.template`.
+- Portas LAN (UFW `192.168.1.0/24`): Hub `8079`, Qwen4 `8080`, Imagem/Vídeo `8081`, Música `8001`, Efeitos SFX `8002`.

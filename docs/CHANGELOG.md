@@ -2,6 +2,22 @@
 
 Todas as alterações notáveis do aplicativo **DFDX047** são registradas cronologicamente neste arquivo.
 
+## [1.3.0] — 2026-12-23 (Motor Local de Efeitos Sonoros SFX · MOSS-SoundEffect v2.0 48 kHz / 24-bit)
+### Adicionado
+- **Motor Isolado de SFX (`MOSS-SoundEffect-v2.0`, porta `8002`, Apache 2.0):**
+  - Ambiente isolado em `"/mnt/jogos/IA Local/sfx/"` (venv Python 3.12 CUDA 12.8, modelo `OpenMOSS-Team/MOSS-SoundEffect-v2.0` baixado localmente, caches `HF_HOME`/`TORCH_HOME`/`TRITON_CACHE_DIR` isolados com zero escrita em `/` ou `~/.cache/huggingface`).
+  - Servidor FastAPI leve `sfx_api.py` (`GET /health`, `GET /v1/models`, `POST /v1/sfx/generate`, `GET /v1/audio?path=...` para streaming remoto no Mac mini M4), gerenciamento de VRAM por estágio (`vram_management_enabled=True`) seguro em 16 GB VRAM, `TORCHDYNAMO_DISABLE=1`, liberação `torch.cuda.empty_cache()` entre requisições, exportação nativa **WAV 48 kHz / 24-bit (`pcm_s24le`)** pronta para o DaVinci Resolve e corte opcional de silêncio nas pontas via `ffmpeg silenceremove`.
+  - Integração operacional completa: novo launcher `ia-sfx`, encerramento limpo no `ia-stop`, motor `sfx` (`moss-sfx-v2`, porta `8002`) com troca exclusiva anti-OOM no `dfdx047-hub`, verificação/atualização no `ia-update-all` e regra UFW LAN `8002` (`"DFDX047 MOSS-SFX"`) no `ia-finalizar-sudo.sh`.
+- **Aba `Efeitos (SFX)` no Estúdio Multimídia (`StudioView.qml` + `StudioController` + `HubClient` + `AppSettings`):**
+  - 4ª sub-aba **`Efeitos (SFX)`** no topo direito do Estúdio com novo ícone vetorial `waveform.svg` (`SvgIconProvider`).
+  - 8 chips rápidos de categoria para edição no DaVinci Resolve (*Whoosh / Transição*, *UI / Clique / Pop*, *Papel / Foley*, *Impacto / Hit*, *Riser / Tensão*, *Glitch / Tech*, *Câmera / Tape*, *Ambiente*), caixa de prompt ampla rolável (`SmoothWheelHandler`), duração `1.0–30.0 s` com chips rápidos (`1.5s`, `3s`, `5s`, `10s`, `20s`, `30s`), presets de qualidade (`30`/`50`/`100` steps), variações em lote (`1..4`), toggle *"Aparar silêncio nas pontas"*, Ajustes Avançados recolhidos (`Steps`, `CFG Scale 4.0`, `Sigma Shift 5.0`, `Seed`) e pasta de saída configurável (`studioSfxOutDir`, padrão `exports/sfx`) com `NativeFileDialog`.
+  - Auto-troca inteligente de motor ao clicar em **Gerar SFX**, timeout rígido, reset imediato de `busy` em erro, cancelamento instantâneo (`QNetworkReply::abort()`), player nativo `QtMultimedia` (Play/Pause, Loop, barra de progresso, volume, audição 1-clique das variações do lote, `Abrir Pasta`, `Salvar como...` e lista `Recentes`) e download transparente via `/v1/audio` no Mac mini M4.
+- **Hub Unificado & Atualizações (`EngineSwitcherPopover.qml` + `UpdatesView.qml`):**
+  - Adicionado **`Efeitos (SFX) · MOSS v2.0`** no seletor expansível de motores da sidebar (com auto-switch de volta ao `Qwen4` ao enviar mensagem no Chat) e card **`MOSS-SoundEffect v2.0 (SFX)`** no painel **Motores Multimodais (Hub Unificado)** em grade 2×2.
+  - Espelho operacional atualizado em `ops/` (`ia-sfx`, `sfx_api.py`, `dfdx047_hub.py`, `ia-stop`, `ia-update-all`, `MAC_SYNC.md`).
+- **Testes, Blindagem Visual & Orçamento de Memória:**
+  - `15/15` suítes `ctest` 100% verdes (incluindo `test_multimodal_hub_studio` expandido para SFX + E2E QML em `1280×820` e `940×620` nos temas `Liquid Glass` e `Sólido` com `0` warnings/erros QML); `git diff` vazio nos 6 arquivos visuais travados; `126,5 MiB` RSS (`57,7 MiB` PSS) e `0 MiB` VRAM em `--software-render`, zero `QtWebEngine`/Chromium.
+
 ## [1.2.0] — 2026-12-22 (Mover Chats entre Projetos & Títulos Inteligentes Automáticos)
 ### Adicionado
 - **Mover Chat para um Projeto (`Database` + `AppController` + `MoveChatPopover.qml` + `Sidebar.qml` + `ChatView.qml`):**

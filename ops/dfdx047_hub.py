@@ -63,6 +63,7 @@ def catalog_entries() -> list[dict[str, Any]]:
     img_m = BASE_DIR / "imagem" / "modelos"
     vid_m = BASE_DIR / "video" / "modelos"
     mus_m = BASE_DIR / "musica" / "modelos"
+    sfx_m = BASE_DIR / "sfx" / "modelos"
     return [
         {
             "engine": "qwen4",
@@ -118,6 +119,17 @@ def catalog_entries() -> list[dict[str, Any]]:
             "license": "MIT",
             "description": "XL-Turbo 4B + 5Hz LM 1.7B · Instrumental (8 steps)",
             "installed": (mus_m / "acestep-v15-xl-turbo").exists(),
+        },
+        {
+            "engine": "sfx",
+            "profile": "moss-sfx-v2",
+            "name": "Efeitos (SFX) · MOSS v2.0",
+            "category": "Efeitos Sonoros (48 kHz)",
+            "port": 8002,
+            "vram_est_gb": 11.5,
+            "license": "Apache 2.0",
+            "description": "DiT 1.3B + DAC 48 kHz + Qwen3-1.7B · Até 30 s",
+            "installed": (sfx_m / "MOSS-SoundEffect-v2.0" / "model_index.json").exists(),
         },
     ]
 
@@ -239,6 +251,14 @@ def detect_runtime_status() -> dict[str, Any]:
         healthy = ok
         loading = not ok
         detail = d
+    elif proc_running(r"sfx/server/sfx_api\.py", exact=False):
+        engine = "sfx"
+        profile = "moss-sfx-v2"
+        port = 8002
+        ok, d = http_probe("http://127.0.0.1:8002/health")
+        healthy = bool(ok and d.get("loaded", False))
+        loading = bool(ok and d.get("loading", False)) or (not ok)
+        detail = d
     else:
         engine = "offline"
         profile = ""
@@ -279,6 +299,11 @@ def launch_engine(engine: str, profile: str) -> tuple[bool, str, int]:
         cmd = [str(SCRIPTS_DIR / "ia-music"), prof]
         log_path = BASE_DIR / "musica" / "logs" / "acestep-api.log"
         port = 8001
+    elif engine == "sfx":
+        prof = "moss-sfx-v2"
+        cmd = [str(SCRIPTS_DIR / "ia-sfx"), prof]
+        log_path = BASE_DIR / "sfx" / "logs" / "sfx-api.log"
+        port = 8002
     else:
         return False, f"Motor inválido: {engine}", 0
 
@@ -425,7 +450,7 @@ class HubHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
         if path == "/api/ping":
-            self._send_json(200, {"ok": True, "service": "dfdx047-hub", "version": "1.1.0"})
+            self._send_json(200, {"ok": True, "service": "dfdx047-hub", "version": "1.3.0"})
             return
         if not self._check_auth():
             return
@@ -498,7 +523,7 @@ class HubHandler(BaseHTTPRequestHandler):
 
         elif path == "/api/updates/apply":
             target = str(body.get("target", "all")).strip().lower()
-            if target not in ("basalt", "sdcpp", "acestep", "all"):
+            if target not in ("basalt", "sdcpp", "acestep", "sfx", "all"):
                 self._send_json(400, {"ok": False, "error": f"Alvo inválido: {target}"})
                 return
             if not start_update_apply_bg(target):

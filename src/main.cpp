@@ -1018,6 +1018,17 @@ int main(int argc, char* argv[])
                 }
             } else if (s == 16) {
                 quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/studio_music_xl.png"));
+                if (auto* v = rootObj->findChild<QObject*>(QStringLiteral("studioViewRoot"))) {
+                    v->setProperty("subTab", 3);
+                    v->setProperty("sfxPrompt", QStringLiteral("cinematic fast deep whoosh transition sound effect, clean studio foley"));
+                    v->setProperty("sfxSeconds", 3.0);
+                    v->setProperty("sfxBatch", 2);
+                }
+            } else if (s == 19) {
+                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/studio_sfx.png"));
+                rootObj->setProperty("currentTab", 2);
+            } else if (s == 23) {
+                quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/updates_sfx.png"));
                 timer->stop();
                 QCoreApplication::quit();
             }
@@ -1035,7 +1046,7 @@ int main(int argc, char* argv[])
         if (!cliScreenshotDir.isEmpty()) {
             QDir().mkpath(cliScreenshotDir);
         }
-        // Visit all 5 top-level tabs + all 5 Settings sub-tabs
+        // Visit all top-level tabs + Settings sub-tabs + Studio sub-tabs (including Efeitos SFX)
         struct SmokeView { int tab; int subTab; const char* name; };
         const QVector<SmokeView> views = {
             {0, 0, "00_chat"},
@@ -1047,7 +1058,8 @@ int main(int argc, char* argv[])
             {4, 2, "06_settings_memoria"},
             {4, 3, "07_settings_benchmarks"},
             {4, 4, "08_settings_backup"},
-            {5, 0, "09_studio_image"}
+            {5, 0, "09_studio_image"},
+            {5, 3, "10_studio_sfx"}
         };
         auto stepPtr = std::make_shared<int>(0);
         auto phasePtr = std::make_shared<int>(0);
@@ -1057,8 +1069,18 @@ int main(int argc, char* argv[])
             int& phase = *phasePtr;
             if (step < views.size()) {
                 if (phase == 0) {
-                    rootObj->setProperty("settingsSubTab", views[step].subTab);
+                    if (views[step].tab == 4) {
+                        rootObj->setProperty("settingsSubTab", views[step].subTab);
+                    }
                     rootObj->setProperty("currentTab", views[step].tab);
+                    if (views[step].tab == 5) {
+                        if (auto* sv = rootObj->findChild<QObject*>(QStringLiteral("studioViewRoot"))) {
+                            sv->setProperty("subTab", views[step].subTab);
+                            if (views[step].subTab == 3) {
+                                sv->setProperty("sfxAdvOpen", true);
+                            }
+                        }
+                    }
                     if (cliScreenshotDir.isEmpty()) {
                         ++step;
                     } else {

@@ -91,7 +91,8 @@ Popup {
                     AppIcon {
                         name: modelData.engine === "qwen4" ? "chat"
                               : (modelData.engine === "image" ? "image"
-                              : (modelData.engine === "video" ? "video" : "mic"))
+                              : (modelData.engine === "video" ? "video"
+                              : (modelData.engine === "sfx" ? "waveform" : "mic")))
                         size: Theme.iconSm
                         color: engRow.isCurrent ? Theme.accentText : Theme.textSecondary
                     }

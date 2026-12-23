@@ -41,6 +41,14 @@ ENGINES = [
         "branch": "main",
         "arch": "CUDA",
     },
+    {
+        "id": "sfx",
+        "name": "MOSS-SoundEffect v2.0 (SFX)",
+        "github": "OpenMOSS/MOSS-TTS",
+        "repo": BASE_DIR / "sfx" / "servidor" / "MOSS-TTS",
+        "branch": "main",
+        "arch": "CUDA",
+    },
 ]
 
 APP_REPO = BASE_DIR / "app" / "dfdx047"
@@ -251,11 +259,46 @@ def apply_acestep() -> int:
     return vr.returncode
 
 
+def apply_sfx() -> int:
+    repo = BASE_DIR / "sfx" / "servidor" / "MOSS-TTS"
+    sfx_dir = BASE_DIR / "sfx"
+    print("[ia-update-all] Atualizando MOSS-SoundEffect v2.0 (SFX)...")
+    subprocess.run([str(SCRIPTS_DIR / "ia-stop")], check=False)
+
+    env = os.environ.copy()
+    env["UV_CACHE_DIR"] = str(sfx_dir / "cache" / "uv")
+    env["UV_PYTHON_INSTALL_DIR"] = str(sfx_dir / "cache" / "uv-python")
+    env["HF_HOME"] = str(sfx_dir / "cache" / "hf")
+    env["PIP_CACHE_DIR"] = str(sfx_dir / "cache" / "pip")
+    env["TORCH_HOME"] = str(sfx_dir / "cache" / "torch")
+    env["XDG_CACHE_HOME"] = str(sfx_dir / "cache" / "xdg")
+    env["TMPDIR"] = str(sfx_dir / "cache" / "tmp")
+
+    py = sfx_dir / ".venv" / "bin" / "python"
+    for cmd in [
+        ["git", "-C", str(repo), "pull", "--ff-only"],
+        ["uv", "pip", "install", "--python", str(py), "--no-deps", "--no-build-isolation", "-e", str(repo / "moss_soundeffect_v2")],
+    ]:
+        print("  $", " ".join(cmd), flush=True)
+        r = subprocess.run(cmd, env=env)
+        if r.returncode != 0:
+            return r.returncode
+
+    vr = subprocess.run(
+        [str(py), "-c", "import torch; from moss_soundeffect_v2 import MossSoundEffectPipeline; print('torch', torch.__version__, 'cuda', torch.cuda.is_available())"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    print("[ia-update-all] MOSS-SoundEffect v2.0 validado:", (vr.stdout or vr.stderr).strip())
+    return vr.returncode
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Atualizador unificado dos motores IA locais (DFDX047)")
-    ap.add_argument("--check", action="store_true", help="Verifica atualizações nos 3 motores")
+    ap.add_argument("--check", action="store_true", help="Verifica atualizações nos 4 motores")
     ap.add_argument("--json", action="store_true", help="Saída JSON (com --check)")
-    ap.add_argument("--apply", choices=["basalt", "sdcpp", "acestep", "all"], help="Aplica atualização")
+    ap.add_argument("--apply", choices=["basalt", "sdcpp", "acestep", "sfx", "all"], help="Aplica atualização")
     args = ap.parse_args()
 
     if args.check or not args.apply:
@@ -272,7 +315,7 @@ def main() -> int:
         return 0 if not payload["errors"] else 1
 
     target = args.apply
-    targets = ["basalt", "sdcpp", "acestep"] if target == "all" else [target]
+    targets = ["basalt", "sdcpp", "acestep", "sfx"] if target == "all" else [target]
     rc = 0
     for t in targets:
         if t == "basalt":
@@ -281,6 +324,8 @@ def main() -> int:
             rc = apply_sdcpp()
         elif t == "acestep":
             rc = apply_acestep()
+        elif t == "sfx":
+            rc = apply_sfx()
         if rc != 0:
             print(f"[ia-update-all] FALHA ao atualizar {t} (exit={rc})", file=sys.stderr)
             break

@@ -1,0 +1,85 @@
+#!/bin/bash
+set -euo pipefail
+
+BASE_DIR="/mnt/jogos/IA Local"
+SFX_DIR="${BASE_DIR}/sfx"
+VENV_BIN="${SFX_DIR}/.venv/bin"
+MODELS_DIR="${SFX_DIR}/modelos/MOSS-SoundEffect-v2.0"
+SERVER_SCRIPT="${SFX_DIR}/server/sfx_api.py"
+LOG_DIR="${SFX_DIR}/logs"
+STATE_FILE="${BASE_DIR}/configs/active_engine.json"
+
+PROFILE="moss-sfx-v2"
+HOST="${SFX_API_HOST:-0.0.0.0}"
+PORT="${SFX_API_PORT:-8002}"
+
+for arg in "$@"; do
+  case "${arg}" in
+    moss-sfx-v2|moss|sfx) PROFILE="moss-sfx-v2" ;;
+    -h|--help)
+      cat <<'EOF'
+Uso: ia-sfx [moss-sfx-v2] [PORTA]
+  Motor isolado de Efeitos Sonoros (SFX): MOSS-SoundEffect-v2.0 (DiT 1.3B + DAC 48 kHz + Qwen3-1.7B, Apache 2.0)
+EOF
+      exit 0
+      ;;
+    *)
+      if [[ "${arg}" =~ ^[0-9]+$ ]]; then
+        PORT="${arg}"
+      else
+        echo "[ia-sfx] Argumento desconhecido: ${arg}" >&2
+        exit 1
+      fi
+      ;;
+  esac
+done
+
+if [ ! -d "${MODELS_DIR}" ] || [ ! -f "${MODELS_DIR}/model_index.json" ]; then
+  echo "[ia-sfx] ERRO: modelo MOSS-SoundEffect-v2.0 não encontrado em ${MODELS_DIR}." >&2
+  exit 1
+fi
+
+if [ ! -x "${VENV_BIN}/python" ]; then
+  echo "[ia-sfx] ERRO: venv isolado não encontrado em ${SFX_DIR}/.venv." >&2
+  exit 1
+fi
+
+mkdir -p "${LOG_DIR}" "${SFX_DIR}/cache"/{hf,uv,uv-python,pip,torch,tmp,triton,inductor,xdg} "${BASE_DIR}/exports/sfx"
+
+export HF_HOME="${SFX_DIR}/cache/hf"
+export HUGGINGFACE_HUB_CACHE="${SFX_DIR}/cache/hf/hub"
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
+export UV_CACHE_DIR="${SFX_DIR}/cache/uv"
+export UV_PYTHON_INSTALL_DIR="${SFX_DIR}/cache/uv-python"
+export PIP_CACHE_DIR="${SFX_DIR}/cache/pip"
+export TORCH_HOME="${SFX_DIR}/cache/torch"
+export XDG_CACHE_HOME="${SFX_DIR}/cache/xdg"
+export TMPDIR="${SFX_DIR}/cache/tmp"
+export TRITON_CACHE_DIR="${SFX_DIR}/cache/triton"
+export TORCHINDUCTOR_CACHE_DIR="${SFX_DIR}/cache/inductor"
+export TORCHDYNAMO_DISABLE="${TORCHDYNAMO_DISABLE:-1}"
+export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
+
+export SFX_MODEL_DIR="${MODELS_DIR}"
+export SFX_DEFAULT_OUTPUT_DIR="${BASE_DIR}/exports/sfx"
+export SFX_API_HOST="${HOST}"
+export SFX_API_PORT="${PORT}"
+
+"${BASE_DIR}/scripts/ia-stop"
+
+mkdir -p "$(dirname "${STATE_FILE}")"
+cat > "${STATE_FILE}" <<EOF
+{"engine":"sfx","profile":"${PROFILE}","port":${PORT},"updated_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+EOF
+
+LOG_FILE="${LOG_DIR}/sfx-api.log"
+echo "============================================================"
+echo "  Motor ativo   : MOSS-SoundEffect-v2.0 (DiT 1.3B, 48 kHz, Apache 2.0)"
+echo "  Modelo local  : ${MODELS_DIR}"
+echo "  Dynamo        : TORCHDYNAMO_DISABLE=${TORCHDYNAMO_DISABLE}"
+echo "  API REST      : http://127.0.0.1:${PORT}"
+echo "  Log           : ${LOG_FILE}"
+echo "============================================================"
+
+exec "${VENV_BIN}/python" "${SERVER_SCRIPT}"

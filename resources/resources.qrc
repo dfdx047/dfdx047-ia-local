@@ -49,6 +49,7 @@
         <file>icons/ui/trash.svg</file>
         <file>icons/ui/upload.svg</file>
         <file>icons/ui/video.svg</file>
+        <file>icons/ui/waveform.svg</file>
         <file>icons/ui/zap.svg</file>
     </qresource>
 </RCC>

@@ -43,6 +43,7 @@ if stop_proc "sd-server" "exact" "sd-server"; then STOPPED_ANY=1; fi
 if stop_proc "acestep-api" "full" "bin/acestep-api"; then STOPPED_ANY=1; fi
 if stop_proc "acestep.api_server" "full" "acestep\.api_server"; then STOPPED_ANY=1; fi
 if stop_proc "acestep-gradio" "full" "acestep_v15_pipeline"; then STOPPED_ANY=1; fi
+if stop_proc "sfx_api" "full" "sfx/server/sfx_api\.py"; then STOPPED_ANY=1; fi
 
 mkdir -p "$(dirname "${STATE_FILE}")"
 cat > "${STATE_FILE}" <<EOF

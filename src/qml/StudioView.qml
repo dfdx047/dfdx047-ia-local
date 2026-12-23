@@ -9,7 +9,7 @@ Item {
     objectName: "studioViewRoot"
     clip: true
 
-    // 0: Imagem & Thumbnail | 1: Vídeo | 2: Música
+    // 0: Imagem & Thumbnail | 1: Vídeo | 2: Música | 3: Efeitos (SFX)
     property int subTab: 0
     readonly property bool narrow: root.width < 820
 
@@ -17,6 +17,7 @@ Item {
     property bool imgAdvOpen: false
     property bool vidAdvOpen: false
     property bool musAdvOpen: false
+    property bool sfxAdvOpen: false
 
     // Image & Thumbnail state
     property string imgMode: "generate" // generate | edit
@@ -70,13 +71,25 @@ Item {
     property string musFormat: "wav"
     property string musExportStatus: ""
 
+    // SFX state (MOSS-SoundEffect v2.0 · 48 kHz / 24-bit WAV)
+    property string sfxQuality: "balanced"
+    property string sfxPrompt: ""
+    property double sfxSeconds: 3.0
+    property int sfxSteps: 50
+    property double sfxCfg: 4.0
+    property double sfxSigmaShift: 5.0
+    property int sfxBatch: 1
+    property bool sfxTrimSilence: true
+    property int sfxSeed: -1
+    property bool sfxLoop: false
+
     // Valid profiles per mode (z-image-turbo is NEVER listed in Edit mode)
     readonly property var currentImgProfiles: studio.imageProfilesForMode(root.imgMode)
 
-    readonly property string neededEngine: subTab === 0 ? "image" : (subTab === 1 ? "video" : "music")
+    readonly property string neededEngine: subTab === 0 ? "image" : (subTab === 1 ? "video" : (subTab === 2 ? "music" : "sfx"))
     readonly property string neededProfile: subTab === 0
                                             ? studio.normalizeImageProfileForMode(root.imgMode, root.imgProfile)
-                                            : (subTab === 1 ? "wan22" : "acestep-xl")
+                                            : (subTab === 1 ? "wan22" : (subTab === 2 ? "acestep-xl" : "moss-sfx-v2"))
     readonly property bool engineReady: hubClient.activeEngine === neededEngine
                                         && (subTab !== 0 || hubClient.activeProfile === neededProfile)
                                         && hubClient.activeHealthy
@@ -145,6 +158,16 @@ Item {
                 musSeed = (p.music.seed !== undefined) ? p.music.seed : -1;
                 musFormat = p.music.audioFormat || "wav";
             }
+            if (p.sfx) {
+                sfxQuality = p.sfx.qualityPreset || "balanced";
+                sfxSeconds = (p.sfx.seconds !== undefined) ? p.sfx.seconds : 3.0;
+                sfxSteps = p.sfx.steps || 50;
+                sfxCfg = (p.sfx.cfgScale !== undefined) ? p.sfx.cfgScale : 4.0;
+                sfxSigmaShift = (p.sfx.sigmaShift !== undefined) ? p.sfx.sigmaShift : 5.0;
+                sfxBatch = p.sfx.batchSize || 1;
+                sfxTrimSilence = (p.sfx.trimSilence !== undefined) ? p.sfx.trimSilence : true;
+                sfxSeed = (p.sfx.seed !== undefined) ? p.sfx.seed : -1;
+            }
         } catch (e) {}
     }
 
@@ -167,6 +190,11 @@ Item {
                 duration: musDuration, bpm: musBpm, keyScale: musKeyScale,
                 batchSize: musBatch, steps: musSteps, guidanceScale: musGuidance,
                 temperature: musTemp, seed: musSeed, audioFormat: musFormat
+            },
+            sfx: {
+                qualityPreset: sfxQuality, seconds: sfxSeconds, steps: sfxSteps,
+                cfgScale: sfxCfg, sigmaShift: sfxSigmaShift, batchSize: sfxBatch,
+                trimSilence: sfxTrimSilence, seed: sfxSeed
             }
         };
         studio.savePrefsJson(JSON.stringify(obj));
@@ -197,6 +225,18 @@ Item {
         persistPrefs();
     }
 
+    function applySfxQuality(preset) {
+        sfxQuality = preset;
+        if (preset === "fast") {
+            sfxSteps = 30;
+        } else if (preset === "balanced") {
+            sfxSteps = 50;
+        } else {
+            sfxSteps = 100;
+        }
+        persistPrefs();
+    }
+
     function resetCurrentTab() {
         var defs = JSON.parse(studio.defaultPrefsJson());
         if (subTab === 0 && defs.image) {
@@ -215,6 +255,10 @@ Item {
             musDuration = defs.music.duration; musBpm = defs.music.bpm; musKeyScale = defs.music.keyScale;
             musBatch = defs.music.batchSize; musSteps = defs.music.steps; musGuidance = defs.music.guidanceScale;
             musTemp = defs.music.temperature; musSeed = defs.music.seed; musFormat = defs.music.audioFormat;
+        } else if (subTab === 3 && defs.sfx) {
+            sfxQuality = defs.sfx.qualityPreset; sfxSeconds = defs.sfx.seconds; sfxSteps = defs.sfx.steps;
+            sfxCfg = defs.sfx.cfgScale; sfxSigmaShift = defs.sfx.sigmaShift; sfxBatch = defs.sfx.batchSize;
+            sfxTrimSilence = defs.sfx.trimSilence; sfxSeed = defs.sfx.seed;
         }
         persistPrefs();
     }
@@ -234,7 +278,8 @@ Item {
     function currentOutDir() {
         if (subTab === 0) return settings.studioImageOutDir;
         if (subTab === 1) return settings.studioVideoOutDir;
-        return settings.studioMusicOutDir;
+        if (subTab === 2) return settings.studioMusicOutDir;
+        return settings.studioSfxOutDir;
     }
 
     Component.onCompleted: {
@@ -270,9 +315,18 @@ Item {
         source: (root.subTab === 2 && studio.lastMusicPath.length > 0) ? ("file://" + studio.lastMusicPath) : ""
     }
 
+    // Embedded SFX Player
+    MediaPlayer {
+        id: sfxPlayer
+        loops: root.sfxLoop ? MediaPlayer.Infinite : 1
+        audioOutput: AudioOutput { id: sfxAudioOut; volume: sfxVolSlider.value }
+        source: (root.subTab === 3 && studio.lastSfxPath.length > 0) ? ("file://" + studio.lastSfxPath) : ""
+    }
+
     onSubTabChanged: {
         if (subTab !== 1 && videoPlayer.playbackState === MediaPlayer.PlayingState) videoPlayer.pause();
         if (subTab !== 2 && musicPlayer.playbackState === MediaPlayer.PlayingState) musicPlayer.pause();
+        if (subTab !== 3 && sfxPlayer.playbackState === MediaPlayer.PlayingState) sfxPlayer.pause();
     }
 
     ColumnLayout {
@@ -297,7 +351,7 @@ Item {
                     Layout.fillWidth: true
                 }
                 Label {
-                    text: "Imagem, Vídeo e Música Instrumental · Uso comercial liberado (RTX 4080 SUPER)"
+                    text: "Imagem, Vídeo, Música Instrumental e Efeitos (SFX) · Uso comercial liberado (RTX 4080 SUPER)"
                     color: Theme.textMuted
                     font.pixelSize: 11
                     elide: Text.ElideRight
@@ -318,9 +372,10 @@ Item {
 
                     Repeater {
                         model: [
-                            { idx: 0, icon: "image", label: "Imagem" },
-                            { idx: 1, icon: "video", label: "Vídeo" },
-                            { idx: 2, icon: "mic",   label: "Música" }
+                            { idx: 0, icon: "image",    label: "Imagem" },
+                            { idx: 1, icon: "video",    label: "Vídeo" },
+                            { idx: 2, icon: "mic",      label: "Música" },
+                            { idx: 3, icon: "waveform", label: "Efeitos (SFX)" }
                         ]
                         delegate: UiButton {
                             objectName: "studioSubTab_" + modelData.idx
@@ -365,7 +420,7 @@ Item {
                           : (hubClient.activeLoading || hubClient.switching
                              ? "Carregando motor (" + hubClient.activeLabel + ")..."
                              : "Motor atual: " + hubClient.activeLabel + " · Ao gerar, o app ativa automaticamente "
-                               + (root.subTab === 0 ? root.neededProfile : (root.subTab === 1 ? "Wan 2.2 TI2V-5B" : "ACE-Step 1.5 XL (4B)")))
+                               + (root.subTab === 0 ? root.neededProfile : (root.subTab === 1 ? "Wan 2.2 TI2V-5B" : (root.subTab === 2 ? "ACE-Step 1.5 XL (4B)" : "MOSS-SoundEffect v2.0"))))
                 }
                 UiButton {
                     compact: true
@@ -373,7 +428,7 @@ Item {
                     iconName: "zap"
                     enabled: hubClient.reachable && !hubClient.busy
                     text: root.subTab === 0 ? "Ativar Agora"
-                          : (root.subTab === 1 ? "Ativar Vídeo" : "Ativar Música XL")
+                          : (root.subTab === 1 ? "Ativar Vídeo" : (root.subTab === 2 ? "Ativar Música XL" : "Ativar SFX"))
                     onClicked: hubClient.switchEngine(root.neededEngine, root.neededProfile)
                 }
             }
@@ -1017,7 +1072,152 @@ Item {
                             }
                         }
 
-                        // Output Folder Selector Strip (shared cleanly across all 3 tabs)
+                        // ===================== TAB 3: EFEITOS (SFX) · MOSS-SoundEffect v2.0 =====================
+                        ColumnLayout {
+                            visible: root.subTab === 3
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 8
+                                Rectangle {
+                                    radius: Theme.radiusXs; color: Theme.accentMuted; border.color: Theme.accentBorder; border.width: 1
+                                    implicitHeight: 24; implicitWidth: sfxBadgeLbl.implicitWidth + 14
+                                    Label {
+                                        id: sfxBadgeLbl
+                                        anchors.centerIn: parent
+                                        text: "MOSS-SoundEffect v2.0 · WAV 48 kHz / 24-bit p/ DaVinci Resolve"
+                                        color: Theme.accentText; font.pixelSize: 11; font.weight: Font.DemiBold
+                                    }
+                                }
+                                Item { Layout.fillWidth: true }
+                            }
+
+                            Label { text: "Categorias rápidas (1 clique sugere base em inglês):"; color: Theme.textSecondary; font.pixelSize: 12 }
+                            Flow {
+                                Layout.fillWidth: true; spacing: 5
+                                Repeater {
+                                    model: studio.sfxCategoryChips()
+                                    delegate: UiButton {
+                                        compact: true; variant: "secondary"; text: modelData.label
+                                        onClicked: {
+                                            root.sfxPrompt = modelData.prompt;
+                                            if (modelData.seconds !== undefined) {
+                                                root.sfxSeconds = modelData.seconds;
+                                            }
+                                            root.persistPrefs();
+                                        }
+                                    }
+                                }
+                            }
+
+                            Label { text: "Descrição do Efeito Sonoro (inglês recomendado):"; color: Theme.textSecondary; font.pixelSize: 12 }
+                            Rectangle {
+                                Layout.fillWidth: true; Layout.preferredHeight: 116
+                                radius: Theme.radiusSm; color: Theme.bgCode
+                                border.color: sfxPromptEdit.activeFocus ? Theme.accentBorder : Theme.borderSubtle; border.width: 1
+                                clip: true
+
+                                Flickable {
+                                    id: sfxPromptFlick
+                                    anchors.fill: parent; anchors.margins: 2
+                                    contentWidth: width; contentHeight: Math.max(height, sfxPromptEdit.implicitHeight)
+                                    clip: true; boundsBehavior: Flickable.StopAtBounds
+                                    ScrollBar.vertical: StyledScrollBar {}
+                                    SmoothWheelHandler { flickable: sfxPromptFlick; stepPx: 70 }
+
+                                    TextArea {
+                                        id: sfxPromptEdit
+                                        objectName: "sfxPromptField"
+                                        width: sfxPromptFlick.width - 6
+                                        height: Math.max(sfxPromptFlick.height, implicitHeight)
+                                        placeholderText: "Ex.: cinematic fast deep whoosh transition sound effect, clean studio foley..."
+                                        placeholderTextColor: Theme.textMuted
+                                        text: root.sfxPrompt; onTextChanged: root.sfxPrompt = text
+                                        color: Theme.textPrimary; wrapMode: TextEdit.Wrap; font.pixelSize: 12
+                                        background: Item {}
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 8
+                                Label { text: "Duração: " + root.sfxSeconds.toFixed(1) + "s"; color: Theme.textSecondary; font.pixelSize: 11 }
+                                Slider {
+                                    Layout.fillWidth: true; from: 1.0; to: 30.0; stepSize: 0.5
+                                    value: root.sfxSeconds
+                                    onMoved: { root.sfxSeconds = Math.round(value * 2) / 2.0; root.persistPrefs(); }
+                                }
+                            }
+                            Flow {
+                                Layout.fillWidth: true; spacing: 6
+                                Repeater {
+                                    model: [1.5, 3.0, 5.0, 10.0, 20.0, 30.0]
+                                    delegate: UiButton {
+                                        compact: true
+                                        text: (modelData % 1 === 0 ? String(modelData) : modelData.toFixed(1)) + "s"
+                                        variant: Math.abs(root.sfxSeconds - modelData) < 0.05 ? "accentOutline" : "secondary"
+                                        onClicked: { root.sfxSeconds = modelData; root.persistPrefs(); }
+                                    }
+                                }
+                            }
+
+                            Label { text: "Preset de Qualidade:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 6
+                                UiButton { Layout.fillWidth: true; compact: true; text: "Rápido (30)"; variant: root.sfxQuality === "fast" ? "accentOutline" : "secondary"; onClicked: root.applySfxQuality("fast") }
+                                UiButton { Layout.fillWidth: true; compact: true; text: "Equilibrado (50)"; variant: root.sfxQuality === "balanced" ? "accentOutline" : "secondary"; onClicked: root.applySfxQuality("balanced") }
+                                UiButton { Layout.fillWidth: true; compact: true; text: "Alta Qualidade (100)"; variant: root.sfxQuality === "high" ? "accentOutline" : "secondary"; onClicked: root.applySfxQuality("high") }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 10
+                                Label { text: "Variações (Batch):"; color: Theme.textSecondary; font.pixelSize: 11 }
+                                DarkSpinBox {
+                                    objectName: "sfxBatchSpin"
+                                    Layout.preferredWidth: 100; from: 1; to: 4; value: root.sfxBatch
+                                    onValueModified: { root.sfxBatch = value; root.persistPrefs(); }
+                                }
+                                UiCheckBox {
+                                    objectName: "sfxTrimSilenceBox"
+                                    Layout.fillWidth: true
+                                    text: "Aparar silêncio nas pontas"
+                                    checked: root.sfxTrimSilence
+                                    onToggled: { root.sfxTrimSilence = checked; root.persistPrefs(); }
+                                }
+                            }
+
+                            UiButton {
+                                objectName: "sfxAdvancedToggle"
+                                Layout.fillWidth: true; compact: true; variant: "ghost"
+                                iconName: root.sfxAdvOpen ? "chevron-down" : "chevron-right"
+                                text: "Ajustes Avançados"
+                                onClicked: root.sfxAdvOpen = !root.sfxAdvOpen
+                            }
+                            ColumnLayout {
+                                visible: root.sfxAdvOpen
+                                Layout.fillWidth: true; spacing: 8
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 8
+                                    Label { text: "Steps:"; color: Theme.textSecondary; font.pixelSize: 11 }
+                                    DarkSpinBox { Layout.preferredWidth: 94; from: 20; to: 100; stepSize: 5; value: root.sfxSteps; onValueModified: { root.sfxSteps = value; root.persistPrefs(); } }
+                                    Label { text: "CFG: " + root.sfxCfg.toFixed(1); color: Theme.textSecondary; font.pixelSize: 11 }
+                                    Slider { Layout.fillWidth: true; from: 1.0; to: 12.0; stepSize: 0.5; value: root.sfxCfg; onMoved: { root.sfxCfg = Math.round(value * 2) / 2.0; root.persistPrefs(); } }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 8
+                                    Label { text: "Sigma Shift: " + root.sfxSigmaShift.toFixed(1); color: Theme.textSecondary; font.pixelSize: 11 }
+                                    Slider { Layout.fillWidth: true; from: 1.0; to: 12.0; stepSize: 0.5; value: root.sfxSigmaShift; onMoved: { root.sfxSigmaShift = Math.round(value * 2) / 2.0; root.persistPrefs(); } }
+                                    Label { text: "Seed (-1 aleat.):"; color: Theme.textSecondary; font.pixelSize: 11 }
+                                    UiTextField {
+                                        Layout.preferredWidth: 88; text: String(root.sfxSeed)
+                                        onEditingFinished: { var v = parseInt(text); root.sfxSeed = isNaN(v) ? -1 : v; root.persistPrefs(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Output Folder Selector Strip (shared cleanly across all 4 tabs)
                         Rectangle {
                             Layout.fillWidth: true
                             implicitHeight: outDirRow.implicitHeight + 10
@@ -1042,14 +1242,15 @@ Item {
                                         if (d.length > 0) {
                                             if (root.subTab === 0) settings.studioImageOutDir = d;
                                             else if (root.subTab === 1) settings.studioVideoOutDir = d;
-                                            else settings.studioMusicOutDir = d;
+                                            else if (root.subTab === 2) settings.studioMusicOutDir = d;
+                                            else settings.studioSfxOutDir = d;
                                         }
                                     }
                                 }
                                 ToolButton {
                                     Layout.preferredWidth: 22; Layout.preferredHeight: 22
                                     ToolTip.visible: hovered; ToolTip.text: "Restaurar pasta padrão"
-                                    onClicked: settings.resetStudioOutDir(root.subTab === 0 ? "image" : (root.subTab === 1 ? "video" : "music"))
+                                    onClicked: settings.resetStudioOutDir(root.subTab === 0 ? "image" : (root.subTab === 1 ? "video" : (root.subTab === 2 ? "music" : "sfx")))
                                     contentItem: Item { AppIcon { anchors.centerIn: parent; name: "rotate-ccw"; size: 11; color: Theme.textMuted } }
                                     background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                                 }
@@ -1077,7 +1278,7 @@ Item {
                                 iconName: "sparkles"
                                 enabled: !studio.busy
                                 text: root.subTab === 0 ? (root.imgMode === "edit" ? "Editar Imagem" : "Gerar Imagem")
-                                      : (root.subTab === 1 ? "Gerar Vídeo" : "Gerar Música")
+                                      : (root.subTab === 1 ? "Gerar Vídeo" : (root.subTab === 2 ? "Gerar Música" : "Gerar SFX"))
                                 onClicked: {
                                     root.persistPrefs();
                                     if (root.subTab === 0) {
@@ -1099,12 +1300,19 @@ Item {
                                             seed: root.vidSeed, outputFormat: root.vidFormat,
                                             initImagePath: root.vidInitPath
                                         });
-                                    } else {
+                                    } else if (root.subTab === 2) {
                                         studio.generateMusic({
                                             prompt: root.musPrompt, duration: root.musDuration,
                                             bpm: root.musBpm, keyScale: root.musKeyScale, batchSize: root.musBatch,
                                             steps: root.musSteps, guidanceScale: root.musGuidance,
                                             temperature: root.musTemp, seed: root.musSeed, audioFormat: root.musFormat
+                                        });
+                                    } else {
+                                        studio.generateSfx({
+                                            prompt: root.sfxPrompt, seconds: root.sfxSeconds,
+                                            steps: root.sfxSteps, cfgScale: root.sfxCfg,
+                                            sigmaShift: root.sfxSigmaShift, batchSize: root.sfxBatch,
+                                            trimSilence: root.sfxTrimSilence, seed: root.sfxSeed
                                         });
                                     }
                                 }
@@ -1301,6 +1509,99 @@ Item {
                                 color: Theme.success; font.pixelSize: 11
                             }
                         }
+
+                        // TAB 3: SFX Player + Batch Variations
+                        ColumnLayout {
+                            objectName: "studioSfxPlayerPanel"
+                            visible: root.subTab === 3
+                            anchors.fill: parent
+                            anchors.margins: 18
+                            spacing: 12
+
+                            Item { Layout.fillHeight: true }
+
+                            AppIcon {
+                                Layout.alignment: Qt.AlignHCenter
+                                name: "waveform"
+                                size: 34
+                                color: studio.lastSfxPath.length > 0 ? Theme.accentText : Theme.textMuted
+                            }
+                            Label {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                elide: Text.ElideMiddle
+                                text: studio.lastSfxPath.length > 0
+                                      ? nativeDialog.fileNameOf(studio.lastSfxPath)
+                                      : "Seus efeitos sonoros MOSS v2.0 (48 kHz / 24-bit) aparecerão aqui"
+                                color: Theme.textPrimary; font.pixelSize: 13; font.weight: Font.DemiBold
+                            }
+                            Label {
+                                visible: studio.lastSfxPath.length > 0
+                                Layout.alignment: Qt.AlignHCenter
+                                text: "WAV 48 kHz · 24-bit PCM · Pronto p/ DaVinci Resolve"
+                                color: Theme.textMuted; font.pixelSize: 11
+                            }
+
+                            RowLayout {
+                                visible: studio.lastSfxPath.length > 0
+                                Layout.fillWidth: true; spacing: 8
+                                UiButton {
+                                    compact: true; variant: "primary"
+                                    iconName: sfxPlayer.playbackState === MediaPlayer.PlayingState ? "stop" : "play"
+                                    text: sfxPlayer.playbackState === MediaPlayer.PlayingState ? "Pausar" : "Play"
+                                    onClicked: {
+                                        if (sfxPlayer.playbackState === MediaPlayer.PlayingState) sfxPlayer.pause();
+                                        else sfxPlayer.play();
+                                    }
+                                }
+                                Slider {
+                                    Layout.fillWidth: true
+                                    from: 0; to: Math.max(1, sfxPlayer.duration)
+                                    value: sfxPlayer.position
+                                    onMoved: sfxPlayer.position = value
+                                }
+                                Label {
+                                    text: root.fmtClock(sfxPlayer.position) + "/" + root.fmtClock(sfxPlayer.duration)
+                                    color: Theme.textMuted; font.pixelSize: 10; font.family: Theme.fontMono
+                                }
+                                UiButton {
+                                    compact: true; text: "Loop"
+                                    variant: root.sfxLoop ? "accentOutline" : "ghost"
+                                    onClicked: root.sfxLoop = !root.sfxLoop
+                                }
+                                Slider { id: sfxVolSlider; Layout.preferredWidth: 58; from: 0; to: 1; value: 0.90 }
+                            }
+
+                            // Batch Variations Strip (1-click audition)
+                            ColumnLayout {
+                                visible: studio.lastSfxBatch.length > 1
+                                Layout.fillWidth: true; spacing: 6
+                                Label {
+                                    text: "Variações deste lote (" + studio.lastSfxBatch.length + "):"
+                                    color: Theme.textSecondary; font.pixelSize: 11; font.weight: Font.Medium
+                                }
+                                Flow {
+                                    Layout.fillWidth: true; spacing: 6
+                                    Repeater {
+                                        model: studio.lastSfxBatch
+                                        delegate: UiButton {
+                                            compact: true
+                                            iconName: "play"
+                                            variant: studio.lastSfxPath === modelData.path ? "accentOutline" : "secondary"
+                                            text: "Var " + modelData.index + " · " + Number(modelData.durationS || 0).toFixed(1) + "s"
+                                            onClicked: {
+                                                studio.selectSfxFile(modelData.path);
+                                                sfxPlayer.source = modelData.url;
+                                                sfxPlayer.play();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Item { Layout.fillHeight: true }
+                        }
                     }
 
                     // Quick Action Buttons
@@ -1308,7 +1609,7 @@ Item {
                         Layout.fillWidth: true; spacing: 8
                         UiButton {
                             compact: true; iconName: "folder"; text: "Abrir Pasta"
-                            onClicked: studio.openExportsFolder(root.subTab === 0 ? "image" : (root.subTab === 1 ? "video" : "music"))
+                            onClicked: studio.openExportsFolder(root.subTab === 0 ? "image" : (root.subTab === 1 ? "video" : (root.subTab === 2 ? "music" : "sfx")))
                         }
                         UiButton {
                             visible: root.subTab === 0 && studio.lastImagePath.length > 0
@@ -1338,20 +1639,27 @@ Item {
                                 root.musExportStatus = "Exportado: " + nativeDialog.fileNameOf(out);
                             }
                         }
+                        UiButton {
+                            visible: root.subTab === 3 && studio.lastSfxPath.length > 0
+                            compact: true; iconName: "download"; text: "Salvar como..."
+                            onClicked: nativeDialog.saveFileCopy(studio.lastSfxPath, nativeDialog.fileNameOf(studio.lastSfxPath), "Salvar efeito sonoro (WAV) como...")
+                        }
                     }
 
                     // Recent History Strip
                     Label {
-                        text: "Recentes (" + (root.subTab === 0 ? studio.imageHistory.length : (root.subTab === 1 ? studio.videoHistory.length : studio.musicHistory.length)) + ")"
+                        text: "Recentes (" + (root.subTab === 0 ? studio.imageHistory.length : (root.subTab === 1 ? studio.videoHistory.length : (root.subTab === 2 ? studio.musicHistory.length : studio.sfxHistory.length))) + ")"
                         color: Theme.textMuted; font.pixelSize: 11; font.bold: true
                     }
                     ListView {
                         Layout.fillWidth: true; Layout.preferredHeight: 62
                         orientation: ListView.Horizontal; spacing: 8; clip: true
-                        model: root.subTab === 0 ? studio.imageHistory : (root.subTab === 1 ? studio.videoHistory : studio.musicHistory)
+                        model: root.subTab === 0 ? studio.imageHistory : (root.subTab === 1 ? studio.videoHistory : (root.subTab === 2 ? studio.musicHistory : studio.sfxHistory))
                         delegate: Rectangle {
                             width: 124; height: 56; radius: Theme.radiusSm
-                            color: Theme.bgElevated; border.color: Theme.borderSubtle; border.width: 1
+                            color: (root.subTab === 3 && studio.lastSfxPath === modelData.path) ? Theme.accentMuted : Theme.bgElevated
+                            border.color: (root.subTab === 3 && studio.lastSfxPath === modelData.path) ? Theme.accentBorder : Theme.borderSubtle
+                            border.width: 1
                             MouseArea {
                                 anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                 onClicked: {
@@ -1361,6 +1669,10 @@ Item {
                                     } else if (root.subTab === 2) {
                                         musicPlayer.source = modelData.url;
                                         musicPlayer.play();
+                                    } else if (root.subTab === 3) {
+                                        studio.selectSfxFile(modelData.path);
+                                        sfxPlayer.source = modelData.url;
+                                        sfxPlayer.play();
                                     } else {
                                         Qt.openUrlExternally(modelData.url);
                                     }

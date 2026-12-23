@@ -51,6 +51,7 @@ class AppSettings : public QObject {
     Q_PROPERTY(QString studioImageOutDir READ studioImageOutDir WRITE setStudioImageOutDir NOTIFY settingsChanged)
     Q_PROPERTY(QString studioVideoOutDir READ studioVideoOutDir WRITE setStudioVideoOutDir NOTIFY settingsChanged)
     Q_PROPERTY(QString studioMusicOutDir READ studioMusicOutDir WRITE setStudioMusicOutDir NOTIFY settingsChanged)
+    Q_PROPERTY(QString studioSfxOutDir READ studioSfxOutDir WRITE setStudioSfxOutDir NOTIFY settingsChanged)
 
     // Sampling & Chat defaults
     Q_PROPERTY(double temperature READ temperature WRITE setTemperature NOTIFY settingsChanged)
@@ -196,6 +197,8 @@ public:
     void setStudioVideoOutDir(const QString& v);
     QString studioMusicOutDir() const;
     void setStudioMusicOutDir(const QString& v);
+    QString studioSfxOutDir() const;
+    void setStudioSfxOutDir(const QString& v);
     Q_INVOKABLE void resetStudioOutDir(const QString& kind);
 
     double temperature() const { return m_temperature; }
@@ -327,6 +330,7 @@ private:
     QString m_studioImageOutDir;
     QString m_studioVideoOutDir;
     QString m_studioMusicOutDir;
+    QString m_studioSfxOutDir;
 
     double m_temperature = 0.60;
     double m_topP = 0.90;

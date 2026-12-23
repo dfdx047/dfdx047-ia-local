@@ -279,7 +279,7 @@ Item {
 
                 Label {
                     visible: !hubClient.reachable
-                    text: "dfdx047-hub offline (" + settings.hubUrl + "). Inicie dfdx047-hub.service para gerenciar atualizações de Imagem, Vídeo e Música."
+                    text: "dfdx047-hub offline (" + settings.hubUrl + "). Inicie dfdx047-hub.service para gerenciar atualizações de Imagem, Vídeo, Música e SFX."
                     color: Theme.textMuted
                     font.pixelSize: 11
                 }
@@ -287,7 +287,7 @@ Item {
                 GridLayout {
                     visible: hubClient.reachable
                     Layout.fillWidth: true
-                    columns: root.narrow ? 1 : 3
+                    columns: root.narrow ? 1 : 2
                     columnSpacing: 10
                     rowSpacing: 10
 

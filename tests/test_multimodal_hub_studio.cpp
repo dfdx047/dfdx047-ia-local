@@ -13,9 +13,13 @@
 #include "studio/StudioController.h"
 
 #include <QFile>
+#include <QHostAddress>
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
@@ -37,6 +41,7 @@ private slots:
         QCOMPARE(hub.endpointForEngine(QStringLiteral("image")), QStringLiteral("http://192.168.1.76:8081"));
         QCOMPARE(hub.endpointForEngine(QStringLiteral("video")), QStringLiteral("http://192.168.1.76:8081"));
         QCOMPARE(hub.endpointForEngine(QStringLiteral("music")), QStringLiteral("http://192.168.1.76:8001"));
+        QCOMPARE(hub.endpointForEngine(QStringLiteral("sfx")), QStringLiteral("http://192.168.1.76:8002"));
 
         const QByteArray statusJson = R"({"engine":"image","profile":"flux-klein","port":8081,"healthy":true,"loading":false,"switching":false,"gpu":{"available":true,"used_mib":9100,"total_mib":16376,"temp_c":52},"ram":{"used_mib":12000,"total_mib":31677}})";
         QVERIFY(hub.applyStatusJson(statusJson));
@@ -49,13 +54,20 @@ private slots:
         QVERIFY(hub.applyStatusJson(musicStatus));
         QCOMPARE(hub.activeLabel(), QStringLiteral("ACE-Step XL"));
 
-        const QByteArray catJson = R"JSON({"engines":[{"engine":"music","profile":"acestep-xl","name":"ACE-Step 1.5 XL (4B)","installed":true}]})JSON";
-        QVERIFY(hub.applyCatalogJson(catJson));
-        QCOMPARE(hub.catalog().size(), 1);
+        const QByteArray sfxStatus = R"({"engine":"sfx","profile":"moss-sfx-v2","port":8002,"healthy":true,"loading":false,"switching":false})";
+        QVERIFY(hub.applyStatusJson(sfxStatus));
+        QCOMPARE(hub.activeEngine(), QStringLiteral("sfx"));
+        QCOMPARE(hub.activeProfile(), QStringLiteral("moss-sfx-v2"));
+        QCOMPARE(hub.activeLabel(), QStringLiteral("MOSS SFX"));
 
-        const QByteArray updJson = R"({"checked_at":"2026-12-22T15:00:00Z","updates_count":1,"engines":[{"id":"sdcpp","name":"stable-diffusion.cpp","local_short":"a1","remote_short":"b2","has_update":true,"present":true}],"apply_job":{"running":false},"errors":[]})";
+        const QByteArray catJson = R"JSON({"engines":[{"engine":"music","profile":"acestep-xl","name":"ACE-Step 1.5 XL (4B)","installed":true},{"engine":"sfx","profile":"moss-sfx-v2","name":"Efeitos (SFX) · MOSS v2.0","installed":true}]})JSON";
+        QVERIFY(hub.applyCatalogJson(catJson));
+        QCOMPARE(hub.catalog().size(), 2);
+
+        const QByteArray updJson = R"JSON({"checked_at":"2026-12-23T13:30:00Z","updates_count":1,"engines":[{"id":"sdcpp","name":"stable-diffusion.cpp","local_short":"a1","remote_short":"b2","has_update":true,"present":true},{"id":"sfx","name":"MOSS-SoundEffect v2.0 (SFX)","local_short":"c3","remote_short":"c3","has_update":false,"present":true}],"apply_job":{"running":false},"errors":[]})JSON";
         QVERIFY(hub.applyUpdatesJson(updJson));
         QCOMPARE(hub.unifiedUpdatesCount(), 1);
+        QCOMPARE(hub.unifiedEngines().size(), 2);
     }
 
     void testStudioProfilesErrorResetNegativePresetsMusicAndCustomOutDir()
@@ -209,6 +221,164 @@ private slots:
         QVERIFY(ctrl.engineSwitchStatus().contains(QStringLiteral("Qwen4")));
         ctrl.stopGeneration();
         QCOMPARE(ctrl.switchingToQwen(), false);
+
+        // Also verify Chat auto-switch triggers when SFX engine is active on Hub
+        QVERIFY(hub.applyStatusJson(R"({"engine":"sfx","profile":"moss-sfx-v2","port":8002,"healthy":true})"));
+        ctrl.sendUserMessage(QStringLiteral("Agora volte para o Qwen4!"));
+        QCOMPARE(ctrl.switchingToQwen(), true);
+        ctrl.stopGeneration();
+        QCOMPARE(ctrl.switchingToQwen(), false);
+    }
+
+    void testSfxPayloadBatchTrimCustomOutDirAutoSwitchErrorCancelAndQmlE2E()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppSettings settings(dir.path(), dir.path() + QStringLiteral("/data"));
+        HubClient hub(&settings);
+        StudioController studio(&settings, &hub);
+
+        // 1) Category chips (8 categories for DaVinci Resolve workflow)
+        const QVariantList chips = StudioController::sfxCategoryChips();
+        QCOMPARE(chips.size(), 8);
+        QStringList labels;
+        for (const auto& c : chips) labels.append(c.toMap().value(QStringLiteral("label")).toString());
+        QVERIFY(labels.contains(QStringLiteral("Whoosh / Transição")));
+        QVERIFY(labels.contains(QStringLiteral("UI / Clique / Pop")));
+        QVERIFY(labels.contains(QStringLiteral("Papel / Foley")));
+        QVERIFY(labels.contains(QStringLiteral("Impacto / Hit")));
+        QVERIFY(labels.contains(QStringLiteral("Riser / Tensão")));
+        QVERIFY(labels.contains(QStringLiteral("Glitch / Tech")));
+        QVERIFY(labels.contains(QStringLiteral("Câmera / Tape")));
+        QVERIFY(labels.contains(QStringLiteral("Ambiente")));
+
+        // 2) Custom SFX output directory persists & resets cleanly
+        const QString customSfxDir = dir.path() + QStringLiteral("/meus_sfx");
+        settings.setStudioSfxOutDir(customSfxDir);
+        QCOMPARE(studio.outputDirFor(QStringLiteral("sfx")), customSfxDir);
+        QVERIFY(QDir(customSfxDir).exists());
+
+        // 3) Payload builder: clamping, batch 1..4, trim_silence, custom output_dir
+        QVariantMap p;
+        p[QStringLiteral("prompt")] = QStringLiteral("cinematic fast deep whoosh");
+        p[QStringLiteral("seconds")] = 3.0;
+        p[QStringLiteral("steps")] = 50;
+        p[QStringLiteral("cfgScale")] = 4.0;
+        p[QStringLiteral("sigmaShift")] = 5.0;
+        p[QStringLiteral("batchSize")] = 4;
+        p[QStringLiteral("trimSilence")] = true;
+        p[QStringLiteral("seed")] = 42;
+        const QJsonObject payload = studio.buildSfxPayload(p);
+        QCOMPARE(payload.value(QStringLiteral("prompt")).toString(), QStringLiteral("cinematic fast deep whoosh"));
+        QVERIFY(qAbs(payload.value(QStringLiteral("seconds")).toDouble() - 3.0) < 0.001);
+        QCOMPARE(payload.value(QStringLiteral("num_inference_steps")).toInt(), 50);
+        QVERIFY(qAbs(payload.value(QStringLiteral("cfg_scale")).toDouble() - 4.0) < 0.001);
+        QVERIFY(qAbs(payload.value(QStringLiteral("sigma_shift")).toDouble() - 5.0) < 0.001);
+        QCOMPARE(payload.value(QStringLiteral("batch_size")).toInt(), 4);
+        QCOMPARE(payload.value(QStringLiteral("trim_silence")).toBool(), true);
+        QCOMPARE(payload.value(QStringLiteral("seed")).toInt(), 42);
+        QCOMPARE(payload.value(QStringLiteral("output_dir")).toString(), customSfxDir);
+
+        // Out-of-range values are clamped cleanly
+        QVariantMap pClamp;
+        pClamp[QStringLiteral("prompt")] = QStringLiteral("hit");
+        pClamp[QStringLiteral("seconds")] = 99.0;
+        pClamp[QStringLiteral("steps")] = 5;
+        pClamp[QStringLiteral("batchSize")] = 9;
+        pClamp[QStringLiteral("trimSilence")] = false;
+        const QJsonObject clamped = studio.buildSfxPayload(pClamp);
+        QVERIFY(qAbs(clamped.value(QStringLiteral("seconds")).toDouble() - 30.0) < 0.001);
+        QCOMPARE(clamped.value(QStringLiteral("num_inference_steps")).toInt(), 20);
+        QCOMPARE(clamped.value(QStringLiteral("batch_size")).toInt(), 4);
+        QCOMPARE(clamped.value(QStringLiteral("trim_silence")).toBool(), false);
+
+        settings.resetStudioOutDir(QStringLiteral("sfx"));
+        QVERIFY(studio.outputDirFor(QStringLiteral("sfx")).endsWith(QStringLiteral("/sfx")));
+
+        // 4) Auto-switch triggered when Hub reports another engine active, and cancel resets busy cleanly
+        settings.setHubUrl(QStringLiteral("http://127.0.0.1:1"));
+        QVERIFY(hub.applyStatusJson(R"({"engine":"qwen4","profile":"qwen4-256k","port":8080,"healthy":true})"));
+        studio.generateSfx(p);
+        QCOMPARE(studio.busy(), true);
+        QVERIFY(studio.jobStatusText().contains(QStringLiteral("MOSS-SoundEffect")));
+        studio.cancelActiveJob();
+        QCOMPARE(studio.busy(), false);
+
+        // 5) Real mock HTTP test for Hub /api/switch -> sfx auto-switch + cancel + error reset
+        QTcpServer mockHub;
+        QVERIFY(mockHub.listen(QHostAddress::LocalHost, 0));
+        bool sawSwitchToSfx = false;
+        QObject::connect(&mockHub, &QTcpServer::newConnection, &mockHub, [&]() {
+            auto* sock = mockHub.nextPendingConnection();
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock]() {
+                const QByteArray req = sock->readAll();
+                if (req.startsWith("POST /api/switch") && req.contains("\"sfx\"")) {
+                    sawSwitchToSfx = true;
+                    const QByteArray body = R"({"ok":true,"message":"Iniciando sfx","port":8002,"status":{"engine":"sfx","profile":"moss-sfx-v2","port":8002,"healthy":false,"loading":true}})";
+                    sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                } else {
+                    const QByteArray body = R"({"engine":"qwen4","profile":"qwen4-256k","port":8080,"healthy":true})";
+                    sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                }
+                sock->flush();
+                sock->disconnectFromHost();
+            });
+            QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+        });
+        AppSettings mockSettings(dir.path(), dir.path() + QStringLiteral("/data_mock"));
+        mockSettings.setHubUrl(QStringLiteral("http://127.0.0.1:%1").arg(mockHub.serverPort()));
+        HubClient mockHubClient(&mockSettings);
+        StudioController mockStudio(&mockSettings, &mockHubClient);
+        QTRY_VERIFY_WITH_TIMEOUT(mockHubClient.reachable(), 4000);
+        QCOMPARE(mockHubClient.activeEngine(), QStringLiteral("qwen4"));
+        mockStudio.generateSfx(p);
+        QTRY_VERIFY_WITH_TIMEOUT(sawSwitchToSfx, 4000);
+        mockStudio.cancelActiveJob();
+        QCOMPARE(mockStudio.busy(), false);
+
+        // Error reset check
+        studio.simulateJobErrorForTest(QStringLiteral("Falha ao gerar SFX (HTTP 500)"), QStringLiteral("CUDA error"));
+        QCOMPARE(studio.busy(), false);
+        QCOMPARE(studio.lastError(), QStringLiteral("CUDA error"));
+
+        // 6) E2E QML verification of Efeitos (SFX) sub-tab at 1280x820 and 940x620 in Liquid Glass and Solid themes
+        const QString binPath = QStringLiteral(CMAKE_BINARY_DIR_PATH) + QStringLiteral("/dfdx047-ai");
+        QVERIFY(QFileInfo::exists(binPath));
+        struct MatrixCase { int w; int h; const char* theme; };
+        const QVector<MatrixCase> cases = {
+            {1280, 820, "liquid_glass"},
+            {940,  620, "solid"}
+        };
+        for (const auto& tc : cases) {
+            const QString dataDir = dir.path() + QStringLiteral("/qml_%1_%2_%3").arg(tc.w).arg(tc.h).arg(QString::fromLatin1(tc.theme));
+            QDir().mkpath(dataDir);
+            AppSettings sCase(dir.path(), dataDir);
+            sCase.setThemeMode(QString::fromLatin1(tc.theme));
+            sCase.setHubUrl(QStringLiteral("http://127.0.0.1:1"));
+            sCase.save();
+
+            QProcess proc;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            if (!env.contains(QStringLiteral("WAYLAND_DISPLAY")) && !env.contains(QStringLiteral("DISPLAY"))) {
+                env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+            }
+            proc.setProcessEnvironment(env);
+            proc.setProcessChannelMode(QProcess::MergedChannels);
+            proc.start(binPath, {
+                QStringLiteral("--software-render"),
+                QStringLiteral("--ui-smoke-test"),
+                QStringLiteral("--win-size"), QStringLiteral("%1x%2").arg(tc.w).arg(tc.h),
+                QStringLiteral("--data-dir"), dataDir
+            });
+            QVERIFY2(proc.waitForFinished(20000), "dfdx047-ai SFX QML E2E timed out");
+            const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+            QCOMPARE(proc.exitCode(), 0);
+            QVERIFY2(!out.contains(QStringLiteral("ReferenceError"))
+                     && !out.contains(QStringLiteral("TypeError"))
+                     && !out.contains(QStringLiteral("Unable to assign")),
+                     qPrintable(QStringLiteral("QML errors detected (%1x%2 %3):\n%4")
+                                .arg(tc.w).arg(tc.h).arg(QString::fromLatin1(tc.theme), out)));
+        }
     }
 };
 

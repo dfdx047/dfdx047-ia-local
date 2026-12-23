@@ -36,9 +36,12 @@ class StudioController : public QObject {
     Q_PROPERTY(QString lastImagePath READ lastImagePath NOTIFY resultsChanged)
     Q_PROPERTY(QString lastVideoPath READ lastVideoPath NOTIFY resultsChanged)
     Q_PROPERTY(QString lastMusicPath READ lastMusicPath NOTIFY resultsChanged)
+    Q_PROPERTY(QString lastSfxPath READ lastSfxPath NOTIFY resultsChanged)
     Q_PROPERTY(QVariantList imageHistory READ imageHistory NOTIFY resultsChanged)
     Q_PROPERTY(QVariantList videoHistory READ videoHistory NOTIFY resultsChanged)
     Q_PROPERTY(QVariantList musicHistory READ musicHistory NOTIFY resultsChanged)
+    Q_PROPERTY(QVariantList sfxHistory READ sfxHistory NOTIFY resultsChanged)
+    Q_PROPERTY(QVariantList lastSfxBatch READ lastSfxBatch NOTIFY resultsChanged)
 
     Q_PROPERTY(QString prefsJson READ prefsJson NOTIFY prefsChanged)
 
@@ -52,6 +55,8 @@ public:
     Q_INVOKABLE void generateImage(const QVariantMap& params);
     Q_INVOKABLE void generateVideo(const QVariantMap& params);
     Q_INVOKABLE void generateMusic(const QVariantMap& params);
+    Q_INVOKABLE void generateSfx(const QVariantMap& params);
+    Q_INVOKABLE void selectSfxFile(const QString& filePath);
 
     Q_INVOKABLE void openExportsFolder(const QString& kind) const;
     Q_INVOKABLE QString outputDirFor(const QString& kind) const;
@@ -64,12 +69,14 @@ public:
     Q_INVOKABLE static QString normalizeImageProfileForMode(const QString& mode, const QString& profile);
     Q_INVOKABLE static QString negativePromptPreset(const QString& presetId);
     Q_INVOKABLE static QStringList musicStyleChips();
+    Q_INVOKABLE static QVariantList sfxCategoryChips();
     static int alignWanFrames(int requested);
 
     // Pure payload builders exposed for unit testing
     QJsonObject buildImagePayload(const QVariantMap& params) const;
     QJsonObject buildVideoPayload(const QVariantMap& params) const;
     QJsonObject buildMusicPayload(const QVariantMap& params) const;
+    QJsonObject buildSfxPayload(const QVariantMap& params) const;
 
     // Exposed for unit testing error/timeout reset
     void simulateJobErrorForTest(const QString& statusText, const QString& err);
@@ -89,9 +96,12 @@ public:
     QString lastImagePath() const { return m_lastImagePath; }
     QString lastVideoPath() const { return m_lastVideoPath; }
     QString lastMusicPath() const { return m_lastMusicPath; }
+    QString lastSfxPath() const { return m_lastSfxPath; }
     QVariantList imageHistory() const { return m_imageHistory; }
     QVariantList videoHistory() const { return m_videoHistory; }
     QVariantList musicHistory() const { return m_musicHistory; }
+    QVariantList sfxHistory() const { return m_sfxHistory; }
+    QVariantList lastSfxBatch() const { return m_lastSfxBatch; }
     QString prefsJson() const;
 
 signals:
@@ -110,6 +120,9 @@ private:
     void dispatchImageJob(const QVariantMap& params);
     void dispatchVideoJob(const QVariantMap& params);
     void dispatchMusicJob(const QVariantMap& params);
+    void dispatchSfxJob(const QVariantMap& params);
+    void downloadNextSfxRemote();
+    void finalizeSfxBatch(const QVariantList& items, const QString& seedStr, const QString& metaSummary);
     void pollSwitchReady();
     void pollSdJob();
     void pollMusicJob();
@@ -159,9 +172,18 @@ private:
     QString m_lastImagePath;
     QString m_lastVideoPath;
     QString m_lastMusicPath;
+    QString m_lastSfxPath;
     QVariantList m_imageHistory;
     QVariantList m_videoHistory;
     QVariantList m_musicHistory;
+    QVariantList m_sfxHistory;
+    QVariantList m_lastSfxBatch;
+
+    // Remote SFX download queue (Mac mini M4 -> PC LAN)
+    QVariantList m_pendingSfxDownloads;
+    QVariantList m_completedSfxBatch;
+    QString m_pendingSfxSeed;
+    QString m_pendingSfxMeta;
 };
 
 } // namespace dfdx
