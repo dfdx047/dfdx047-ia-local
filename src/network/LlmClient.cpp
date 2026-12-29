@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QMimeDatabase>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QTimer>
 #include <memory>
 
@@ -448,16 +449,37 @@ void LlmClient::sendChatCompletion(const QJsonArray& messages, const ChatRequest
     body.insert(QStringLiteral("temperature"), qBound(0.0, opts.temperature, 2.0));
     body.insert(QStringLiteral("top_p"), qBound(0.01, opts.topP, 1.0));
     body.insert(QStringLiteral("top_k"), qMax(0, opts.topK));
-    // max_tokens = 0 tells Basalt-Ada to use the entire remaining context window (full model capacity)
-    body.insert(QStringLiteral("max_tokens"), opts.maxTokens > 0 ? opts.maxTokens : 0);
+    const bool isGlimmer = (opts.activeEngine.trimmed().toLower() == QStringLiteral("glimmer"));
+    // max_tokens = 0 tells Basalt-Ada to use the entire remaining context window (full model capacity).
+    // On Muse Glimmer 1.5, reasoning_content is always active even at effort="low" (~200-350 tok),
+    // so guard tiny finite max_tokens caps (< 512) to avoid empty answers cut off mid-thought.
+    int effectiveMaxTokens = opts.maxTokens > 0 ? opts.maxTokens : 0;
+    if (isGlimmer && effectiveMaxTokens > 0 && effectiveMaxTokens < 512) {
+        effectiveMaxTokens = 512;
+    }
+    body.insert(QStringLiteral("max_tokens"), effectiveMaxTokens);
 
-    if (opts.reasoningEffort == QStringLiteral("off") || opts.reasoningEffort == QStringLiteral("none")) {
+    QString effort = opts.reasoningEffort.trimmed().toLower();
+    if (isGlimmer) {
+        // Muse Glimmer 1.5 has no real thinking-off mode; valid levels are low/medium/high/xhigh
+        if (effort.isEmpty() || effort == QStringLiteral("off") || effort == QStringLiteral("none")) {
+            effort = QStringLiteral("low");
+        }
+        body.insert(QStringLiteral("reasoning_effort"), effort);
+        QJsonObject kw;
+        kw.insert(QStringLiteral("enable_thinking"), true);
+        kw.insert(QStringLiteral("preserve_reasoning"), false);
+        body.insert(QStringLiteral("chat_template_kwargs"), kw);
+    } else if (effort == QStringLiteral("off") || effort == QStringLiteral("none")) {
         body.insert(QStringLiteral("reasoning_effort"), QStringLiteral("none"));
         QJsonObject kw;
         kw.insert(QStringLiteral("enable_thinking"), false);
         body.insert(QStringLiteral("chat_template_kwargs"), kw);
-    } else if (!opts.reasoningEffort.isEmpty()) {
-        body.insert(QStringLiteral("reasoning_effort"), opts.reasoningEffort);
+    } else if (!effort.isEmpty()) {
+        if (opts.activeEngine.trimmed().toLower() == QStringLiteral("qwen4") && effort == QStringLiteral("medium")) {
+            effort = QStringLiteral("high");
+        }
+        body.insert(QStringLiteral("reasoning_effort"), effort);
         // NOTE: Do NOT send reasoning_budget_tokens=0! In Basalt-Ada, an explicit 0 opts out of
         // built-in answer-room=auto protection, causing finite max_tokens (e.g. 8192) to exhaust
         // entirely inside <think> with finish_reason=length and zero answer/tool_calls.
@@ -624,9 +646,12 @@ void LlmClient::abortCompaction()
 
 void LlmClient::requestCompactionSummary(const QJsonArray& messages,
                                          int timeoutMs,
-                                         std::function<void(bool ok, const QString& summary, const QString& error)> callback)
+                                         std::function<void(bool ok, const QString& summary, const QString& error)> callback,
+                                         const QString& activeEngine)
 {
     abortCompaction();
+
+    const bool isGlimmer = (activeEngine.trimmed().toLower() == QStringLiteral("glimmer"));
 
     QJsonObject body;
     body.insert(QStringLiteral("model"), m_settings->modelAlias());
@@ -634,10 +659,10 @@ void LlmClient::requestCompactionSummary(const QJsonArray& messages,
     body.insert(QStringLiteral("stream"), true);
     body.insert(QStringLiteral("temperature"), 0.2);
     body.insert(QStringLiteral("top_p"), 0.9);
-    body.insert(QStringLiteral("max_tokens"), 1536);
-    body.insert(QStringLiteral("reasoning_effort"), QStringLiteral("none"));
+    body.insert(QStringLiteral("max_tokens"), isGlimmer ? 3072 : 1536);
+    body.insert(QStringLiteral("reasoning_effort"), isGlimmer ? QStringLiteral("low") : QStringLiteral("none"));
     QJsonObject kw;
-    kw.insert(QStringLiteral("enable_thinking"), false);
+    kw.insert(QStringLiteral("enable_thinking"), isGlimmer);
     kw.insert(QStringLiteral("preserve_reasoning"), false);
     body.insert(QStringLiteral("chat_template_kwargs"), kw);
     // Explicitly NO tools in compaction summary call
@@ -731,7 +756,7 @@ void LlmClient::requestCompactionSummary(const QJsonArray& messages,
 
         QString summary = sse->result().content.trimmed();
         if (summary.isEmpty() && !rawAccum->isEmpty()) {
-            // Fallback for non-SSE OpenAI JSON response
+            // Fallback for non-SSE OpenAI JSON response (strictly read `content`, never `reasoning_content`)
             const auto doc = QJsonDocument::fromJson(*rawAccum);
             if (doc.isObject()) {
                 const auto choices = doc.object().value(QStringLiteral("choices")).toArray();
@@ -741,6 +766,13 @@ void LlmClient::requestCompactionSummary(const QJsonArray& messages,
                                   .value(QStringLiteral("content")).toString().trimmed();
                 }
             }
+        }
+        if (!summary.isEmpty()) {
+            static const QRegularExpression thinkClosedRe(
+                QStringLiteral(R"(<think>[\s\S]*?</think>)"),
+                QRegularExpression::CaseInsensitiveOption);
+            summary.remove(thinkClosedRe);
+            summary = summary.trimmed();
         }
 
         if (summary.size() < 20) {
@@ -904,16 +936,64 @@ void LlmClient::fetchModels()
         const QByteArray raw = reply->readAll();
         reply->deleteLater();
         QStringList models;
+        int contextLength = 0;
+        QString architecture;
+        QString statusValue;
         if (code == 200) {
             const auto doc = QJsonDocument::fromJson(raw);
             const auto arr = doc.object().value(QStringLiteral("data")).toArray();
+            const QString wantedAlias = m_settings ? m_settings->modelAlias().trimmed() : QString();
+            QJsonObject picked;
             for (const auto& item : arr) {
-                const QString id = item.toObject().value(QStringLiteral("id")).toString();
+                const QJsonObject o = item.toObject();
+                const QString id = o.value(QStringLiteral("id")).toString();
                 if (!id.isEmpty()) models.append(id);
+                if (picked.isEmpty() || (!wantedAlias.isEmpty() && id == wantedAlias)) {
+                    picked = o;
+                }
+            }
+            if (!picked.isEmpty()) {
+                contextLength = picked.value(QStringLiteral("context_length")).toInt(0);
+                if (contextLength <= 0) {
+                    contextLength = picked.value(QStringLiteral("meta")).toObject().value(QStringLiteral("n_ctx")).toInt(0);
+                }
+                if (contextLength <= 0) {
+                    contextLength = picked.value(QStringLiteral("n_ctx")).toInt(0);
+                }
+                statusValue = picked.value(QStringLiteral("status")).toObject().value(QStringLiteral("value")).toString().trimmed().toLower();
+                const QJsonObject basaltObj = picked.value(QStringLiteral("basalt")).toObject();
+                architecture = basaltObj.value(QStringLiteral("architecture")).toString().trimmed().toLower();
+                if (architecture.isEmpty()) {
+                    const QString idLower = picked.value(QStringLiteral("id")).toString().toLower();
+                    const QString modelNameLower = basaltObj.value(QStringLiteral("name")).toString().toLower();
+                    if (idLower.contains(QStringLiteral("glimmer")) || modelNameLower.contains(QStringLiteral("glimmer"))) {
+                        architecture = QStringLiteral("museglimmer");
+                    } else if (idLower.contains(QStringLiteral("qwen")) || modelNameLower.contains(QStringLiteral("qwen"))) {
+                        architecture = QStringLiteral("qwen4exp");
+                    }
+                }
+                if (architecture.isEmpty()) {
+                    const QJsonArray efforts = picked.value(QStringLiteral("reasoning")).toObject()
+                        .value(QStringLiteral("supported_efforts")).toArray();
+                    bool hasMedium = false;
+                    bool hasOff = false;
+                    for (const auto& ev : efforts) {
+                        const QString e = ev.toString().trimmed().toLower();
+                        if (e == QStringLiteral("medium")) hasMedium = true;
+                        if (e == QStringLiteral("off") || e == QStringLiteral("none")) hasOff = true;
+                    }
+                    if (hasMedium && !hasOff) {
+                        architecture = QStringLiteral("museglimmer");
+                    } else if (hasOff && !hasMedium) {
+                        architecture = QStringLiteral("qwen4exp");
+                    }
+                }
             }
             emit modelsReceived(true, models);
+            emit modelsInfoReceived(true, models, contextLength, architecture, statusValue);
         } else {
             emit modelsReceived(false, models);
+            emit modelsInfoReceived(false, models, 0, QString(), QString());
         }
     });
 }

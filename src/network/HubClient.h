@@ -103,6 +103,8 @@ private:
     void setBusy(bool v);
 
     AppSettings* m_settings = nullptr;
+    QString m_lastHubUrl;
+    QString m_lastHubToken;
     QNetworkAccessManager m_nam;
     QTimer m_pollTimer;
     bool m_windowActive = true;

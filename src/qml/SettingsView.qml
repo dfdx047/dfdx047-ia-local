@@ -206,10 +206,21 @@ Item {
                                     onActivated: function(idx) { settings.defaultExecutionMode = execKeys[idx] }
                                 }
 
+                                Label { text: "Motor LLM padrão do Chat:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                DarkComboBox {
+                                    objectName: "defaultChatEngineCombo"
+                                    Layout.fillWidth: true
+                                    readonly property var engineKeys: ["ask", "qwen4", "glimmer", "last"]
+                                    model: ["Perguntar ao enviar", "Qwen4-35B-A3B", "Muse Glimmer 1.5", "Último LLM usado"]
+                                    currentIndex: Math.max(0, engineKeys.indexOf(settings.defaultChatEngine))
+                                    onActivated: function(idx) { settings.defaultChatEngine = engineKeys[idx] }
+                                }
+
                                 Label { text: "Esforço de pensamento padrão:"; color: Theme.textSecondary; font.pixelSize: 12 }
                                 DarkComboBox {
+                                    objectName: "defaultEffortCombo"
                                     Layout.fillWidth: true
-                                    model: ["off", "low", "high", "xhigh"]
+                                    model: ["off", "low", "medium", "high", "xhigh"]
                                     currentIndex: Math.max(0, model.indexOf(settings.defaultEffort))
                                     onActivated: function(idx) { settings.defaultEffort = model[idx] }
                                 }

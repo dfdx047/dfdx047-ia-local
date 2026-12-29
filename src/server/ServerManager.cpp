@@ -32,8 +32,30 @@ ServerManager::ServerManager(AppSettings* settings,
             m_serverLoading = false;
             m_loadPercent = 0;
             m_serverBusy = false;
+            m_detectedArchitecture.clear();
         }
         emit telemetryChanged();
+    });
+
+    connect(m_client, &LlmClient::modelsInfoReceived, this,
+            [this](bool ok, const QStringList& models, int contextLength, const QString& architecture, const QString&) {
+        if (!ok) return;
+        bool changed = false;
+        if (contextLength > 0 && m_serverMaxContext != contextLength) {
+            m_serverMaxContext = contextLength;
+            changed = true;
+        }
+        if (!architecture.isEmpty() && m_detectedArchitecture != architecture) {
+            m_detectedArchitecture = architecture;
+            changed = true;
+        }
+        if (m_activeModelName.isEmpty() && !models.isEmpty()) {
+            m_activeModelName = models.first();
+            changed = true;
+        }
+        if (changed) {
+            emit telemetryChanged();
+        }
     });
 
     connect(m_client, &LlmClient::statusReceived, this, [this](bool ok, const QJsonObject& body) {
@@ -95,9 +117,23 @@ void ServerManager::onPollTick()
     m_client->checkHealth();
     if (m_serverOnline && m_serverLoaded) {
         m_client->fetchStatus();
+        m_client->fetchModels();
     }
     tailLogFile();
     emit telemetryChanged();
+}
+
+QString ServerManager::detectedLlmEngine() const
+{
+    const QString arch = m_detectedArchitecture.toLower();
+    const QString name = m_activeModelName.toLower();
+    if (arch.contains(QStringLiteral("glimmer")) || name.contains(QStringLiteral("glimmer"))) {
+        return QStringLiteral("glimmer");
+    }
+    if (arch.contains(QStringLiteral("qwen")) || name.contains(QStringLiteral("qwen"))) {
+        return QStringLiteral("qwen4");
+    }
+    return QString();
 }
 
 void ServerManager::tailLogFile()

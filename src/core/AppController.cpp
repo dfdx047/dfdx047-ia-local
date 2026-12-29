@@ -2,6 +2,7 @@
 #include "agent/ToolRegistry.h"
 #include "core/FileExporter.h"
 #include "platform/NativeFileDialog.h"
+#include "server/ServerManager.h"
 
 #include <QClipboard>
 #include <QDateTime>
@@ -1112,6 +1113,66 @@ AppController::AppController(AppSettings* settings,
     m_qwenSwitchTimer.setInterval(1200);
     connect(&m_qwenSwitchTimer, &QTimer::timeout, this, &AppController::pollQwenSwitchReady);
 
+    connect(m_llm, &LlmClient::modelsInfoReceived, this,
+            [this](bool ok, const QStringList& models, int contextLength, const QString& architecture, const QString& statusValue) {
+        if (!ok) {
+            if (m_switchingToQwen) {
+                m_switchModelsProbed = false;
+            }
+            return;
+        }
+        if (contextLength > 0 && m_currentContextLimit > contextLength) {
+            setCurrentContextLimit(contextLength);
+        }
+        QString detected;
+        const QString arch = architecture.toLower();
+        if (arch.contains(QStringLiteral("glimmer"))) {
+            detected = QStringLiteral("glimmer");
+        } else if (arch.contains(QStringLiteral("qwen"))) {
+            detected = QStringLiteral("qwen4");
+        }
+        if (!detected.isEmpty() && m_activeLlmEngine != detected) {
+            m_activeLlmEngine = detected;
+            const QString normEff = normalizeEffortForEngine(m_currentEffort, m_activeLlmEngine);
+            if (normEff != m_currentEffort) {
+                m_currentEffort = normEff;
+                persistActiveChatSettings();
+                emit chatSettingsChanged();
+            }
+            if (m_settings) m_settings->setLastActiveLlmEngine(m_activeLlmEngine);
+            emit activeLlmEngineChanged();
+        }
+        if (m_switchingToQwen) {
+            const bool loadedOk = !models.isEmpty()
+                && (statusValue.isEmpty() || statusValue == QStringLiteral("loaded"));
+            if (loadedOk) {
+                m_switchModelsReady = true;
+                const QString activeEng = (m_hub && m_hub->reachable()) ? m_hub->activeEngine() : detected;
+                const bool targetMatched = m_switchingTargetEngine.isEmpty()
+                    || activeEng == m_switchingTargetEngine
+                    || detected == m_switchingTargetEngine
+                    || activeEng == QStringLiteral("qwen4")
+                    || activeEng == QStringLiteral("glimmer");
+                if (targetMatched) {
+                    const int64_t msgId = m_pendingSwitchUserMsgId;
+                    const QString finalEng = !detected.isEmpty()
+                        ? detected
+                        : (!m_switchingTargetEngine.isEmpty() ? m_switchingTargetEngine : activeEng);
+                    if ((finalEng == QStringLiteral("qwen4") || finalEng == QStringLiteral("glimmer")) && m_settings) {
+                        m_settings->setLastActiveLlmEngine(finalEng);
+                    }
+                    syncActiveLlmEngine();
+                    cancelQwenAutoSwitch();
+                    if (msgId > 0) {
+                        startLlmTurn(msgId);
+                    }
+                }
+            } else {
+                m_switchModelsProbed = false;
+            }
+        }
+    });
+
     m_titleGenerator = new ChatTitleGenerator(m_settings, this);
     m_statusNoticeTimer.setSingleShot(true);
     connect(&m_statusNoticeTimer, &QTimer::timeout, this, &AppController::clearStatusNotice);
@@ -1121,7 +1182,28 @@ AppController::AppController(AppSettings* settings,
 
 void AppController::setHubClient(HubClient* hub)
 {
+    if (m_hub == hub) return;
+    if (m_hub) {
+        disconnect(m_hub, nullptr, this, nullptr);
+    }
     m_hub = hub;
+    if (m_hub) {
+        connect(m_hub, &HubClient::statusChanged, this, &AppController::syncActiveLlmEngine);
+        syncActiveLlmEngine();
+    }
+}
+
+void AppController::setServerManager(ServerManager* serverManager)
+{
+    if (m_serverManager == serverManager) return;
+    if (m_serverManager) {
+        disconnect(m_serverManager, nullptr, this, nullptr);
+    }
+    m_serverManager = serverManager;
+    if (m_serverManager) {
+        connect(m_serverManager, &ServerManager::telemetryChanged, this, &AppController::syncActiveLlmEngine);
+        syncActiveLlmEngine();
+    }
 }
 
 void AppController::setSpeechController(QObject* speech)
@@ -1134,23 +1216,152 @@ void AppController::setNativeFileDialog(QObject* dialog)
     m_nativeDialog = dialog;
 }
 
-void AppController::beginQwenAutoSwitch(int64_t pendingUserMessageId)
+QString AppController::normalizeEffortForEngine(const QString& effort, const QString& engine)
 {
+    const QString eff = effort.trimmed().toLower();
+    const QString eng = engine.trimmed().toLower();
+    if (eng == QStringLiteral("glimmer")) {
+        if (eff == QStringLiteral("off") || eff == QStringLiteral("none") || eff == QStringLiteral("minimal")) {
+            return QStringLiteral("low");
+        }
+        if (eff == QStringLiteral("low") || eff == QStringLiteral("medium")
+            || eff == QStringLiteral("high") || eff == QStringLiteral("xhigh")) {
+            return eff;
+        }
+        return QStringLiteral("high");
+    }
+    // Default / Qwen4
+    if (eff == QStringLiteral("none") || eff == QStringLiteral("off")) {
+        return QStringLiteral("off");
+    }
+    if (eff == QStringLiteral("medium")) {
+        return QStringLiteral("high");
+    }
+    if (eff == QStringLiteral("low") || eff == QStringLiteral("high") || eff == QStringLiteral("xhigh")) {
+        return eff;
+    }
+    return QStringLiteral("high");
+}
+
+QStringList AppController::reasoningEffortsForEngine(const QString& engine)
+{
+    if (engine.trimmed().toLower() == QStringLiteral("glimmer")) {
+        return {QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high"), QStringLiteral("xhigh")};
+    }
+    return {QStringLiteral("off"), QStringLiteral("low"), QStringLiteral("high"), QStringLiteral("xhigh")};
+}
+
+QStringList AppController::availableReasoningEfforts() const
+{
+    return reasoningEffortsForEngine(m_activeLlmEngine);
+}
+
+void AppController::syncActiveLlmEngine()
+{
+    QString detected;
+    bool healthy = false;
+    if (m_hub && m_hub->reachable()) {
+        const QString hubEng = m_hub->activeEngine().trimmed().toLower();
+        if (hubEng == QStringLiteral("qwen4") || hubEng == QStringLiteral("glimmer")) {
+            detected = hubEng;
+            healthy = m_hub->activeHealthy();
+        }
+    }
+    if (detected.isEmpty() && m_serverManager && m_serverManager->serverOnline()) {
+        const QString srvEng = m_serverManager->detectedLlmEngine();
+        if (srvEng == QStringLiteral("qwen4") || srvEng == QStringLiteral("glimmer")) {
+            detected = srvEng;
+            healthy = m_serverManager->serverLoaded();
+        }
+    }
+
+    if (healthy && (detected == QStringLiteral("qwen4") || detected == QStringLiteral("glimmer")) && m_settings) {
+        m_settings->setLastActiveLlmEngine(detected);
+    }
+
+    if (m_activeLlmEngine != detected) {
+        m_activeLlmEngine = detected;
+        if (m_activeLlmEngine == QStringLiteral("glimmer") || m_activeLlmEngine == QStringLiteral("qwen4")) {
+            const QString normEff = normalizeEffortForEngine(m_currentEffort, m_activeLlmEngine);
+            if (normEff != m_currentEffort) {
+                m_currentEffort = normEff;
+                persistActiveChatSettings();
+                emit chatSettingsChanged();
+            }
+        }
+        emit activeLlmEngineChanged();
+    }
+}
+
+bool AppController::needsChatEngineStart() const
+{
+    if (!m_hub || !m_hub->reachable()) return false;
+    if (!m_settings || m_settings->serverPort() != m_hubManagedPort) return false;
+    const QString hubEng = m_hub->activeEngine().trimmed().toLower();
+    const bool hubChatEngineActive = (hubEng == QStringLiteral("qwen4") || hubEng == QStringLiteral("glimmer"));
+    if (!hubChatEngineActive) return true;
+    return !m_hub->activeHealthy() && !m_hub->activeLoading();
+}
+
+QString AppController::resolveConfiguredChatEngine() const
+{
+    const QString pref = m_settings ? m_settings->defaultChatEngine().trimmed().toLower() : QStringLiteral("ask");
+    if (pref == QStringLiteral("qwen4") || pref == QStringLiteral("glimmer")) {
+        return pref;
+    }
+    if (pref == QStringLiteral("last")) {
+        const QString last = m_settings ? m_settings->lastActiveLlmEngine().trimmed().toLower() : QStringLiteral("qwen4");
+        return (last == QStringLiteral("glimmer")) ? QStringLiteral("glimmer") : QStringLiteral("qwen4");
+    }
+    return QStringLiteral("ask");
+}
+
+void AppController::beginLlmEngineSwitch(const QString& targetEngine, int64_t pendingUserMessageId)
+{
+    const QString normEng = (targetEngine.trimmed().toLower() == QStringLiteral("glimmer"))
+        ? QStringLiteral("glimmer")
+        : QStringLiteral("qwen4");
+    const QString profile = (normEng == QStringLiteral("glimmer"))
+        ? QStringLiteral("glimmer-256k")
+        : QStringLiteral("qwen4-256k");
+
     m_switchingToQwen = true;
+    m_switchingTargetEngine = normEng;
     m_pendingSwitchUserMsgId = pendingUserMessageId;
     m_qwenSwitchTicks = 0;
-    m_engineSwitchStatus = QStringLiteral("Trocando para o Qwen4 (Basalt-Ada)...");
+    m_switchModelsProbed = false;
+    m_switchModelsReady = false;
+    m_engineSwitchStatus = (normEng == QStringLiteral("glimmer"))
+        ? QStringLiteral("Iniciando Muse Glimmer 1.5...")
+        : QStringLiteral("Iniciando Qwen4...");
     emit engineSwitchChanged();
-    m_hub->switchEngine(QStringLiteral("qwen4"), QStringLiteral("qwen4-256k"));
+
+    if (m_hub) {
+        m_hub->switchEngine(normEng, profile);
+    }
     m_qwenSwitchTimer.start();
+}
+
+void AppController::beginQwenAutoSwitch(int64_t pendingUserMessageId)
+{
+    beginLlmEngineSwitch(QStringLiteral("qwen4"), pendingUserMessageId);
+}
+
+void AppController::startChatEngine(const QString& engine)
+{
+    if (!m_hub || !m_hub->reachable()) return;
+    beginLlmEngineSwitch(engine, 0);
 }
 
 void AppController::cancelQwenAutoSwitch()
 {
     m_qwenSwitchTimer.stop();
-    if (m_switchingToQwen || !m_engineSwitchStatus.isEmpty()) {
+    if (m_switchingToQwen || !m_engineSwitchStatus.isEmpty() || !m_switchingTargetEngine.isEmpty()) {
         m_switchingToQwen = false;
+        m_switchingTargetEngine.clear();
         m_pendingSwitchUserMsgId = 0;
+        m_switchModelsProbed = false;
+        m_switchModelsReady = false;
         m_engineSwitchStatus.clear();
         emit engineSwitchChanged();
     }
@@ -1165,21 +1376,41 @@ void AppController::pollQwenSwitchReady()
     ++m_qwenSwitchTicks;
     if (!m_hub || !m_hub->reachable()) {
         cancelQwenAutoSwitch();
-        m_lastError = QStringLiteral("Hub inacessível ao tentar iniciar o Qwen4.");
+        m_lastError = QStringLiteral("Hub inacessível ao tentar iniciar o motor LLM.");
         emit errorChanged();
         return;
     }
-    const QString activeEng = m_hub->activeEngine();
+    const QString target = m_switchingTargetEngine;
+    const QString activeEng = m_hub->activeEngine().trimmed().toLower();
     const bool isChatLlm = (activeEng == QStringLiteral("qwen4") || activeEng == QStringLiteral("glimmer"));
-    if (isChatLlm && m_hub->activeHealthy()) {
-        const int64_t msgId = m_pendingSwitchUserMsgId;
-        cancelQwenAutoSwitch();
-        startLlmTurn(msgId);
-        return;
+    const bool engineMatches = target.isEmpty() ? isChatLlm : (activeEng == target);
+    const QString targetLabel = (target == QStringLiteral("glimmer"))
+        ? QStringLiteral("Muse Glimmer 1.5")
+        : QStringLiteral("Qwen4");
+
+    if (engineMatches && m_hub->activeHealthy()) {
+        if (m_switchModelsReady) {
+            const int64_t msgId = m_pendingSwitchUserMsgId;
+            if (m_settings && (activeEng == QStringLiteral("qwen4") || activeEng == QStringLiteral("glimmer"))) {
+                m_settings->setLastActiveLlmEngine(activeEng);
+            }
+            syncActiveLlmEngine();
+            cancelQwenAutoSwitch();
+            if (msgId > 0) {
+                startLlmTurn(msgId);
+            }
+            return;
+        }
+        if (!m_switchModelsProbed && m_llm) {
+            m_switchModelsProbed = true;
+            m_engineSwitchStatus = QStringLiteral("Aguardando %1 responder em /v1/models...").arg(targetLabel);
+            emit engineSwitchChanged();
+            m_llm->fetchModels();
+        }
     }
-    if (m_qwenSwitchTicks > 80) {
+    if (m_qwenSwitchTicks > 100) {
         cancelQwenAutoSwitch();
-        m_lastError = QStringLiteral("Tempo limite aguardando o Qwen4 (Basalt-Ada) ficar pronto.");
+        m_lastError = QStringLiteral("Tempo limite aguardando %1 (Basalt-Ada) ficar pronto.").arg(targetLabel);
         emit errorChanged();
         return;
     }
@@ -1788,7 +2019,9 @@ void AppController::selectChat(qint64 chatId)
 
     m_currentChatId = chatOpt->id;
     m_currentChatTitle = chatOpt->title;
-    m_currentEffort = chatOpt->reasoningEffort;
+    m_currentEffort = m_activeLlmEngine.isEmpty()
+        ? chatOpt->reasoningEffort
+        : normalizeEffortForEngine(chatOpt->reasoningEffort, m_activeLlmEngine);
     m_currentWebSearch = chatOpt->webSearchEnabled;
     if (!chatOpt->executionMode.isEmpty()) {
         m_currentExecutionMode = chatOpt->executionMode;
@@ -1872,7 +2105,9 @@ void AppController::newChat(qint64 projectId)
     } else {
         c.title = QStringLiteral("Novo Chat");
     }
-    c.reasoningEffort = m_settings->defaultEffort();
+    c.reasoningEffort = m_activeLlmEngine.isEmpty()
+        ? m_settings->defaultEffort()
+        : normalizeEffortForEngine(m_settings->defaultEffort(), m_activeLlmEngine);
     c.webSearchEnabled = m_settings->defaultWebSearch();
     c.executionMode = projExecMode.isEmpty() ? m_settings->defaultExecutionMode() : projExecMode;
     c.agentModeEnabled = (c.executionMode == QStringLiteral("agent") || c.executionMode == QStringLiteral("plan"));
@@ -2148,7 +2383,7 @@ void AppController::requestAiTitleForChat(int64_t chatId,
 
             if (!ok || cleanTitle.size() < 3) {
                 if (userRequested) {
-                    const QString reason = error.isEmpty() ? QStringLiteral("Qwen4 offline ou indisponível") : error;
+                    const QString reason = error.isEmpty() ? QStringLiteral("Motor LLM offline ou indisponível") : error;
                     guard->setStatusNotice(QStringLiteral("Não foi possível gerar título com IA (%1)").arg(reason));
                 }
                 return;
@@ -2169,7 +2404,9 @@ void AppController::requestAiTitleForChat(int64_t chatId,
             if (userRequested) {
                 guard->setStatusNotice(QStringLiteral("Título atualizado: %1").arg(cleanTitle));
             }
-        });
+        },
+        0,
+        m_activeLlmEngine);
 }
 
 qint64 AppController::createProject(const QString& name,
@@ -2469,8 +2706,11 @@ void AppController::persistActiveChatSettings()
 
 void AppController::setCurrentEffort(const QString& effort)
 {
-    if (m_currentEffort == effort) return;
-    m_currentEffort = effort;
+    const QString norm = m_activeLlmEngine.isEmpty()
+        ? effort.trimmed().toLower()
+        : normalizeEffortForEngine(effort, m_activeLlmEngine);
+    if (norm.isEmpty() || m_currentEffort == norm) return;
+    m_currentEffort = norm;
     persistActiveChatSettings();
     emit chatSettingsChanged();
 }
@@ -2550,6 +2790,64 @@ void AppController::sendUserMessage(const QString& text, const QVariantList& att
     const QString trimmed = text.trimmed();
     if (trimmed.isEmpty() && attachments.isEmpty()) return;
     if (m_isGenerating || m_isCompacting) return;
+
+    if (needsChatEngineStart()) {
+        const QString resolved = resolveConfiguredChatEngine();
+        if (resolved == QStringLiteral("ask")) {
+            m_pendingChoiceText = trimmed;
+            m_pendingChoiceAttachments = attachments;
+            m_engineChoicePending = true;
+            emit engineChoiceChanged();
+            return;
+        }
+        commitAndDispatchUserMessage(trimmed, attachments, resolved);
+        return;
+    }
+
+    commitAndDispatchUserMessage(trimmed, attachments, QString());
+}
+
+void AppController::confirmChatEngineChoice(const QString& engine, bool rememberAsDefault)
+{
+    const QString normEng = (engine.trimmed().toLower() == QStringLiteral("glimmer"))
+        ? QStringLiteral("glimmer")
+        : QStringLiteral("qwen4");
+    if (rememberAsDefault && m_settings) {
+        m_settings->setDefaultChatEngine(normEng);
+    }
+
+    const QString text = m_pendingChoiceText;
+    const QVariantList attachments = m_pendingChoiceAttachments;
+    if (m_engineChoicePending || !m_pendingChoiceText.isEmpty() || !m_pendingChoiceAttachments.isEmpty()) {
+        m_engineChoicePending = false;
+        m_pendingChoiceText.clear();
+        m_pendingChoiceAttachments.clear();
+        emit engineChoiceChanged();
+    }
+
+    if (text.isEmpty() && attachments.isEmpty()) {
+        startChatEngine(normEng);
+        return;
+    }
+    commitAndDispatchUserMessage(text, attachments, normEng);
+}
+
+void AppController::cancelChatEngineChoice()
+{
+    if (!m_engineChoicePending) return;
+    const QString text = m_pendingChoiceText;
+    const QVariantList attachments = m_pendingChoiceAttachments;
+    m_engineChoicePending = false;
+    m_pendingChoiceText.clear();
+    m_pendingChoiceAttachments.clear();
+    emit engineChoiceChanged();
+    emit restoreComposerDraftRequested(text, attachments);
+}
+
+void AppController::commitAndDispatchUserMessage(const QString& trimmed,
+                                                 const QVariantList& attachments,
+                                                 const QString& explicitSwitchEngine)
+{
     clearAgentPauseState();
     if (m_currentChatId <= 0) newChat(m_currentProjectId.value_or(0));
 
@@ -2593,6 +2891,13 @@ void AppController::sendUserMessage(const QString& text, const QVariantList& att
         m_db->updateChatContextUsage(m_currentChatId, m_lastPromptTokens, m_lastCompletionTokens, m_usedContextTokens);
     }
     emit contextUsageChanged();
+
+    if (!explicitSwitchEngine.isEmpty() && m_hub && m_hub->reachable()) {
+        clearError();
+        m_stopRequested.store(false, std::memory_order_release);
+        beginLlmEngineSwitch(explicitSwitchEngine, userMsg.id);
+        return;
+    }
 
     startLlmTurn(userMsg.id);
 }
@@ -2799,24 +3104,33 @@ void AppController::startLlmTurn(int64_t pendingUserMessageId)
     m_stopRequested.store(false, std::memory_order_release);
     m_midTurnCompactedSinceLastStep = false;
 
-    // Auto-switch to Qwen4 ONLY when actually sending a message in Chat to the Hub-managed port (8080)
+    // Auto-switch/wait ONLY when actually sending a message in Chat to the Hub-managed port (8080)
     // and neither Qwen4 nor Muse Glimmer 1.5 is currently healthy on port 8080.
-    const QString hubEng = (m_hub && m_hub->reachable()) ? m_hub->activeEngine() : QString();
+    const QString hubEng = (m_hub && m_hub->reachable()) ? m_hub->activeEngine().trimmed().toLower() : QString();
     const bool hubChatEngineActive = (hubEng == QStringLiteral("qwen4") || hubEng == QStringLiteral("glimmer"));
     if (m_hub && m_hub->reachable()
-        && m_settings && m_settings->serverPort() == 8080
+        && m_settings && m_settings->serverPort() == m_hubManagedPort
         && (!hubChatEngineActive || !m_hub->activeHealthy())) {
-        if (hubEng == QStringLiteral("glimmer") && m_hub->activeLoading()) {
-            // Wait for Glimmer that is already loading instead of overriding with Qwen4
+        if (hubChatEngineActive && m_hub->activeLoading()) {
+            // Wait for Qwen4 or Glimmer that is already loading instead of overriding
             m_switchingToQwen = true;
+            m_switchingTargetEngine = hubEng;
             m_pendingSwitchUserMsgId = pendingUserMessageId;
             m_qwenSwitchTicks = 0;
-            m_engineSwitchStatus = QStringLiteral("Aguardando Muse Glimmer 1.5 terminar de carregar...");
+            m_switchModelsProbed = false;
+            m_switchModelsReady = false;
+            m_engineSwitchStatus = (hubEng == QStringLiteral("glimmer"))
+                ? QStringLiteral("Aguardando Muse Glimmer 1.5 terminar de carregar...")
+                : QStringLiteral("Aguardando Qwen4 terminar de carregar...");
             emit engineSwitchChanged();
             m_qwenSwitchTimer.start();
             return;
         }
-        beginQwenAutoSwitch(pendingUserMessageId);
+        const QString resolved = resolveConfiguredChatEngine();
+        const QString target = (resolved == QStringLiteral("glimmer"))
+            ? QStringLiteral("glimmer")
+            : QStringLiteral("qwen4");
+        beginLlmEngineSwitch(target, pendingUserMessageId);
         return;
     }
 
@@ -2934,7 +3248,10 @@ void AppController::sendAgentFollowUp()
 
     const MemoryMode memMode = memoryModeFromString(m_currentMemoryMode);
     ChatRequestOptions opts;
-    opts.reasoningEffort = m_currentEffort;
+    opts.activeEngine = m_activeLlmEngine;
+    opts.reasoningEffort = m_activeLlmEngine.isEmpty()
+        ? m_currentEffort
+        : normalizeEffortForEngine(m_currentEffort, m_activeLlmEngine);
     opts.temperature = m_settings->temperature();
     opts.topP = m_settings->topP();
     opts.topK = m_settings->topK();
@@ -3364,7 +3681,8 @@ void AppController::beginCompaction(CompactionOrigin origin,
                                           detSummary,
                                           keptActiveTurnTail);
             }
-        });
+        },
+        m_activeLlmEngine);
 }
 
 void AppController::finalizeCompaction(CompactionOrigin origin,
@@ -3673,10 +3991,13 @@ void AppController::resumePendingContinuation(uint64_t gen)
 
 QString AppController::buildSystemPrompt() const
 {
-    // Lean system prompt tuned for Qwen4-35B-A3B
+    const QString engineLabel = (m_activeLlmEngine == QStringLiteral("glimmer"))
+        ? QStringLiteral("Basalt-Ada Muse Glimmer 1.5")
+        : QStringLiteral("Basalt-Ada Qwen4-35B-A3B");
     QString sysPrompt = QStringLiteral(
-        "Você é o assistente DFDX047 rodando localmente (CachyOS Linux / Basalt-Ada Qwen4-35B-A3B). "
-        "Seja preciso e honesto; responda no idioma do usuário (português por padrão).");
+        "Você é o assistente DFDX047 rodando localmente (CachyOS Linux / %1). "
+        "Seja preciso e honesto; responda no idioma do usuário (português por padrão).")
+        .arg(engineLabel);
 
     if (m_settings && m_settings->directStyleNoEmoji()) {
         sysPrompt += QStringLiteral(

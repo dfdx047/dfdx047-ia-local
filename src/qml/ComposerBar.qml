@@ -112,6 +112,17 @@ GlassSurface {
         root.pendingAttachments = next;
     }
 
+    function restoreDraft(text, attachments) {
+        if (text && text.length > 0) {
+            inputArea.text = text;
+            inputArea.cursorPosition = inputArea.text.length;
+        }
+        if (attachments && attachments.length > 0) {
+            root.pendingAttachments = attachments.slice();
+        }
+        inputArea.forceActiveFocus();
+    }
+
     function triggerSend() {
         var t = inputArea.text.trim();
         if (t.length === 0 && root.pendingAttachments.length === 0) return;
@@ -770,19 +781,21 @@ GlassSurface {
                 }
             }
 
-            // Reasoning Effort Selector Pill (concise icon + level — never truncates with '...')
+            // Reasoning Effort Selector Pill (engine-aware: Qwen4 off/low/high/xhigh vs Glimmer low/medium/high/xhigh)
             DarkComboBox {
                 id: effortBox
                 objectName: "composerEffortBox"
                 pillStyle: true
                 height: 32
                 width: Math.max(84, Math.ceil(effortMetrics.advanceWidth) + 54)
-                model: ["off", "low", "high", "xhigh"]
+                model: app.availableReasoningEfforts
                 currentIndex: Math.max(0, model.indexOf(app.currentEffort))
                 iconName: "sparkles"
                 iconColor: app.currentEffort === "off" ? Theme.textMuted : Theme.accentText
                 ToolTip.visible: hovered && !popup.visible
-                ToolTip.text: "Nível de pensamento (reasoning_effort): " + currentText
+                ToolTip.text: app.isGlimmerActive
+                              ? ("Nível de pensamento (Muse Glimmer 1.5): " + currentText + " — Glimmer mantém pensamento ativo mesmo em low")
+                              : ("Nível de pensamento (reasoning_effort): " + currentText)
                 onActivated: function(idx) { app.currentEffort = model[idx] }
 
                 TextMetrics {
@@ -790,7 +803,7 @@ GlassSurface {
                     font.pixelSize: 12
                     font.family: Theme.fontSans
                     font.weight: Font.Medium
-                    text: effortBox.currentText || "xhigh"
+                    text: effortBox.currentText || "medium"
                 }
             }
 

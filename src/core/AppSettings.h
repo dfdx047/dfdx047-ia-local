@@ -47,6 +47,8 @@ class AppSettings : public QObject {
     // Multimodal Hub (PC local or remote Mac mini M4) & Studio preferences
     Q_PROPERTY(QString hubUrl READ hubUrl WRITE setHubUrl NOTIFY settingsChanged)
     Q_PROPERTY(QString hubToken READ hubToken WRITE setHubToken NOTIFY settingsChanged)
+    Q_PROPERTY(QString defaultChatEngine READ defaultChatEngine WRITE setDefaultChatEngine NOTIFY settingsChanged)
+    Q_PROPERTY(QString lastActiveLlmEngine READ lastActiveLlmEngine WRITE setLastActiveLlmEngine NOTIFY settingsChanged)
     Q_PROPERTY(QString studioPrefsJson READ studioPrefsJson WRITE setStudioPrefsJson NOTIFY settingsChanged)
     Q_PROPERTY(QString studioImageOutDir READ studioImageOutDir WRITE setStudioImageOutDir NOTIFY settingsChanged)
     Q_PROPERTY(QString studioVideoOutDir READ studioVideoOutDir WRITE setStudioVideoOutDir NOTIFY settingsChanged)
@@ -163,6 +165,7 @@ public:
 
     Q_INVOKABLE void resetThemeDefaults();
     Q_INVOKABLE void resetSamplingDefaults();
+    Q_INVOKABLE void resetSamplingDefaultsForEngine(const QString& engine, const QString& effort = QString());
 
     bool isRemote() const { return m_isRemote; }
     void setIsRemote(bool v);
@@ -187,6 +190,12 @@ public:
 
     QString hubToken() const { return m_hubToken; }
     void setHubToken(const QString& v);
+
+    QString defaultChatEngine() const { return m_defaultChatEngine; }
+    void setDefaultChatEngine(const QString& v);
+
+    QString lastActiveLlmEngine() const { return m_lastActiveLlmEngine; }
+    void setLastActiveLlmEngine(const QString& v);
 
     QString studioPrefsJson() const { return m_studioPrefsJson; }
     void setStudioPrefsJson(const QString& v);
@@ -326,6 +335,8 @@ private:
     QString m_modelAlias = QStringLiteral("local");
     QString m_hubUrl = QStringLiteral("http://127.0.0.1:8079");
     QString m_hubToken;
+    QString m_defaultChatEngine = QStringLiteral("ask");
+    QString m_lastActiveLlmEngine = QStringLiteral("qwen4");
     QString m_studioPrefsJson;
     QString m_studioImageOutDir;
     QString m_studioVideoOutDir;

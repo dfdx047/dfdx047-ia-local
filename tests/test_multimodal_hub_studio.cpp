@@ -216,13 +216,20 @@ private slots:
         QVERIFY(ctrl.buildSystemPrompt().contains(QStringLiteral("present_image(path)")));
         QCOMPARE(ctrl.switchingToQwen(), false); // Merely instantiating / opening Chat does NOT switch
 
+        // Default mode is "ask": opens choice dialog without switching yet, preserves draft on cancel
+        QCOMPARE(settings.defaultChatEngine(), QStringLiteral("ask"));
         ctrl.sendUserMessage(QStringLiteral("Oi Qwen4!"));
+        QCOMPARE(ctrl.engineChoicePending(), true);
+        QCOMPARE(ctrl.switchingToQwen(), false);
+        ctrl.confirmChatEngineChoice(QStringLiteral("qwen4"), false);
+        QCOMPARE(ctrl.engineChoicePending(), false);
         QCOMPARE(ctrl.switchingToQwen(), true);
         QVERIFY(ctrl.engineSwitchStatus().contains(QStringLiteral("Qwen4")));
         ctrl.stopGeneration();
         QCOMPARE(ctrl.switchingToQwen(), false);
 
-        // Also verify Chat auto-switch triggers when SFX engine is active on Hub
+        // Also verify Chat auto-switch triggers directly when defaultChatEngine is "qwen4" and SFX is active
+        settings.setDefaultChatEngine(QStringLiteral("qwen4"));
         QVERIFY(hub.applyStatusJson(R"({"engine":"sfx","profile":"moss-sfx-v2","port":8002,"healthy":true})"));
         ctrl.sendUserMessage(QStringLiteral("Agora volte para o Qwen4!"));
         QCOMPARE(ctrl.switchingToQwen(), true);

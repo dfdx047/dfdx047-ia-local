@@ -712,7 +712,22 @@ Item {
                                 }
                             }
                             Label {
-                                text: "0 = Ilimitado (usa 100% da janela restante; limites fixos reservam margem automática para a resposta)."
+                                objectName: "glimmerLowMaxTokensWarning"
+                                visible: app.isGlimmerActive && settings.maxTokens > 0 && settings.maxTokens < 1024
+                                text: "No Muse Glimmer 1.5, o pensamento consome parte de Max Tok mesmo em low. Recomendado: 0 (Ilimitado) ou >= 1024."
+                                color: Theme.warning
+                                font.pixelSize: 10
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+                            Label {
+                                text: app.isGlimmerActive
+                                      ? "Padrão Muse Glimmer 1.5: Temp 1.00 · Top-P 0.95 · Top-K 64 · 0 = Ilimitado."
+                                      : (app.activeLlmEngine === "qwen4"
+                                         ? (app.currentEffort === "off"
+                                            ? "Padrão Qwen4 (off): Temp 0.70 · Top-P 0.80 · Top-K 20 · 0 = Ilimitado."
+                                            : "Padrão Qwen4: Temp 1.00 · Top-P 0.95 · Top-K 20 · 0 = Ilimitado.")
+                                         : "0 = Ilimitado (usa 100% da janela restante; limites fixos reservam margem automática para a resposta).")
                                 color: Theme.textMuted
                                 font.pixelSize: 10
                                 wrapMode: Text.Wrap
@@ -729,7 +744,7 @@ Item {
                                     iconName: "rotate-ccw"
                                     variant: "secondary"
                                     compact: true
-                                    onClicked: settings.resetSamplingDefaults()
+                                    onClicked: settings.resetSamplingDefaultsForEngine(app.activeLlmEngine, app.currentEffort)
                                 }
                                 UiButton {
                                     id: popupTrimBtn
@@ -813,7 +828,7 @@ Item {
             objectName: "chatEngineBanner"
             visible: app.switchingToQwen || (hubClient.reachable && hubClient.activeEngine !== "qwen4" && hubClient.activeEngine !== "glimmer")
             Layout.fillWidth: true
-            Layout.preferredHeight: 34
+            Layout.preferredHeight: 36
             color: app.switchingToQwen ? Theme.accentMuted : Theme.bgSurface
 
             Rectangle {
@@ -828,17 +843,28 @@ Item {
                     color: app.switchingToQwen ? Theme.warning : Theme.textMuted
                 }
                 Label {
+                    objectName: "chatEngineBannerLabel"
                     Layout.fillWidth: true; elide: Text.ElideRight; font.pixelSize: 12
                     color: app.switchingToQwen ? Theme.accentText : Theme.textSecondary
                     text: app.switchingToQwen
-                          ? (app.engineSwitchStatus || "Trocando para o Qwen4 (Basalt-Ada)...")
-                          : ("Motor ativo: " + hubClient.activeLabel + " · Enviar uma mensagem ativa o Qwen4 automaticamente")
+                          ? (app.engineSwitchStatus || "Iniciando motor LLM (Basalt-Ada)...")
+                          : (hubClient.activeEngine === "offline" || !hubClient.activeEngine
+                             ? "Nenhum motor LLM ativo"
+                             : ("Motor ativo: " + hubClient.activeLabel))
                 }
                 UiButton {
+                    objectName: "chatBannerStartQwenBtn"
                     visible: !app.switchingToQwen
-                    compact: true; variant: "ghost"; iconName: "zap"; text: "Ativar Qwen4"
+                    compact: true; variant: "ghost"; iconName: "zap"; text: "Iniciar Qwen4"
                     enabled: !hubClient.busy
-                    onClicked: hubClient.switchEngine("qwen4", "qwen4-256k")
+                    onClicked: app.startChatEngine("qwen4")
+                }
+                UiButton {
+                    objectName: "chatBannerStartGlimmerBtn"
+                    visible: !app.switchingToQwen
+                    compact: true; variant: "ghost"; iconName: "sparkles"; text: "Iniciar Glimmer"
+                    enabled: !hubClient.busy
+                    onClicked: app.startChatEngine("glimmer")
                 }
             }
         }
@@ -1150,7 +1176,7 @@ Item {
                     Label {
                         text: serverManager.serverLoaded
                               ? ("Conectado a " + (serverManager.activeModelName || "Basalt-Ada") + " · " + settings.serverBaseUrl)
-                              : "Servidor Basalt-Ada offline ou carregando. Use a aba Servidor ou inicie via ia-qwen4."
+                              : "Servidor Basalt-Ada offline ou carregando. Use os botões acima, a aba Servidor ou inicie via ia-qwen4 / ia-glimmer."
                         color: Theme.textMuted
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignHCenter
@@ -1560,6 +1586,13 @@ Item {
                     app.forceSendMessage(text, attachments);
                 }
             }
+
+            Connections {
+                target: app
+                function onRestoreComposerDraftRequested(text, attachments) {
+                    composer.restoreDraft(text, attachments);
+                }
+            }
         }
     }
     }
@@ -1718,6 +1751,176 @@ Item {
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
                     Layout.fillWidth: true
+                }
+            }
+        }
+    }
+
+    // Compact GlassSurface Engine Choice Card (shown when defaultChatEngine === "ask" and no LLM is active)
+    Item {
+        id: chatEngineChoiceOverlay
+        objectName: "chatEngineChoiceOverlay"
+        visible: app.engineChoicePending
+        x: chatMainPane.x
+        y: chatMainPane.y
+        width: chatMainPane.width
+        height: chatMainPane.height
+        z: 50
+
+        onVisibleChanged: {
+            if (visible) rememberEngineCheck.checked = false;
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.withAlpha(Theme.bgBase, 0.56)
+            MouseArea {
+                anchors.fill: parent
+                onClicked: {} // Swallow clicks behind dialog
+            }
+        }
+
+        GlassSurface {
+            variant: "popup"
+            accentBordered: true
+            focused: true
+            radius: Theme.radiusLg
+            width: Math.min(parent.width - 36, 440)
+            implicitHeight: engineChoiceCol.implicitHeight + 36
+            anchors.centerIn: parent
+
+            ColumnLayout {
+                id: engineChoiceCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.margins: 18
+                spacing: 12
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    AppIcon { name: "sparkles"; size: Theme.iconMd; color: Theme.accent }
+                    Label {
+                        text: "Qual motor iniciar para esta conversa?"
+                        color: Theme.textPrimary
+                        font.pixelSize: 15
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+                }
+
+                Label {
+                    text: (hubClient.activeEngine === "offline" || !hubClient.activeEngine)
+                          ? "Nenhum motor LLM está ativo. Escolha qual modelo subir para enviar sua mensagem:"
+                          : ("Motor ativo: " + hubClient.activeLabel + ". Escolha qual motor LLM iniciar para enviar sua mensagem:")
+                    color: Theme.textSecondary
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                }
+
+                Button {
+                    id: chooseQwen4Btn
+                    objectName: "chooseQwen4Btn"
+                    Layout.fillWidth: true
+                    implicitHeight: qwenChoiceRow.implicitHeight + 18
+                    hoverEnabled: true
+                    onClicked: app.confirmChatEngineChoice("qwen4", rememberEngineCheck.checked)
+                    background: Rectangle {
+                        radius: Theme.radiusMd
+                        color: chooseQwen4Btn.hovered ? Theme.accentMuted : Theme.bgElevated
+                        border.color: chooseQwen4Btn.hovered ? Theme.accent : Theme.accentBorder
+                        border.width: 1
+                        Behavior on color { ColorAnimation { duration: Theme.animFast } }
+                    }
+                    contentItem: RowLayout {
+                        id: qwenChoiceRow
+                        spacing: 10
+                        Rectangle {
+                            Layout.preferredWidth: 32; Layout.preferredHeight: 32; radius: Theme.radiusSm
+                            color: Theme.accentMuted; border.color: Theme.accentBorder
+                            AppIcon { anchors.centerIn: parent; name: "chat"; size: Theme.iconSm; color: Theme.accentText }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label {
+                                text: "Qwen4-35B-A3B"
+                                color: Theme.textPrimary
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+                            Label {
+                                text: "rápido · 256K · ideal para escrita, visão e tarefas longas"
+                                color: Theme.textSecondary
+                                font.pixelSize: 11
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+                }
+
+                Button {
+                    id: chooseGlimmerBtn
+                    objectName: "chooseGlimmerBtn"
+                    Layout.fillWidth: true
+                    implicitHeight: glimmerChoiceRow.implicitHeight + 18
+                    hoverEnabled: true
+                    onClicked: app.confirmChatEngineChoice("glimmer", rememberEngineCheck.checked)
+                    background: Rectangle {
+                        radius: Theme.radiusMd
+                        color: chooseGlimmerBtn.hovered ? Theme.accentMuted : Theme.bgElevated
+                        border.color: chooseGlimmerBtn.hovered ? Theme.accent : Theme.borderSubtle
+                        border.width: 1
+                        Behavior on color { ColorAnimation { duration: Theme.animFast } }
+                    }
+                    contentItem: RowLayout {
+                        id: glimmerChoiceRow
+                        spacing: 10
+                        Rectangle {
+                            Layout.preferredWidth: 32; Layout.preferredHeight: 32; radius: Theme.radiusSm
+                            color: Theme.bgSurface; border.color: Theme.borderSubtle
+                            AppIcon { anchors.centerIn: parent; name: "sparkles"; size: Theme.iconSm; color: Theme.accentText }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label {
+                                text: "Muse Glimmer 1.5"
+                                color: Theme.textPrimary
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+                            Label {
+                                text: "30B denso · menos RAM · ideal para código e lógica"
+                                color: Theme.textSecondary
+                                font.pixelSize: 11
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    UiCheckBox {
+                        id: rememberEngineCheck
+                        objectName: "rememberEngineCheckBox"
+                        text: "Lembrar como padrão do Chat"
+                        Layout.fillWidth: true
+                    }
+                    UiButton {
+                        objectName: "cancelEngineChoiceBtn"
+                        text: "Cancelar"
+                        variant: "ghost"
+                        compact: true
+                        onClicked: app.cancelChatEngineChoice()
+                    }
                 }
             }
         }

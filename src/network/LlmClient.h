@@ -19,6 +19,7 @@ namespace dfdx {
 
 struct ChatRequestOptions {
     QString reasoningEffort = QStringLiteral("high");
+    QString activeEngine; // "qwen4" | "glimmer" | ""
     double temperature = 0.60;
     double topP = 0.90;
     int topK = 20;
@@ -38,7 +39,8 @@ public:
 
     void requestCompactionSummary(const QJsonArray& messages,
                                   int timeoutMs,
-                                  std::function<void(bool ok, const QString& summary, const QString& error)> callback);
+                                  std::function<void(bool ok, const QString& summary, const QString& error)> callback,
+                                  const QString& activeEngine = QString());
     void abortCompaction();
     bool isCompactionRequestActive() const { return m_compactionReply != nullptr; }
 
@@ -78,6 +80,11 @@ signals:
     void statusReceived(bool ok, const QJsonObject& body);
     void trimCompleted(bool ok, const QString& message);
     void modelsReceived(bool ok, const QStringList& models);
+    void modelsInfoReceived(bool ok,
+                            const QStringList& models,
+                            int contextLength,
+                            const QString& architecture,
+                            const QString& statusValue);
 
 private:
     QNetworkRequest makeRequest(const QString& path) const;

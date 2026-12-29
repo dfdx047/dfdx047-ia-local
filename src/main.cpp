@@ -213,6 +213,7 @@ int main(int argc, char* argv[])
     dfdx::BackupManager backupManager(&settings, &db, &memoryManager);
     dfdx::AppController controller(&settings, &db, platform.get(), &llm, &messageModel, &memoryManager, &agentRunner, &artifactManager, &activityTracker);
     controller.setHubClient(&hubClient);
+    controller.setServerManager(&serverManager);
     controller.setSpeechController(&speechController);
     controller.setNativeFileDialog(&nativeDialog);
 

@@ -32,7 +32,8 @@ public:
                        const QString& userSnippet,
                        const QString& assistantSnippet,
                        Callback callback,
-                       int timeoutMs = 0);
+                       int timeoutMs = 0,
+                       const QString& activeEngine = QString());
 
     bool isInFlight(int64_t chatId) const { return m_inFlight.contains(chatId); }
     void setDefaultTimeoutMs(int ms) { m_defaultTimeoutMs = qBound(250, ms, 60000); }

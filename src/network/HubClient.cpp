@@ -21,9 +21,17 @@ HubClient::HubClient(AppSettings* settings, QObject* parent)
         }
     });
     if (m_settings) {
+        m_lastHubUrl = baseUrl();
+        m_lastHubToken = resolvedToken();
         connect(m_settings, &AppSettings::settingsChanged, this, [this]() {
-            refreshStatus();
-            refreshCatalog();
+            const QString curUrl = baseUrl();
+            const QString curTok = resolvedToken();
+            if (curUrl != m_lastHubUrl || curTok != m_lastHubToken) {
+                m_lastHubUrl = curUrl;
+                m_lastHubToken = curTok;
+                refreshStatus();
+                refreshCatalog();
+            }
         });
     }
     m_pollTimer.start();

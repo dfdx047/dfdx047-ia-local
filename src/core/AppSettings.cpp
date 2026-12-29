@@ -194,6 +194,17 @@ void AppSettings::load()
     m_modelAlias = o.value(QStringLiteral("modelAlias")).toString(m_modelAlias);
     m_hubUrl = o.value(QStringLiteral("hubUrl")).toString(m_hubUrl);
     m_hubToken = o.value(QStringLiteral("hubToken")).toString(m_hubToken);
+    {
+        const QString dce = o.value(QStringLiteral("defaultChatEngine")).toString(m_defaultChatEngine).trimmed().toLower();
+        if (dce == QStringLiteral("ask") || dce == QStringLiteral("qwen4")
+            || dce == QStringLiteral("glimmer") || dce == QStringLiteral("last")) {
+            m_defaultChatEngine = dce;
+        }
+        const QString lastEng = o.value(QStringLiteral("lastActiveLlmEngine")).toString(m_lastActiveLlmEngine).trimmed().toLower();
+        if (lastEng == QStringLiteral("qwen4") || lastEng == QStringLiteral("glimmer")) {
+            m_lastActiveLlmEngine = lastEng;
+        }
+    }
     m_studioPrefsJson = o.value(QStringLiteral("studioPrefsJson")).toString(m_studioPrefsJson);
     m_studioImageOutDir = o.value(QStringLiteral("studioImageOutDir")).toString(m_studioImageOutDir);
     m_studioVideoOutDir = o.value(QStringLiteral("studioVideoOutDir")).toString(m_studioVideoOutDir);
@@ -268,6 +279,8 @@ void AppSettings::save()
     o.insert(QStringLiteral("modelAlias"), m_modelAlias);
     o.insert(QStringLiteral("hubUrl"), m_hubUrl);
     o.insert(QStringLiteral("hubToken"), m_hubToken);
+    o.insert(QStringLiteral("defaultChatEngine"), m_defaultChatEngine);
+    o.insert(QStringLiteral("lastActiveLlmEngine"), m_lastActiveLlmEngine);
     o.insert(QStringLiteral("studioPrefsJson"), m_studioPrefsJson);
     o.insert(QStringLiteral("studioImageOutDir"), m_studioImageOutDir);
     o.insert(QStringLiteral("studioVideoOutDir"), m_studioVideoOutDir);
@@ -384,10 +397,36 @@ void AppSettings::resetThemeDefaults()
 
 void AppSettings::resetSamplingDefaults()
 {
-    m_temperature = 0.60;
-    m_topP = 0.90;
-    m_topK = 20;
-    m_maxTokens = 0;
+    resetSamplingDefaultsForEngine(QString(), QString());
+}
+
+void AppSettings::resetSamplingDefaultsForEngine(const QString& engine, const QString& effort)
+{
+    const QString eng = engine.trimmed().toLower();
+    const QString eff = effort.trimmed().toLower();
+    if (eng == QStringLiteral("glimmer")) {
+        m_temperature = 1.0;
+        m_topP = 0.95;
+        m_topK = 64;
+        m_maxTokens = 0;
+    } else if (eng == QStringLiteral("qwen4")) {
+        if (eff == QStringLiteral("off") || eff == QStringLiteral("none")) {
+            m_temperature = 0.70;
+            m_topP = 0.80;
+            m_topK = 20;
+            m_maxTokens = 0;
+        } else {
+            m_temperature = 1.0;
+            m_topP = 0.95;
+            m_topK = 20;
+            m_maxTokens = 0;
+        }
+    } else {
+        m_temperature = 0.60;
+        m_topP = 0.90;
+        m_topK = 20;
+        m_maxTokens = 0;
+    }
     m_samplingMigratedV104 = true;
     save();
     emit settingsChanged();
@@ -399,6 +438,20 @@ void AppSettings::setApiKey(const QString& v) { SET_AND_SAVE(m_apiKey, v) }
 void AppSettings::setModelAlias(const QString& v) { SET_AND_SAVE(m_modelAlias, v) }
 void AppSettings::setHubUrl(const QString& v) { SET_AND_SAVE(m_hubUrl, v.trimmed()) }
 void AppSettings::setHubToken(const QString& v) { SET_AND_SAVE(m_hubToken, v.trimmed()) }
+void AppSettings::setDefaultChatEngine(const QString& v)
+{
+    QString norm = v.trimmed().toLower();
+    if (norm != QStringLiteral("qwen4") && norm != QStringLiteral("glimmer") && norm != QStringLiteral("last")) {
+        norm = QStringLiteral("ask");
+    }
+    SET_AND_SAVE(m_defaultChatEngine, norm)
+}
+void AppSettings::setLastActiveLlmEngine(const QString& v)
+{
+    const QString norm = v.trimmed().toLower();
+    if (norm != QStringLiteral("qwen4") && norm != QStringLiteral("glimmer")) return;
+    SET_AND_SAVE(m_lastActiveLlmEngine, norm)
+}
 void AppSettings::setStudioPrefsJson(const QString& v) { SET_AND_SAVE(m_studioPrefsJson, v) }
 void AppSettings::setStudioImageOutDir(const QString& v) { SET_AND_SAVE(m_studioImageOutDir, v.trimmed()) }
 void AppSettings::setStudioVideoOutDir(const QString& v) { SET_AND_SAVE(m_studioVideoOutDir, v.trimmed()) }

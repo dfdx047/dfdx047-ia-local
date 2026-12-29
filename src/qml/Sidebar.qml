@@ -594,11 +594,19 @@ GlassSurface {
                         ToolTip.visible: hovered
                         ToolTip.text: (hubClient.reachable ? (hubClient.activeEngine !== "offline") : (serverManager.serverLoaded || serverManager.serverLoading))
                                       ? "Parar motor ativo e liberar VRAM"
-                                      : "Iniciar motor Qwen4 (Basalt-Ada)"
+                                      : ((settings.defaultChatEngine === "glimmer" || (settings.defaultChatEngine === "last" && settings.lastActiveLlmEngine === "glimmer"))
+                                         ? "Iniciar motor Muse Glimmer 1.5 (Basalt-Ada)"
+                                         : "Iniciar motor Qwen4 (Basalt-Ada)")
                         onClicked: {
                             if (hubClient.reachable) {
-                                if (hubClient.activeEngine !== "offline") hubClient.stopAllEngines();
-                                else hubClient.switchEngine("qwen4", "qwen4-256k");
+                                if (hubClient.activeEngine !== "offline") {
+                                    hubClient.stopAllEngines();
+                                } else {
+                                    var targetEng = (settings.defaultChatEngine === "glimmer"
+                                                     || (settings.defaultChatEngine === "last" && settings.lastActiveLlmEngine === "glimmer"))
+                                                    ? "glimmer" : "qwen4";
+                                    app.startChatEngine(targetEng);
+                                }
                             } else {
                                 if (serverManager.serverLoaded || serverManager.serverLoading) serverManager.stopServer();
                                 else serverManager.startServer();
@@ -813,7 +821,7 @@ GlassSurface {
                 hoverEnabled: true
                 enabled: root.qwenOnline && app.titleGeneratingChatId !== root.menuTargetId
                 ToolTip.visible: hovered && !root.qwenOnline
-                ToolTip.text: "Conecte ou ative o Qwen4 para gerar título com IA"
+                ToolTip.text: "Conecte ou ative um motor LLM (Qwen4 ou Glimmer) para gerar título com IA"
                 onClicked: {
                     var cid = root.menuTargetId;
                     chatActionsMenu.close();

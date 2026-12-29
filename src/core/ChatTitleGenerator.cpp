@@ -386,7 +386,8 @@ void ChatTitleGenerator::generateTitle(int64_t chatId,
                                        const QString& userSnippet,
                                        const QString& assistantSnippet,
                                        Callback callback,
-                                       int timeoutMs)
+                                       int timeoutMs,
+                                       const QString& activeEngine)
 {
     if (!m_settings || chatId <= 0) {
         if (callback) callback(chatId, false, QString(), QStringLiteral("Configuração inválida"));
@@ -422,17 +423,29 @@ void ChatTitleGenerator::generateTitle(int64_t chatId,
         }
     };
 
+    const bool isGlimmer = (activeEngine.trimmed().toLower() == QStringLiteral("glimmer"));
+
     QJsonObject body;
     body.insert(QStringLiteral("model"), m_settings->modelAlias());
     body.insert(QStringLiteral("messages"), messages);
     body.insert(QStringLiteral("stream"), false);
-    body.insert(QStringLiteral("reasoning_effort"), QStringLiteral("off"));
     body.insert(QStringLiteral("temperature"), 0.25);
-    body.insert(QStringLiteral("max_tokens"), 28);
-    QJsonObject kw;
-    kw.insert(QStringLiteral("enable_thinking"), false);
-    kw.insert(QStringLiteral("preserve_reasoning"), false);
-    body.insert(QStringLiteral("chat_template_kwargs"), kw);
+    if (isGlimmer) {
+        // Muse Glimmer 1.5 ignores off/none and spends ~200-350 tokens reasoning before content
+        body.insert(QStringLiteral("reasoning_effort"), QStringLiteral("low"));
+        body.insert(QStringLiteral("max_tokens"), 448);
+        QJsonObject kw;
+        kw.insert(QStringLiteral("enable_thinking"), true);
+        kw.insert(QStringLiteral("preserve_reasoning"), false);
+        body.insert(QStringLiteral("chat_template_kwargs"), kw);
+    } else {
+        body.insert(QStringLiteral("reasoning_effort"), QStringLiteral("off"));
+        body.insert(QStringLiteral("max_tokens"), 28);
+        QJsonObject kw;
+        kw.insert(QStringLiteral("enable_thinking"), false);
+        kw.insert(QStringLiteral("preserve_reasoning"), false);
+        body.insert(QStringLiteral("chat_template_kwargs"), kw);
+    }
     // Explicitly NO tools
 
     const int effTimeout = qBound(250, timeoutMs > 0 ? timeoutMs : m_defaultTimeoutMs, 60000);

@@ -22,6 +22,8 @@ class ServerManager : public QObject {
     Q_PROPERTY(bool serverBusy READ serverBusy NOTIFY telemetryChanged)
     Q_PROPERTY(int loadPercent READ loadPercent NOTIFY telemetryChanged)
     Q_PROPERTY(QString activeModelName READ activeModelName NOTIFY telemetryChanged)
+    Q_PROPERTY(QString detectedArchitecture READ detectedArchitecture NOTIFY telemetryChanged)
+    Q_PROPERTY(QString detectedLlmEngine READ detectedLlmEngine NOTIFY telemetryChanged)
     Q_PROPERTY(int serverMaxContext READ serverMaxContext NOTIFY telemetryChanged)
     Q_PROPERTY(bool serverImagesEnabled READ serverImagesEnabled NOTIFY telemetryChanged)
     Q_PROPERTY(double currentTokPerSec READ currentTokPerSec NOTIFY telemetryChanged)
@@ -60,6 +62,8 @@ public:
     bool serverBusy() const { return m_serverBusy; }
     int loadPercent() const { return m_loadPercent; }
     QString activeModelName() const { return m_activeModelName; }
+    QString detectedArchitecture() const { return m_detectedArchitecture; }
+    QString detectedLlmEngine() const;
     int serverMaxContext() const { return m_serverMaxContext; }
     bool serverImagesEnabled() const { return m_serverImagesEnabled; }
     double currentTokPerSec() const { return m_currentTokPerSec; }
@@ -107,6 +111,7 @@ private:
     bool m_serverBusy = false;
     int m_loadPercent = 0;
     QString m_activeModelName;
+    QString m_detectedArchitecture;
     int m_serverMaxContext = 262144;
     bool m_serverImagesEnabled = true;
     double m_currentTokPerSec = 0.0;

@@ -20,6 +20,8 @@
 
 namespace dfdx {
 
+class ServerManager;
+
 class AppController : public QObject {
     Q_OBJECT
 
@@ -60,7 +62,14 @@ class AppController : public QObject {
 
     Q_PROPERTY(bool isGenerating READ isGenerating NOTIFY generatingChanged)
     Q_PROPERTY(bool switchingToQwen READ switchingToQwen NOTIFY engineSwitchChanged)
+    Q_PROPERTY(QString switchingTargetEngine READ switchingTargetEngine NOTIFY engineSwitchChanged)
     Q_PROPERTY(QString engineSwitchStatus READ engineSwitchStatus NOTIFY engineSwitchChanged)
+    Q_PROPERTY(QString activeLlmEngine READ activeLlmEngine NOTIFY activeLlmEngineChanged)
+    Q_PROPERTY(bool isGlimmerActive READ isGlimmerActive NOTIFY activeLlmEngineChanged)
+    Q_PROPERTY(QStringList availableReasoningEfforts READ availableReasoningEfforts NOTIFY activeLlmEngineChanged)
+    Q_PROPERTY(bool engineChoicePending READ engineChoicePending NOTIFY engineChoiceChanged)
+    Q_PROPERTY(QString pendingChoiceText READ pendingChoiceText NOTIFY engineChoiceChanged)
+    Q_PROPERTY(QVariantList pendingChoiceAttachments READ pendingChoiceAttachments NOTIFY engineChoiceChanged)
     Q_PROPERTY(double liveTokPerSec READ liveTokPerSec NOTIFY liveMetricsChanged)
     Q_PROPERTY(qint64 liveElapsedMs READ liveElapsedMs NOTIFY liveMetricsChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY errorChanged)
@@ -92,11 +101,22 @@ public:
                            QObject* parent = nullptr);
 
     void setHubClient(HubClient* hub);
+    void setServerManager(ServerManager* serverManager);
     void setSpeechController(QObject* speech);
     void setNativeFileDialog(QObject* dialog);
     bool switchingToQwen() const { return m_switchingToQwen; }
+    QString switchingTargetEngine() const { return m_switchingTargetEngine; }
     QString engineSwitchStatus() const { return m_engineSwitchStatus; }
+    QString activeLlmEngine() const { return m_activeLlmEngine; }
+    bool isGlimmerActive() const { return m_activeLlmEngine == QStringLiteral("glimmer"); }
+    QStringList availableReasoningEfforts() const;
+    bool engineChoicePending() const { return m_engineChoicePending; }
+    QString pendingChoiceText() const { return m_pendingChoiceText; }
+    QVariantList pendingChoiceAttachments() const { return m_pendingChoiceAttachments; }
     QString lastExportedFilePath() const { return m_lastExportedFilePath; }
+
+    static QString normalizeEffortForEngine(const QString& effort, const QString& engine);
+    static QStringList reasoningEffortsForEngine(const QString& engine);
 
     QString buildSystemPrompt() const;
 
@@ -207,6 +227,9 @@ public:
     Q_INVOKABLE void setPendingAttachments(const QVariantList& attachments);
 
     Q_INVOKABLE void sendUserMessage(const QString& text, const QVariantList& attachments = {});
+    Q_INVOKABLE void confirmChatEngineChoice(const QString& engine, bool rememberAsDefault = false);
+    Q_INVOKABLE void cancelChatEngineChoice();
+    Q_INVOKABLE void startChatEngine(const QString& engine);
     Q_INVOKABLE qint64 enqueueMessage(const QString& text, const QVariantList& attachments = {});
     Q_INVOKABLE void forceSendMessage(const QString& text, const QVariantList& attachments = {});
     Q_INVOKABLE void forceSendQueuedMessage(qint64 queueId);
@@ -240,6 +263,8 @@ public:
     void flushStreamingNow();
     void setCompactionSummaryTimeoutMs(int ms);
     void setTitleGenerationTimeoutMs(int ms);
+    void setHubManagedPortForTest(int port) { m_hubManagedPort = port; }
+    void setSwitchPollIntervalMsForTest(int ms) { m_qwenSwitchTimer.setInterval(qBound(10, ms, 5000)); }
     int64_t compactedBeforeMessageId() const { return m_compactedBeforeMessageId; }
     QString compactionSummary() const { return m_compactionSummary; }
 
@@ -262,6 +287,9 @@ signals:
     void agentPauseChanged();
     void queuedMessagesChanged();
     void engineSwitchChanged();
+    void activeLlmEngineChanged();
+    void engineChoiceChanged();
+    void restoreComposerDraftRequested(const QString& text, const QVariantList& attachments);
     void scrollToBottomRequested();
     void attachmentsPrepared(const QVariantList& attachments);
 
@@ -345,6 +373,11 @@ private:
     void closeOpenTextAndReasoningSegments();
     void pauseAgentTurn(const QString& reason, bool canContinue);
     void clearAgentPauseState();
+    void syncActiveLlmEngine();
+    bool needsChatEngineStart() const;
+    QString resolveConfiguredChatEngine() const;
+    void commitAndDispatchUserMessage(const QString& trimmed, const QVariantList& attachments, const QString& explicitSwitchEngine);
+    void beginLlmEngineSwitch(const QString& targetEngine, int64_t pendingUserMessageId);
     void beginQwenAutoSwitch(int64_t pendingUserMessageId);
     void pollQwenSwitchReady();
     void cancelQwenAutoSwitch();
@@ -369,14 +402,23 @@ private:
     ArtifactManager* m_artifacts = nullptr;
     ActivityTracker* m_activity = nullptr;
     HubClient* m_hub = nullptr;
+    ServerManager* m_serverManager = nullptr;
     QObject* m_speech = nullptr;
     QObject* m_nativeDialog = nullptr;
     QString m_lastExportedFilePath;
     QTimer m_qwenSwitchTimer;
     bool m_switchingToQwen = false;
+    QString m_switchingTargetEngine;
     QString m_engineSwitchStatus;
     int64_t m_pendingSwitchUserMsgId = 0;
     int m_qwenSwitchTicks = 0;
+    bool m_switchModelsProbed = false;
+    bool m_switchModelsReady = false;
+    int m_hubManagedPort = 8080;
+    QString m_activeLlmEngine;
+    bool m_engineChoicePending = false;
+    QString m_pendingChoiceText;
+    QVariantList m_pendingChoiceAttachments;
 
     QVariantList m_projects;
     QVariantList m_standaloneChats;

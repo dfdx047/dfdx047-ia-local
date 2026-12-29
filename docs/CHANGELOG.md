@@ -2,6 +2,25 @@
 
 Todas as alterações notáveis do aplicativo **DFDX047** são registradas cronologicamente neste arquivo.
 
+## [1.4.1] — 2026-12-29 (Paridade Total Qwen4 vs. Muse Glimmer 1.5 no Chat, `reasoning_effort` Dinâmico, Amostragem, Contexto & Trim)
+### Adicionado e Aprimorado
+- **Escolha do Motor LLM ao Enviar Mensagem no Chat (`AppSettings` + `AppController` + `ChatView.qml` + `SettingsView.qml` + `Sidebar.qml`):**
+  - Nova preferência persistida `defaultChatEngine` (`"ask"` padrão **Perguntar ao enviar**, `"qwen4"`, `"glimmer"`, `"last"` **Último LLM usado**) e `lastActiveLlmEngine` atualizada automaticamente sempre que Qwen4 ou Muse Glimmer 1.5 fica online, com seletor limpo na aba **Configurações → Geral**.
+  - Banner do Chat atualizado para refletir o estado real (*"Nenhum motor LLM ativo"* ou *"Motor ativo: \<Motor\>"*) com **dois botões de 1 clique**: **`Iniciar Qwen4`** e **`Iniciar Glimmer`**.
+  - Novo diálogo compacto em `GlassSurface` (**"Qual motor iniciar para esta conversa?"**) quando `defaultChatEngine == "ask"` e nenhum LLM está ativo: segura mensagem e anexos sem perdê-los, oferece botões destacados para **Qwen4-35B-A3B** e **Muse Glimmer 1.5**, checkbox *"Lembrar como padrão do Chat"* e **Cancelar** devolvendo o rascunho + anexos intactos ao composer.
+  - Auto-disparo garantido da mensagem pendente assim que o motor escolhido via `dfdx047-hub` responde pronto em `GET /v1/models`.
+- **Níveis de `reasoning_effort` Conscientes do Motor + Gerador de Títulos no Glimmer (`ComposerBar.qml` + `AppController` + `ChatTitleGenerator` + OpenCode):**
+  - Seletor do composer alterna dinamicamente entre **`off | low | high | xhigh`** no Qwen4 e **`low | medium | high | xhigh`** no Muse Glimmer 1.5 (com tooltip explicando que o Glimmer mantém pensamento ativo mesmo em `low`), convertendo automaticamente `off → low` ao ir para Glimmer e `medium → high` ao ir para Qwen4.
+  - `ChatTitleGenerator` adaptado para Glimmer (`reasoning_effort: "low"`, `max_tokens: 448`, extração exclusiva de `content` ignorando `reasoning_content` e preservação do fallback local em caso de vazio).
+  - Adicionada variante `"medium": { "reasoningEffort": "medium" }` em `~/.config/opencode/opencode.json` (validado com `opencode debug config`).
+- **Paridade Completa de Amostragem, Contexto, Compactação e Trim de VRAM (`AppSettings` + `LlmClient` + `ServerManager` + `AppController` + `HubClient`):**
+  - Padrões recomendados por motor ao clicar **Restaurar Padrão** (sem sobrescrever ajustes manuais salvos): **Qwen4** `1.0 / 0.95 / top_k 20` (`0.70 / 0.80 / 20` em `off`) e **Muse Glimmer 1.5** `1.0 / 0.95 / top_k 64`, com aviso visual e guarda mínima (`>= 512`) contra `max_tokens` muito baixo no Glimmer.
+  - Leitura real de `context_length` / `meta.n_ctx` e detecção automática de arquitetura via `reasoning.supported_efforts` em `GET /v1/models` (`LlmClient` + `ServerManager`), garantindo janela efetiva e contagem exata de `usage.prompt_tokens` mesmo sem `dfdx047-hub`.
+  - Compactação manual e auto-compact (`~88%`) no Glimmer usando `reasoning_effort: "low"` e `max_tokens: 3072`, extraindo apenas `content` final (ignorando `reasoning_content`), preservando o fallback determinístico local e disparando `POST /v1/trim`.
+  - Corrigido disparo redundante de `HubClient::refreshStatus()` em `settingsChanged` (agora dispara apenas quando `hubUrl` ou `hubToken` mudam).
+- **Testes, Orçamento & Empacotamento:**
+  - Nova suíte `test_glimmer_parity_v141` (`17/17` suítes `ctest` 100% verdes), validação real ao vivo em `127.0.0.1:8080` com `ia-glimmer`, `0` warnings QML, `< 125 MiB` RSS e `0 MiB` VRAM em `--software-render`, zero `QtWebEngine`/Chromium e espelho `ops/` sincronizado.
+
 ## [1.4.0] — 2026-12-29 (Muse Glimmer 1.5 Dense STQ + Barra de Ações Estilo Gemini no Chat + Piper TTS PT-BR CPU)
 ### Adicionado
 - **Suporte Completo ao Muse Glimmer 1.5 (Dense 30B STQ 3.00bpw-Attn3.50, Apache 2.0):**
