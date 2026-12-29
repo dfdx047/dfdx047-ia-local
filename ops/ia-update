@@ -1,0 +1,478 @@
+#!/bin/bash
+set -euo pipefail
+
+BASE_DIR="/mnt/jogos/IA Local"
+REPO_DIR="${BASE_DIR}/servidor/Basalt-Ada"
+VENV_PY="${BASE_DIR}/.venv/bin/python"
+MODEL_QWEN="${BASE_DIR}/modelos/Qwen4-35B-A3B-UD-Q5_K_XL-engramQ8.basalt"
+MODEL_GLIMMER="${BASE_DIR}/modelos/Muse-Glimmer-1.5-30B-STQ-3.00bpw-Attn3.50.basalt"
+LEGACY_PATCH="${BASE_DIR}/configs/basalt_ada_0120_legacy_compat.patch"
+WATCHER="${BASE_DIR}/scripts/basalt_watch_updates.py"
+LOG_QWEN="${BASE_DIR}/cache/ia-qwen4.log"
+LOG_GLIMMER="${BASE_DIR}/cache/ia-glimmer.log"
+PORT=8080
+
+export HF_HOME="${BASE_DIR}/cache/hf"
+export UV_CACHE_DIR="${BASE_DIR}/cache/uv"
+export PIP_CACHE_DIR="${BASE_DIR}/cache/pip"
+export TMPDIR="${BASE_DIR}/cache/tmp"
+mkdir -p "${HF_HOME}" "${UV_CACHE_DIR}" "${PIP_CACHE_DIR}" "${TMPDIR}"
+
+DO_CHECK=0
+DO_ENGINE=1
+DO_MODELS=1
+DO_RESTART=0
+AUTO_APPLY=0
+FORCE=0
+
+for arg in "$@"; do
+  case "${arg}" in
+    --check) DO_CHECK=1 ;;
+    --engine-only) DO_MODELS=0 ;;
+    --models-only) DO_ENGINE=0 ;;
+    --restart) DO_RESTART=1 ;;
+    --auto-apply) AUTO_APPLY=1 ;;
+    --force) FORCE=1 ;;
+    -h|--help)
+      cat <<'EOF'
+Uso: ia-update [opções]
+  --check        Apenas verifica atualizações disponíveis sem alterar arquivos
+  --engine-only  Atualiza somente o Basalt-Ada (GitHub + compilação sm_89 Qwen4 + Muse Glimmer)
+  --models-only  Verifica/atualiza somente drafters compatíveis sm_89 (DFlash2)
+  --restart      Reinicia o motor LLM após concluir a atualização (restaura o ativo ou sobe ia-qwen4)
+  --auto-apply   Aborta com segurança se houver geração em andamento (POST /v1/trim != 200)
+  --force        Recompila o Basalt-Ada mesmo se o commit local já for o HEAD remoto
+EOF
+      exit 0
+      ;;
+    *)
+      echo "[ia-update] Argumento desconhecido: ${arg}" >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [ "${DO_CHECK}" -eq 1 ]; then
+  exec "${VENV_PY}" "${WATCHER}" --once
+fi
+
+detect_active_llm() {
+  if ! pgrep -x "basalt" >/dev/null 2>&1 && ! pgrep -f "python.*-m serve\.server" >/dev/null 2>&1; then
+    echo "none"
+    return 0
+  fi
+  if pgrep -f "Muse-Glimmer" >/dev/null 2>&1 || pgrep -f "ia-glimmer" >/dev/null 2>&1; then
+    echo "glimmer"
+    return 0
+  fi
+  if pgrep -f "Qwen4" >/dev/null 2>&1 || pgrep -f "ia-qwen4" >/dev/null 2>&1; then
+    echo "qwen4"
+    return 0
+  fi
+  if [ -f "${BASE_DIR}/configs/active_engine.json" ]; then
+    local eng
+    eng=$("${VENV_PY}" -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('engine',''))" "${BASE_DIR}/configs/active_engine.json" 2>/dev/null || true)
+    if [ "${eng}" = "glimmer" ] || [ "${eng}" = "qwen4" ]; then
+      echo "${eng}"
+      return 0
+    fi
+  fi
+  echo "qwen4"
+}
+
+sync_python_env() {
+  if [ -f "${REPO_DIR}/pyproject.toml" ] && [ -f "${REPO_DIR}/uv.lock" ]; then
+    if command -v uv >/dev/null 2>&1; then
+      echo "[ia-update] Sincronizando .venv do Basalt-Ada via uv sync --locked --inexact..."
+      env -u UV_PROJECT_ENVIRONMENT -u VIRTUAL_ENV \
+        uv sync --locked --inexact --project "${REPO_DIR}"
+    else
+      echo "[ia-update] Aviso: 'uv' não encontrado no PATH; CMake (python_env) sincronizará ${REPO_DIR}/.venv."
+    fi
+
+    if [ -x "${VENV_PY}" ]; then
+      mapfile -t PY_DEPS < <("${VENV_PY}" - "${REPO_DIR}/pyproject.toml" <<'PY'
+import sys, tomllib
+with open(sys.argv[1], "rb") as f:
+    data = tomllib.load(f)
+for dep in data.get("project", {}).get("dependencies", []):
+    if isinstance(dep, str) and dep.strip():
+        print(dep.strip())
+PY
+)
+      if [ "${#PY_DEPS[@]}" -gt 0 ]; then
+        echo "[ia-update] Sincronizando dependências do pyproject.toml em ${VENV_PY}..."
+        if command -v uv >/dev/null 2>&1; then
+          uv pip install --python "${VENV_PY}" "${PY_DEPS[@]}"
+        else
+          "${VENV_PY}" -m pip install "${PY_DEPS[@]}"
+        fi
+      fi
+    fi
+  elif [ -f "${REPO_DIR}/requirements.txt" ]; then
+    echo "[ia-update] Sincronizando dependências via requirements.txt..."
+    if command -v uv >/dev/null 2>&1; then
+      uv pip install --python "${VENV_PY}" -r "${REPO_DIR}/requirements.txt"
+    else
+      "${VENV_PY}" -m pip install -r "${REPO_DIR}/requirements.txt"
+    fi
+  else
+    echo "[ia-update] Aviso: nenhum pyproject.toml+uv.lock ou requirements.txt encontrado em ${REPO_DIR}."
+  fi
+}
+
+apply_legacy_compat_patch() {
+  if [ ! -f "${LEGACY_PATCH}" ]; then
+    echo "[ia-update] Aviso: patch legado ${LEGACY_PATCH} não encontrado; seguindo com código upstream puro."
+    return 0
+  fi
+
+  # Verifica se o upstream já contém nativamente o suporte legado de dflash2/data e /v1/trim
+  if grep -q '"n_layers"' "${REPO_DIR}/src/models/qwen4exp/decode/dflash2_load.cpp" 2>/dev/null \
+     && grep -q '"/v1/trim"' "${REPO_DIR}/serve/handler.py" 2>/dev/null \
+     && grep -q 'line == "TRIM"' "${REPO_DIR}/src/program/serve/commands.cpp" 2>/dev/null; then
+    echo "[ia-update] Upstream já inclui compatibilidade legada dflash2/data e /v1/trim."
+    return 0
+  fi
+
+  echo "[ia-update] Verificando aplicação limpa de ${LEGACY_PATCH}..."
+  if git -C "${REPO_DIR}" apply --check "${LEGACY_PATCH}" 2>/dev/null; then
+    git -C "${REPO_DIR}" apply "${LEGACY_PATCH}"
+    echo "[ia-update] Patch legado aplicado com sucesso."
+    return 0
+  fi
+
+  echo "[ia-update] ERRO: conflito ao aplicar ${LEGACY_PATCH} sobre o novo upstream." >&2
+  echo "[ia-update] Abortando atualização para proteger Qwen4 + /v1/trim; executando rollback atômico." >&2
+  return 1
+}
+
+verify_server_health() {
+  local engine="$1"         # qwen4 | glimmer
+  local mode="${2:-smoke}"  # keep | smoke
+  local launcher="${BASE_DIR}/scripts/ia-${engine}"
+  local log_file="${LOG_QWEN}"
+  if [ "${engine}" = "glimmer" ]; then
+    log_file="${LOG_GLIMMER}"
+  fi
+
+  if [ ! -x "${launcher}" ]; then
+    echo "[ia-update] ERRO: launcher não encontrado ou sem permissão de execução: ${launcher}" >&2
+    return 1
+  fi
+
+  local launch_args=("${PORT}")
+  if [ "${mode}" = "smoke" ]; then
+    launch_args+=("--no-watch")
+  fi
+
+  "${BASE_DIR}/scripts/ia-stop" >/dev/null 2>&1 || true
+  mkdir -p "$(dirname "${log_file}")"
+  : > "${log_file}"
+
+  echo "[ia-update] Validando motor '${engine}' (modo=${mode}, log: ${log_file})..."
+  if command -v setsid >/dev/null 2>&1; then
+    setsid -f "${launcher}" "${launch_args[@]}" > "${log_file}" 2>&1 < /dev/null
+  else
+    nohup "${launcher}" "${launch_args[@]}" > "${log_file}" 2>&1 < /dev/null &
+  fi
+
+  local loaded=0
+  for i in $(seq 1 180); do
+    if grep -qE '\[server\] error:|\[server\] stopped|basalt: error:' "${log_file}"; then
+      echo "[ia-update] ERRO detectado no log de '${engine}' durante a inicialização:" >&2
+      tail -n 30 "${log_file}" >&2 || true
+      return 1
+    fi
+    if [ "${i}" -ge 3 ] && ! pgrep -f "ia-${engine}" >/dev/null 2>&1 && ! pgrep -f "python.*-m serve\.server" >/dev/null 2>&1 && ! pgrep -x "basalt" >/dev/null 2>&1; then
+      echo "[ia-update] ERRO: processo de '${engine}' encerrou prematuramente." >&2
+      tail -n 30 "${log_file}" >&2 || true
+      return 1
+    fi
+    if grep -qE '\[server\] weights[[:space:]]+loaded' "${log_file}" && curl -sSf --max-time 3 "http://127.0.0.1:${PORT}/v1/models" >/dev/null 2>&1; then
+      local health_json=""
+      health_json=$(curl -sS --max-time 3 "http://127.0.0.1:${PORT}/health" 2>/dev/null || true)
+      if [ -z "${health_json}" ] || "${VENV_PY}" -c "import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get('loaded', True) is True else 1)" "${health_json}" 2>/dev/null; then
+        loaded=1
+        break
+      fi
+    fi
+    sleep 1
+  done
+
+  if [ "${loaded}" -ne 1 ]; then
+    echo "[ia-update] ERRO: timeout aguardando carregamento dos pesos de '${engine}' na porta ${PORT}." >&2
+    tail -n 40 "${log_file}" >&2 || true
+    return 1
+  fi
+
+  if grep -qE '\[server\] error:|\[server\] stopped|basalt: error:' "${log_file}"; then
+    echo "[ia-update] ERRO detectado no log de '${engine}' após weights loaded:" >&2
+    tail -n 30 "${log_file}" >&2 || true
+    return 1
+  fi
+
+  echo "[ia-update] Smoke test HTTP em '${engine}' (/v1/chat/completions max_tokens=1 + /v1/trim)..."
+  local chat_resp chat_code chat_body
+  chat_resp=$(curl -sS --max-time 60 -w "\n%{http_code}" \
+    -X POST "http://127.0.0.1:${PORT}/v1/chat/completions" \
+    -H "Content-Type: application/json" \
+    -d '{"model":"local","messages":[{"role":"user","content":"OK"}],"max_tokens":1}' || true)
+  chat_code=$(printf '%s\n' "${chat_resp}" | tail -n 1)
+  chat_body=$(printf '%s\n' "${chat_resp}" | sed '$d')
+  if [ "${chat_code}" != "200" ]; then
+    echo "[ia-update] ERRO (${engine}): /v1/chat/completions retornou HTTP ${chat_code}." >&2
+    printf '%s\n' "${chat_body}" >&2
+    return 1
+  fi
+  if ! "${VENV_PY}" -c "import json,sys; d=json.loads(sys.argv[1]); assert isinstance(d.get('choices'), list) and len(d['choices']) > 0" "${chat_body}" 2>/dev/null; then
+    echo "[ia-update] ERRO (${engine}): resposta inválida de /v1/chat/completions." >&2
+    printf '%s\n' "${chat_body}" >&2
+    return 1
+  fi
+
+  local trim_code
+  trim_code=$(curl -sS --max-time 15 -o /dev/null -w "%{http_code}" \
+    -X POST "http://127.0.0.1:${PORT}/v1/trim" \
+    -H "Content-Type: application/json" -d "{}" || echo "000")
+  if [ "${trim_code}" != "200" ]; then
+    echo "[ia-update] ERRO (${engine}): POST /v1/trim retornou HTTP ${trim_code}." >&2
+    return 1
+  fi
+
+  if [ "${mode}" = "smoke" ]; then
+    "${BASE_DIR}/scripts/ia-stop" >/dev/null 2>&1 || true
+    echo "[ia-update] Smoke test de '${engine}' aprovado (weights loaded + chat/completions + /v1/trim 200 OK)!"
+  else
+    echo "[ia-update] Motor '${engine}' validado e ativo na porta ${PORT}!"
+  fi
+  return 0
+}
+
+ACTIVE_BEFORE="$(detect_active_llm)"
+SERVER_WAS_RUNNING=0
+if [ "${ACTIVE_BEFORE}" != "none" ]; then
+  SERVER_WAS_RUNNING=1
+fi
+echo "[ia-update] Estado inicial do motor LLM: ${ACTIVE_BEFORE}"
+
+if [ "${AUTO_APPLY}" -eq 1 ] && [ "${SERVER_WAS_RUNNING}" -eq 1 ]; then
+  HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" -X POST "http://127.0.0.1:${PORT}/v1/trim" \
+    -H "Content-Type: application/json" -d "{}" || echo "000")
+  if [ "${HTTP_CODE}" != "200" ]; then
+    echo "[ia-update] Servidor ocupado ou indisponível (HTTP ${HTTP_CODE} em /v1/trim). Abortando sem interromper geração."
+    exit 0
+  fi
+fi
+
+CHECK_JSON=$("${VENV_PY}" "${WATCHER}" --once --json)
+NEED_ENGINE=$(echo "${CHECK_JSON}" | "${VENV_PY}" -c "import sys,json; d=json.load(sys.stdin); print(1 if any(u.get('kind')=='engine' for u in d.get('updates',[])) else 0)")
+NEED_DFLASH2=$(echo "${CHECK_JSON}" | "${VENV_PY}" -c "import sys,json; d=json.load(sys.stdin); print(1 if any(u.get('name','')=='HF RadixArk/Qwen4-35B-A3B-Dflash2' and u.get('oid_changed') for u in d.get('updates',[])) else 0)")
+
+if [ "${FORCE}" -eq 1 ] && [ "${DO_ENGINE}" -eq 1 ]; then
+  NEED_ENGINE=1
+fi
+
+if [ "${NEED_ENGINE}" -eq 0 ] && [ "${NEED_DFLASH2}" -eq 0 ]; then
+  echo "[ia-update] Engine (Qwen4 + Muse Glimmer 1.5) e drafter DFlash2 já estão na versão mais recente."
+  echo "${CHECK_JSON}" | "${VENV_PY}" -c "
+import sys, json
+d = json.load(sys.stdin)
+for u in d.get('updates', []):
+    if not u.get('actionable_sm89'):
+        print(f\"  [info] {u['name']}: {u['old_sha']} -> {u['new_sha']} ({u['title']})\")
+"
+  exit 0
+fi
+
+if [ "${SERVER_WAS_RUNNING}" -eq 1 ]; then
+  "${BASE_DIR}/scripts/ia-stop"
+fi
+
+PREV_SHA=$(git -C "${REPO_DIR}" rev-parse HEAD)
+BACKUP_TS=$(date +%Y%m%d_%H%M%S)
+BACKUP_SUB="${BASE_DIR}/cache/backup-ia-update-${BACKUP_TS}"
+STASH_MSG="ia-update-autostash-${BACKUP_TS}"
+STASH_CREATED=0
+ENGINE_UPDATED=0
+DFLASH_APPLIED=0
+UNDO_DIR=""
+
+mkdir -p "${BACKUP_SUB}"
+printf '%s\n' "${PREV_SHA}" > "${BACKUP_SUB}/prev_commit.txt"
+printf '%s\n' "${ACTIVE_BEFORE}" > "${BACKUP_SUB}/active_before.txt"
+rm -rf "${REPO_DIR}/bin_backup_prev"
+cp -a "${REPO_DIR}/bin" "${REPO_DIR}/bin_backup_prev"
+printf '%s\n' "${PREV_SHA}" > "${REPO_DIR}/bin_backup_prev/.commit_sha"
+cp -a "${BASE_DIR}/scripts/ia-qwen4" "${BACKUP_SUB}/ia-qwen4"
+if [ -f "${BASE_DIR}/scripts/ia-glimmer" ]; then
+  cp -a "${BASE_DIR}/scripts/ia-glimmer" "${BACKUP_SUB}/ia-glimmer"
+fi
+git -C "${REPO_DIR}" diff HEAD > "${BACKUP_SUB}/local_patch.diff" || true
+
+rollback_engine() {
+  set +e
+  echo "[ia-update] ERRO detectado! Executando rollback atômico completo para ${PREV_SHA:0:9} e bin_backup_prev..." >&2
+  "${BASE_DIR}/scripts/ia-stop" >/dev/null 2>&1 || true
+
+  if [ "${DFLASH_APPLIED}" -eq 1 ] && [ -n "${UNDO_DIR}" ] && [ -d "${UNDO_DIR}" ]; then
+    echo "[ia-update] Revertendo acoplamento DFlash2 via --roll-back..." >&2
+    "${VENV_PY}" "${REPO_DIR}/tools/convert/convert.py" --into "${MODEL_QWEN}" --undo-dir "${UNDO_DIR}" --roll-back || true
+  fi
+
+  if [ "${ENGINE_UPDATED}" -eq 1 ]; then
+    git -C "${REPO_DIR}" reset --hard "${PREV_SHA}" || true
+    if [ "${STASH_CREATED}" -eq 1 ]; then
+      local stash_ref
+      stash_ref=$(git -C "${REPO_DIR}" stash list --format='%gd %gs' | awk -v msg="${STASH_MSG}" 'index($0, msg) {print $1; exit}')
+      if [ -n "${stash_ref}" ]; then
+        git -C "${REPO_DIR}" stash drop "${stash_ref}" || true
+      fi
+    fi
+    if [ -s "${BACKUP_SUB}/local_patch.diff" ]; then
+      git -C "${REPO_DIR}" apply "${BACKUP_SUB}/local_patch.diff" || true
+    fi
+    rm -rf "${REPO_DIR}/bin"
+    cp -a "${REPO_DIR}/bin_backup_prev" "${REPO_DIR}/bin"
+    rm -f "${REPO_DIR}/bin/.commit_sha"
+    sync_python_env || true
+  fi
+
+  local restore_target=""
+  if [ "${ACTIVE_BEFORE}" != "none" ]; then
+    restore_target="${ACTIVE_BEFORE}"
+  elif [ "${DO_RESTART}" -eq 1 ]; then
+    restore_target="qwen4"
+  fi
+
+  if [ -n "${restore_target}" ]; then
+    echo "[ia-update] Subindo motor restaurado '${restore_target}' em ${PREV_SHA:0:9}..." >&2
+    if verify_server_health "${restore_target}" "keep"; then
+      echo "[ia-update] Rollback concluído: '${restore_target}' restaurado e validado em ${PREV_SHA:0:9}." >&2
+    else
+      echo "[ia-update] AVISO: rollback de arquivos concluído para ${PREV_SHA:0:9}, mas '${restore_target}' falhou na verificação pós-rollback." >&2
+    fi
+  fi
+}
+
+if [ "${DO_ENGINE}" -eq 1 ] && [ "${NEED_ENGINE}" -eq 1 ]; then
+  echo "[ia-update] Atualizando Basalt-Ada (${PREV_SHA:0:9} -> origin/main | Qwen4 + Muse Glimmer 1.5)..."
+  ENGINE_UPDATED=1
+  if ! git -C "${REPO_DIR}" diff --quiet || ! git -C "${REPO_DIR}" diff --cached --quiet; then
+    git -C "${REPO_DIR}" stash push -m "${STASH_MSG}"
+    STASH_CREATED=1
+  fi
+
+  if ! (
+    set -e
+    cd "${REPO_DIR}"
+    git fetch origin
+    git pull --ff-only origin main
+    apply_legacy_compat_patch
+    sync_python_env
+    cmake -S . -B build-ada -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_CUDA_ARCHITECTURES=89 \
+      -DCMAKE_CUDA_COMPILER=/opt/cuda/bin/nvcc \
+      -DBASALT_MODELS="qwen4exp;museglimmer"
+    cmake --build build-ada -j
+    ./bin/basalt --version
+    ./bin/basalt --help >/dev/null
+    if ./bin/basalt --help 2>&1 | grep -q "basalt doctor"; then
+      ./bin/basalt doctor "${MODEL_QWEN}" --python "${VENV_PY}" --host 127.0.0.1 --port "${PORT}"
+      if [ -f "${MODEL_GLIMMER}" ]; then
+        ./bin/basalt doctor "${MODEL_GLIMMER}" --python "${VENV_PY}" --host 127.0.0.1 --port "${PORT}"
+      fi
+    fi
+    UNIT_TESTS=()
+    for tf in \
+      serve/tests/test_stray_backtick.py \
+      serve/tests/test_trim.py \
+      serve/tests/test_qwen4_dialect.py \
+      serve/tests/test_museglimmer_dialect.py; do
+      [ -f "${tf}" ] && UNIT_TESTS+=("${tf}")
+    done
+    if [ "${#UNIT_TESTS[@]}" -gt 0 ]; then
+      "${VENV_PY}" -m unittest "${UNIT_TESTS[@]}"
+    fi
+  ); then
+    rollback_engine
+    exit 1
+  fi
+
+  # Remove autostash obsoleto já que o patch limpo foi reaplicado/verificado
+  if [ "${STASH_CREATED}" -eq 1 ]; then
+    stash_ref=$(git -C "${REPO_DIR}" stash list --format='%gd %gs' | awk -v msg="${STASH_MSG}" 'index($0, msg) {print $1; exit}')
+    if [ -n "${stash_ref}" ]; then
+      git -C "${REPO_DIR}" stash drop "${stash_ref}" || true
+    fi
+  fi
+  echo "[ia-update] Basalt-Ada (qwen4exp + museglimmer) compilado e aprovado nos testes unitários!"
+fi
+
+if [ "${DO_MODELS}" -eq 1 ] && [ "${NEED_DFLASH2}" -eq 1 ]; then
+  echo "[ia-update] Novos pesos DFlash2 detectados em RadixArk/Qwen4-35B-A3B-Dflash2..."
+  DFLASH_DIR="${BASE_DIR}/cache/dflash2"
+  UNDO_DIR="${BASE_DIR}/cache/undo_dflash2_${BACKUP_TS}"
+  mkdir -p "${DFLASH_DIR}" "${UNDO_DIR}"
+  hf download RadixArk/Qwen4-35B-A3B-Dflash2 --local-dir "${DFLASH_DIR}"
+  if ! (
+    cd "${REPO_DIR}"
+    "${VENV_PY}" tools/convert/convert.py \
+      --into "${MODEL_QWEN}" \
+      --drafter "${DFLASH_DIR}" \
+      --undo-dir "${UNDO_DIR}"
+    "${VENV_PY}" -c "
+import json, sys
+sys.path.insert(0, 'tools')
+from model_file import ModelFile
+mf = ModelFile('${MODEL_QWEN}')
+meta = json.loads(mf.read('meta').decode('utf-8'))
+sec = (meta.get('dflash2') or {}).get('section') or ('dflash2' if 'dflash2' in mf.sections else 'dflash2/data')
+assert mf.verify(sec) and mf.verify('meta'), f'Falha ao verificar {sec}'
+print(f'[ia-update] {sec} verificado com sucesso!')
+"
+  ); then
+    DFLASH_APPLIED=1
+    rollback_engine
+    exit 1
+  fi
+  DFLASH_APPLIED=1
+fi
+
+# Validação DUPLA obrigatória: Qwen4 + Muse Glimmer 1.5 (estritamente 1 motor por vez na GPU)
+echo "[ia-update] Iniciando validação dupla em produção (1/2: Qwen4, 2/2: Muse Glimmer 1.5)..."
+if ! verify_server_health "qwen4" "smoke"; then
+  rollback_engine
+  exit 1
+fi
+
+if [ -f "${MODEL_GLIMMER}" ] && [ -x "${BASE_DIR}/scripts/ia-glimmer" ]; then
+  if ! verify_server_health "glimmer" "smoke"; then
+    rollback_engine
+    exit 1
+  fi
+else
+  echo "[ia-update] Aviso: Muse Glimmer 1.5 não encontrado; validação de glimmer ignorada."
+fi
+
+# Somente grava o novo estado após AMBOS passarem 100%
+"${VENV_PY}" "${WATCHER}" --init-state
+
+# Restaura exatamente o motor que estava rodando antes (ou sobe qwen4 se --restart foi pedido)
+FINAL_TARGET=""
+if [ "${ACTIVE_BEFORE}" != "none" ]; then
+  FINAL_TARGET="${ACTIVE_BEFORE}"
+elif [ "${DO_RESTART}" -eq 1 ]; then
+  FINAL_TARGET="qwen4"
+fi
+
+if [ -n "${FINAL_TARGET}" ]; then
+  echo "[ia-update] Restaurando motor ativo final: ${FINAL_TARGET}..."
+  if ! verify_server_health "${FINAL_TARGET}" "keep"; then
+    rollback_engine
+    exit 1
+  fi
+fi
+
+echo "[ia-update] Atualização concluída e validada duplamente (Qwen4 + Muse Glimmer 1.5) com sucesso!"

@@ -358,7 +358,13 @@ Item {
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
             }
-            UiTextField { id: benchLblInput; Layout.fillWidth: true; placeholderText: "Rótulo (ex.: teste_engramQ8)" }
+            UiTextField { id: benchLblInput; Layout.fillWidth: true; placeholderText: "Rótulo (ex.: glimmer_v0120)" }
+            DarkComboBox {
+                id: benchModelPresetCombo
+                Layout.fillWidth: true
+                model: ["Qwen4-35B-A3B (MoE · Engram Q8)", "Muse Glimmer 1.5 (Dense STQ · 3.00bpw)"]
+                currentIndex: (hubClient.reachable && hubClient.activeEngine === "glimmer") ? 1 : 0
+            }
             UiTextField { id: benchPpInput; Layout.fillWidth: true; text: "16384"; placeholderText: "Prefill depth (ex.: 16384)" }
 
             RowLayout {
@@ -373,7 +379,8 @@ Item {
                     compact: true
                     onClicked: {
                         confirmBenchPopup.close();
-                        benchRunner.startBenchmark(benchLblInput.text, benchPpInput.text);
+                        var preset = benchModelPresetCombo.currentIndex === 1 ? "glimmer" : "qwen4";
+                        benchRunner.startBenchmark(benchLblInput.text, benchPpInput.text, preset);
                     }
                 }
             }

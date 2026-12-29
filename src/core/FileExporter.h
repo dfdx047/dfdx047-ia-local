@@ -30,6 +30,17 @@ public:
                             const QString& sourceKind = QString(),
                             const QVector<QPair<QString, QByteArray>>& zipEntries = {}) const;
 
+    ExportResult exportToPath(const QString& destPath,
+                              const QString& formatHint,
+                              const QString& content,
+                              const QString& title = QString(),
+                              const QString& sourceKind = QStringLiteral("markdown")) const;
+
+    static QString buildStyledHtmlDocument(const QString& title,
+                                           const QString& markdownContent,
+                                           bool shareableCard = false,
+                                           const QString& subtitle = QString());
+
     static QString sanitizeFilename(const QString& raw, const QString& fallbackExt);
     static QString humanSize(qint64 bytes);
     static bool writeZipArchive(const QString& destPath, const QVector<QPair<QString, QByteArray>>& entries, QString* errOut = nullptr);

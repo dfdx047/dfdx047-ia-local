@@ -206,6 +206,7 @@ public:
     bool updateChatTitle(int64_t chatId, const QString& title, bool titleManual, bool titleGenerated);
     bool moveChatToProject(int64_t chatId, std::optional<int64_t> targetProjectId);
     bool moveChatToProject(const QString& chatId, const QString& targetProjectId);
+    int64_t branchChatFromMessage(int64_t chatId, int64_t messageId);
     bool updateChatContextUsage(int64_t chatId, int promptTokens, int completionTokens, int contextTokensUsed);
     bool updateChatCompaction(int64_t chatId, int64_t compactedBeforeMessageId, const QString& summary, int compactionCount);
     int64_t commitCompactionAtomic(int64_t chatId,

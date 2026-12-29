@@ -65,6 +65,7 @@ class AppController : public QObject {
     Q_PROPERTY(qint64 liveElapsedMs READ liveElapsedMs NOTIFY liveMetricsChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY errorChanged)
     Q_PROPERTY(QString statusNotice READ statusNotice NOTIFY statusNoticeChanged)
+    Q_PROPERTY(QString lastExportedFilePath READ lastExportedFilePath NOTIFY lastExportedChanged)
     Q_PROPERTY(qint64 titleGeneratingChatId READ titleGeneratingChatId NOTIFY titleGeneratingChanged)
     Q_PROPERTY(QString platformName READ platformName CONSTANT)
 
@@ -91,8 +92,11 @@ public:
                            QObject* parent = nullptr);
 
     void setHubClient(HubClient* hub);
+    void setSpeechController(QObject* speech);
+    void setNativeFileDialog(QObject* dialog);
     bool switchingToQwen() const { return m_switchingToQwen; }
     QString engineSwitchStatus() const { return m_engineSwitchStatus; }
+    QString lastExportedFilePath() const { return m_lastExportedFilePath; }
 
     QString buildSystemPrompt() const;
 
@@ -215,9 +219,22 @@ public:
     Q_INVOKABLE void dismissAgentPause();
     Q_INVOKABLE void regenerateLast();
     Q_INVOKABLE void editAndResend(qint64 messageId, const QString& newText);
+    Q_INVOKABLE qint64 branchChatFromMessage(qint64 messageId);
     Q_INVOKABLE void copyToClipboard(const QString& text);
+    Q_INVOKABLE void copyPlainTextToClipboard(const QString& markdown);
+    Q_INVOKABLE void copyRichHtmlToClipboard(const QString& markdown);
+    Q_INVOKABLE QString exportMessageToDocument(qint64 messageId, const QString& format);
+    Q_INVOKABLE QString exportMessageToPath(qint64 messageId, const QString& format, const QString& destPath);
+    Q_INVOKABLE QString exportShareableCardHtml(qint64 messageId, const QString& explicitDestPath = QString());
+    Q_INVOKABLE QString exportConversationUntilMessage(qint64 messageId, const QString& format, const QString& explicitDestPath = QString());
+    Q_INVOKABLE void openLastExportedFile();
+    Q_INVOKABLE void openLastExportedFolder();
+    Q_INVOKABLE void clearLastExportedFile();
     Q_INVOKABLE void openUrl(const QString& url);
     Q_INVOKABLE void clearError();
+
+    static QString stripMarkdownToPlainText(const QString& markdown);
+    static QString markdownToRichHtml(const QString& markdown);
 
     // Flush any queued streaming deltas immediately (also useful in tests)
     void flushStreamingNow();
@@ -239,6 +256,7 @@ signals:
     void liveMetricsChanged();
     void errorChanged();
     void statusNoticeChanged();
+    void lastExportedChanged();
     void titleGeneratingChanged();
     void chatMoved(qint64 chatId, qint64 targetProjectId, const QString& targetName);
     void agentPauseChanged();
@@ -351,6 +369,9 @@ private:
     ArtifactManager* m_artifacts = nullptr;
     ActivityTracker* m_activity = nullptr;
     HubClient* m_hub = nullptr;
+    QObject* m_speech = nullptr;
+    QObject* m_nativeDialog = nullptr;
+    QString m_lastExportedFilePath;
     QTimer m_qwenSwitchTimer;
     bool m_switchingToQwen = false;
     QString m_engineSwitchStatus;

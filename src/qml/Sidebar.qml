@@ -23,7 +23,9 @@ GlassSurface {
     property var menuTargetProjectId: 0
 
     readonly property bool qwenOnline: serverManager.serverLoaded
-                                       || (hubClient.reachable && hubClient.activeEngine === "qwen4" && hubClient.activeHealthy)
+                                       || (hubClient.reachable
+                                           && (hubClient.activeEngine === "qwen4" || hubClient.activeEngine === "glimmer")
+                                           && hubClient.activeHealthy)
 
     signal tabSelected(int idx)
     signal toggleCollapse()
@@ -145,9 +147,11 @@ GlassSurface {
                     Layout.fillWidth: true
                 }
                 Label {
-                    text: serverManager.activeModelName && serverManager.activeModelName.length > 0
-                          ? serverManager.activeModelName
-                          : "Qwen4-35B · Basalt-Ada"
+                    text: (hubClient.reachable && hubClient.activeEngine === "glimmer")
+                          ? "Muse Glimmer 1.5 · Basalt-Ada"
+                          : (serverManager.activeModelName && serverManager.activeModelName.length > 0
+                             ? serverManager.activeModelName
+                             : "Qwen4-35B · Basalt-Ada")
                     color: Theme.textMuted
                     font.pixelSize: 10
                     font.family: Theme.fontSans
@@ -558,7 +562,7 @@ GlassSurface {
                         Layout.preferredHeight: 26
                         hoverEnabled: true
                         ToolTip.visible: hovered
-                        ToolTip.text: "Trocar motor (Qwen4 / Imagem / Vídeo / Música)"
+                        ToolTip.text: "Trocar motor (Qwen4 / Muse Glimmer 1.5 / Imagem / Vídeo / Música / SFX)"
                         onClicked: {
                             hubClient.refreshCatalog();
                             if (enginePopover.opened) enginePopover.close();

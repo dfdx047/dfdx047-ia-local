@@ -46,7 +46,7 @@ echo "  Pacote .basalt : ${MODEL_PATH}"
 echo "  Contexto       : 262144 tokens (256k) | KV Cache: int8 (elástico, sem perda)"
 echo "  Aceleração     : --resident-experts | --drafter dflash2 (DFlash2) --spec 8 | --ple-io direct (Engram Q8_0, 0 VRAM)"
 echo "  VRAM / RAM     : ~15.0 GiB VRAM | ~24.7 GiB RAM total (0 GiB spill de experts em SSD)"
-echo "  Benchmark 16k  : pp 1301 t/s | conv 182 t/s | struct 404 t/s | prose 167 t/s"
+echo "  Benchmark 16k  : pp 7882 t/s | conv 211.7 t/s | struct 433.2 t/s | prose 183.4 t/s"
 echo "  API OpenAI     : http://127.0.0.1:${PORT}/v1 (alias: local) | /v1/trim ativo"
 echo "  API Anthropic  : http://127.0.0.1:${PORT}/v1/messages"
 echo "  Web UI / Stats : http://127.0.0.1:${PORT}"
@@ -96,7 +96,7 @@ fi
   --spec 8 \
   --drafter dflash2 \
   --ple-io direct \
-  --ram-reserve-mib 3072 \
+  --ram-reserve-mib 2048 \
   --reasoning-effort high \
   --expert-profile-save "${PROF_PATH}" &
 BASALT_PID=$!

@@ -21,8 +21,10 @@
         <file>icons/ui/edit.svg</file>
         <file>icons/ui/external-link.svg</file>
         <file>icons/ui/eye.svg</file>
+        <file>icons/ui/file-down.svg</file>
         <file>icons/ui/file-text.svg</file>
         <file>icons/ui/folder.svg</file>
+        <file>icons/ui/git-branch.svg</file>
         <file>icons/ui/globe.svg</file>
         <file>icons/ui/image.svg</file>
         <file>icons/ui/layers.svg</file>
@@ -42,6 +44,7 @@
         <file>icons/ui/send.svg</file>
         <file>icons/ui/server.svg</file>
         <file>icons/ui/settings.svg</file>
+        <file>icons/ui/share-2.svg</file>
         <file>icons/ui/sliders.svg</file>
         <file>icons/ui/sparkles.svg</file>
         <file>icons/ui/stop.svg</file>
@@ -49,6 +52,7 @@
         <file>icons/ui/trash.svg</file>
         <file>icons/ui/upload.svg</file>
         <file>icons/ui/video.svg</file>
+        <file>icons/ui/volume-2.svg</file>
         <file>icons/ui/waveform.svg</file>
         <file>icons/ui/zap.svg</file>
     </qresource>

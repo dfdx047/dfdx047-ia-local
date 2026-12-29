@@ -19,7 +19,7 @@ SCRIPTS_DIR = BASE_DIR / "scripts"
 ENGINES = [
     {
         "id": "basalt",
-        "name": "Basalt-Ada (Qwen4)",
+        "name": "Basalt-Ada (Qwen4 + Muse Glimmer 1.5)",
         "github": "KurrynDev13/Basalt-Ada",
         "repo": BASE_DIR / "servidor" / "Basalt-Ada",
         "branch": "main",

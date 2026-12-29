@@ -32,7 +32,9 @@ public:
     bool offerRestartServer() const { return m_offerRestartServer; }
 
     Q_INVOKABLE void reloadRuns();
-    Q_INVOKABLE void startBenchmark(const QString& label, const QString& prefillDepth = QStringLiteral("16384"));
+    Q_INVOKABLE void startBenchmark(const QString& label,
+                                    const QString& prefillDepth = QStringLiteral("16384"),
+                                    const QString& modelPreset = QStringLiteral("auto"));
     Q_INVOKABLE void abortBenchmark();
     Q_INVOKABLE void dismissRestartPrompt();
 
@@ -57,6 +59,7 @@ private:
     QString m_liveOutput;
     QString m_activeOutDir;
     QString m_activePrefill;
+    QString m_activeModelPreset = QStringLiteral("qwen4");
     QProcess* m_proc = nullptr;
     QTimer m_sampleTimer;
     quint64 m_peakVramMiB = 0;

@@ -440,4 +440,149 @@ ExportResult FileExporter::exportFile(qint64 chatId,
     return res;
 }
 
+QString FileExporter::buildStyledHtmlDocument(const QString& title,
+                                              const QString& markdownContent,
+                                              bool shareableCard,
+                                              const QString& subtitle)
+{
+    QTextDocument doc;
+    doc.setMarkdown(markdownContent);
+    QString rawHtml = doc.toHtml();
+    // Extract inner body content cleanly
+    QString bodyHtml = rawHtml;
+    const int bodyStart = rawHtml.indexOf(QStringLiteral("<body"), 0, Qt::CaseInsensitive);
+    if (bodyStart >= 0) {
+        const int bodyTagEnd = rawHtml.indexOf(QLatin1Char('>'), bodyStart);
+        const int bodyClose = rawHtml.lastIndexOf(QStringLiteral("</body>"), -1, Qt::CaseInsensitive);
+        if (bodyTagEnd >= 0 && bodyClose > bodyTagEnd) {
+            bodyHtml = rawHtml.mid(bodyTagEnd + 1, bodyClose - bodyTagEnd - 1);
+        }
+    }
+
+    const QString safeTitle = title.trimmed().isEmpty()
+        ? QStringLiteral("DFDX047 — Resposta")
+        : title.trimmed().toHtmlEscaped();
+    const QString safeSub = subtitle.trimmed().toHtmlEscaped();
+
+    if (shareableCard) {
+        return QStringLiteral(
+            "<!DOCTYPE html>\n"
+            "<html lang=\"pt-BR\">\n"
+            "<head>\n"
+            "<meta charset=\"utf-8\">\n"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+            "<title>%1</title>\n"
+            "<style>\n"
+            ":root{color-scheme:dark light;--bg:#0f1117;--card:#171a22;--border:#2b3040;--text:#ececf1;--muted:#9aa3b2;--accent:#d97757;--code:#11141c;}\n"
+            "@media (prefers-color-scheme:light){:root{--bg:#f4f5f8;--card:#ffffff;--border:#e2e5ee;--text:#181b22;--muted:#5b6475;--accent:#c45f3e;--code:#f1f3f8;}}\n"
+            "*{box-sizing:border-box;}\n"
+            "body{margin:0;padding:32px 16px;background:var(--bg);color:var(--text);font:15px/1.65 -apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,sans-serif;}\n"
+            ".card{max-width:820px;margin:0 auto;background:var(--card);border:1px solid var(--border);border-radius:16px;padding:28px 32px;box-shadow:0 18px 44px rgba(0,0,0,.28);}\n"
+            ".hdr{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--border);padding-bottom:14px;margin-bottom:20px;}\n"
+            ".brand{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:13px;letter-spacing:.4px;color:var(--accent);}\n"
+            ".meta{font-size:12px;color:var(--muted);}\n"
+            "h1,h2,h3{line-height:1.3;margin-top:1.3em;margin-bottom:.5em;}\n"
+            "h1{font-size:1.45em;margin-top:0;}\n"
+            "pre{background:var(--code);border:1px solid var(--border);border-radius:10px;padding:14px;overflow-x:auto;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}\n"
+            "code{background:var(--code);padding:2px 6px;border-radius:5px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em;}\n"
+            "pre code{background:transparent;padding:0;}\n"
+            "blockquote{margin:14px 0;padding:6px 14px;border-left:3px solid var(--accent);color:var(--muted);}\n"
+            "table{width:100%%;border-collapse:collapse;margin:14px 0;}\n"
+            "th,td{border:1px solid var(--border);padding:8px 10px;text-align:left;}\n"
+            "th{background:var(--code);}\n"
+            "a{color:var(--accent);}\n"
+            ".ftr{margin-top:24px;padding-top:12px;border-top:1px solid var(--border);font-size:11px;color:var(--muted);display:flex;justify-content:space-between;}\n"
+            "</style>\n"
+            "</head>\n"
+            "<body>\n"
+            "<article class=\"card\">\n"
+            "<header class=\"hdr\"><span class=\"brand\">DFDX047 · IA Local</span><span class=\"meta\">%2</span></header>\n"
+            "<h1>%1</h1>\n"
+            "<div class=\"content\">%3</div>\n"
+            "<footer class=\"ftr\"><span>Exportado com DFDX047</span><span>100%% offline</span></footer>\n"
+            "</article>\n"
+            "</body>\n"
+            "</html>\n")
+            .arg(safeTitle, safeSub, bodyHtml);
+    }
+
+    return QStringLiteral(
+        "<!DOCTYPE html>\n"
+        "<html lang=\"pt-BR\">\n"
+        "<head>\n"
+        "<meta charset=\"utf-8\">\n"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        "<title>%1</title>\n"
+        "<style>\n"
+        "body{max-width:820px;margin:32px auto;padding:0 20px;font:15px/1.65 -apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,sans-serif;color:#181b22;background:#ffffff;}\n"
+        "h1,h2,h3{line-height:1.3;margin-top:1.35em;margin-bottom:.5em;}\n"
+        "pre{background:#f3f5f9;border:1px solid #dfe3ec;border-radius:8px;padding:12px 14px;overflow-x:auto;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}\n"
+        "code{background:#f3f5f9;padding:2px 5px;border-radius:4px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em;}\n"
+        "pre code{background:transparent;padding:0;}\n"
+        "blockquote{margin:12px 0;padding:4px 14px;border-left:3px solid #d97757;color:#4a5568;}\n"
+        "table{width:100%%;border-collapse:collapse;margin:12px 0;}\n"
+        "th,td{border:1px solid #dfe3ec;padding:7px 10px;text-align:left;}\n"
+        "th{background:#f3f5f9;}\n"
+        "</style>\n"
+        "</head>\n"
+        "<body>\n"
+        "<h1>%1</h1>\n"
+        "%2\n"
+        "</body>\n"
+        "</html>\n")
+        .arg(safeTitle, bodyHtml);
+}
+
+ExportResult FileExporter::exportToPath(const QString& destPath,
+                                        const QString& formatHint,
+                                        const QString& content,
+                                        const QString& title,
+                                        const QString& sourceKind) const
+{
+    ExportResult res;
+    if (destPath.trimmed().isEmpty()) {
+        res.message = QStringLiteral("Caminho de destino vazio.");
+        return res;
+    }
+
+    QString fmt = formatHint.trimmed().toLower();
+    if (fmt.startsWith(QLatin1Char('.'))) fmt.remove(0, 1);
+    if (fmt.isEmpty()) {
+        fmt = QFileInfo(destPath).suffix().toLower();
+    }
+    if (fmt.isEmpty()) fmt = QStringLiteral("md");
+
+    QDir().mkpath(QFileInfo(destPath).absolutePath());
+    res.filePath = destPath;
+    res.fileName = QFileInfo(destPath).fileName();
+    res.format = fmt;
+
+    if (fmt == QStringLiteral("pdf") || fmt == QStringLiteral("docx") || fmt == QStringLiteral("xlsx")) {
+        return exportViaPythonOrPdfFallback(destPath, fmt, content, title, sourceKind);
+    }
+
+    QString outContent = content;
+    if (fmt == QStringLiteral("html") && sourceKind != QStringLiteral("html")) {
+        outContent = buildStyledHtmlDocument(title, content, false);
+    }
+
+    QSaveFile f(destPath);
+    if (!f.open(QIODevice::WriteOnly)) {
+        res.message = QStringLiteral("Falha ao abrir %1 para escrita").arg(destPath);
+        return res;
+    }
+    f.write(outContent.toUtf8());
+    if (!f.commit()) {
+        res.message = QStringLiteral("Falha ao gravar arquivo em %1").arg(destPath);
+        return res;
+    }
+
+    const QFileInfo fi(destPath);
+    res.ok = true;
+    res.sizeBytes = fi.size();
+    res.sizeText = humanSize(fi.size());
+    res.message = QStringLiteral("Arquivo exportado");
+    return res;
+}
+
 } // namespace dfdx

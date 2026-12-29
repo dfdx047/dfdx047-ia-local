@@ -1,5 +1,7 @@
 #include "core/AppController.h"
 #include "agent/ToolRegistry.h"
+#include "core/FileExporter.h"
+#include "platform/NativeFileDialog.h"
 
 #include <QClipboard>
 #include <QDateTime>
@@ -12,9 +14,12 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
+#include <QMimeData>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStringDecoder>
+#include <QTextDocument>
 #include <QThreadPool>
 #include <QUrl>
 #include <QVariantMap>
@@ -1119,6 +1124,16 @@ void AppController::setHubClient(HubClient* hub)
     m_hub = hub;
 }
 
+void AppController::setSpeechController(QObject* speech)
+{
+    m_speech = speech;
+}
+
+void AppController::setNativeFileDialog(QObject* dialog)
+{
+    m_nativeDialog = dialog;
+}
+
 void AppController::beginQwenAutoSwitch(int64_t pendingUserMessageId)
 {
     m_switchingToQwen = true;
@@ -1154,7 +1169,9 @@ void AppController::pollQwenSwitchReady()
         emit errorChanged();
         return;
     }
-    if (m_hub->activeEngine() == QStringLiteral("qwen4") && m_hub->activeHealthy()) {
+    const QString activeEng = m_hub->activeEngine();
+    const bool isChatLlm = (activeEng == QStringLiteral("qwen4") || activeEng == QStringLiteral("glimmer"));
+    if (isChatLlm && m_hub->activeHealthy()) {
         const int64_t msgId = m_pendingSwitchUserMsgId;
         cancelQwenAutoSwitch();
         startLlmTurn(msgId);
@@ -1763,6 +1780,7 @@ void AppController::selectProject(qint64 projectId)
 
 void AppController::selectChat(qint64 chatId)
 {
+    if (m_speech) QMetaObject::invokeMethod(m_speech, "stop");
     if (m_isGenerating || m_isCompacting) stopGeneration();
     clearAgentPauseState();
     const auto chatOpt = m_db->getChat(chatId);
@@ -1838,6 +1856,7 @@ void AppController::selectChat(qint64 chatId)
 
 void AppController::newChat(qint64 projectId)
 {
+    if (m_speech) QMetaObject::invokeMethod(m_speech, "stop");
     if (m_isGenerating || m_isCompacting) stopGeneration();
     clearAgentPauseState();
 
@@ -2781,9 +2800,22 @@ void AppController::startLlmTurn(int64_t pendingUserMessageId)
     m_midTurnCompactedSinceLastStep = false;
 
     // Auto-switch to Qwen4 ONLY when actually sending a message in Chat to the Hub-managed port (8080)
+    // and neither Qwen4 nor Muse Glimmer 1.5 is currently healthy on port 8080.
+    const QString hubEng = (m_hub && m_hub->reachable()) ? m_hub->activeEngine() : QString();
+    const bool hubChatEngineActive = (hubEng == QStringLiteral("qwen4") || hubEng == QStringLiteral("glimmer"));
     if (m_hub && m_hub->reachable()
         && m_settings && m_settings->serverPort() == 8080
-        && (m_hub->activeEngine() != QStringLiteral("qwen4") || !m_hub->activeHealthy())) {
+        && (!hubChatEngineActive || !m_hub->activeHealthy())) {
+        if (hubEng == QStringLiteral("glimmer") && m_hub->activeLoading()) {
+            // Wait for Glimmer that is already loading instead of overriding with Qwen4
+            m_switchingToQwen = true;
+            m_pendingSwitchUserMsgId = pendingUserMessageId;
+            m_qwenSwitchTicks = 0;
+            m_engineSwitchStatus = QStringLiteral("Aguardando Muse Glimmer 1.5 terminar de carregar...");
+            emit engineSwitchChanged();
+            m_qwenSwitchTimer.start();
+            return;
+        }
         beginQwenAutoSwitch(pendingUserMessageId);
         return;
     }
@@ -4147,6 +4179,336 @@ void AppController::copyToClipboard(const QString& text)
 {
     if (auto* cb = QGuiApplication::clipboard()) {
         cb->setText(text);
+    }
+}
+
+QString AppController::stripMarkdownToPlainText(const QString& markdown)
+{
+    if (markdown.isEmpty()) return {};
+    QString text = markdown;
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    // Unwrap fenced code blocks keeping their inner code clean
+    static const QRegularExpression fencedRe(QStringLiteral("```[A-Za-z0-9_+.#-]*[ \\t]*\\n([\\s\\S]*?)```"));
+    text.replace(fencedRe, QStringLiteral("\\1"));
+    static const QRegularExpression imgRe(QStringLiteral("!\\[([^\\]]*)\\]\\([^)]*\\)"));
+    text.replace(imgRe, QStringLiteral("\\1"));
+    static const QRegularExpression linkRe(QStringLiteral("\\[([^\\]]+)\\]\\(([^)]*)\\)"));
+    text.replace(linkRe, QStringLiteral("\\1 (\\2)"));
+    static const QRegularExpression inlineCodeRe(QStringLiteral("`([^`]+)`"));
+    text.replace(inlineCodeRe, QStringLiteral("\\1"));
+    static const QRegularExpression headingRe(QStringLiteral("(?m)^[ \\t]*#{1,6}[ \\t]+"));
+    text.replace(headingRe, QString());
+    static const QRegularExpression quoteRe(QStringLiteral("(?m)^[ \\t]*>[ \\t]?"));
+    text.replace(quoteRe, QString());
+    static const QRegularExpression boldItalicRe(QStringLiteral("(\\*\\*\\*|___|\\*\\*|__|~~)"));
+    text.replace(boldItalicRe, QString());
+    static const QRegularExpression italicStarRe(QStringLiteral("(^|[\\s(])\\*([^\\s*][^*]*?)\\*(?=[\\s.,;:!?)]|$)"));
+    text.replace(italicStarRe, QStringLiteral("\\1\\2"));
+    return text.trimmed();
+}
+
+QString AppController::markdownToRichHtml(const QString& markdown)
+{
+    QTextDocument doc;
+    doc.setMarkdown(markdown);
+    return doc.toHtml();
+}
+
+void AppController::copyPlainTextToClipboard(const QString& markdown)
+{
+    const QString plain = stripMarkdownToPlainText(markdown);
+    if (auto* cb = QGuiApplication::clipboard()) {
+        cb->setText(plain);
+    }
+    setStatusNotice(QStringLiteral("Texto simples copiado"));
+}
+
+void AppController::copyRichHtmlToClipboard(const QString& markdown)
+{
+    if (auto* cb = QGuiApplication::clipboard()) {
+        auto* mime = new QMimeData();
+        mime->setHtml(markdownToRichHtml(markdown));
+        mime->setText(stripMarkdownToPlainText(markdown));
+        cb->setMimeData(mime);
+    }
+    setStatusNotice(QStringLiteral("Copiado com formatação rica (HTML)"));
+}
+
+qint64 AppController::branchChatFromMessage(qint64 messageId)
+{
+    if (!m_db || m_currentChatId <= 0 || messageId <= 0) return 0;
+    if (m_speech) QMetaObject::invokeMethod(m_speech, "stop");
+    if (m_isGenerating || m_isCompacting) stopGeneration();
+
+    const int64_t newChatId = m_db->branchChatFromMessage(m_currentChatId, messageId);
+    if (newChatId <= 0) {
+        m_lastError = m_db->lastError().isEmpty()
+            ? QStringLiteral("Não foi possível ramificar a conversa.")
+            : m_db->lastError();
+        emit errorChanged();
+        return 0;
+    }
+
+    loadChatsForContext();
+    selectChat(newChatId);
+    setStatusNotice(QStringLiteral("Conversa ramificada"));
+    return newChatId;
+}
+
+static QString messageExportMarkdown(const MessageRecord& msg)
+{
+    QString out = msg.content.trimmed();
+    if (!out.isEmpty()) return out;
+    // Fallback: assemble chronological text segments separated by \n\n
+    const auto arr = QJsonDocument::fromJson(msg.segmentsJson.toUtf8()).array();
+    QStringList parts;
+    for (const auto& v : arr) {
+        const auto obj = v.toObject();
+        if (obj.value(QStringLiteral("type")).toString() == QStringLiteral("text")) {
+            const QString t = obj.value(QStringLiteral("text")).toString().trimmed();
+            if (!t.isEmpty()) parts.append(t);
+        }
+    }
+    return parts.join(QStringLiteral("\n\n"));
+}
+
+static QString exportFilterForFormat(const QString& fmt)
+{
+    if (fmt == QStringLiteral("pdf")) return QStringLiteral("Documento PDF (*.pdf);;Todos os arquivos (*)");
+    if (fmt == QStringLiteral("docx")) return QStringLiteral("Documento Word (*.docx);;Todos os arquivos (*)");
+    if (fmt == QStringLiteral("html")) return QStringLiteral("Documento HTML (*.html);;Todos os arquivos (*)");
+    if (fmt == QStringLiteral("txt")) return QStringLiteral("Texto puro (*.txt);;Todos os arquivos (*)");
+    return QStringLiteral("Markdown (*.md);;Todos os arquivos (*)");
+}
+
+QString AppController::exportMessageToPath(qint64 messageId, const QString& format, const QString& destPath)
+{
+    if (!m_db || m_currentChatId <= 0 || messageId <= 0) return {};
+    const int row = m_messageModel ? m_messageModel->findRowById(messageId) : -1;
+    MessageRecord msg;
+    if (row >= 0) {
+        msg = m_messageModel->recordAt(row);
+    } else {
+        const auto all = m_db->listMessages(m_currentChatId);
+        bool found = false;
+        for (const auto& m : all) {
+            if (m.id == messageId) {
+                msg = m;
+                found = true;
+                break;
+            }
+        }
+        if (!found) return {};
+    }
+
+    const QString fmt = format.trimmed().toLower();
+    const QString md = messageExportMarkdown(msg);
+    if (md.isEmpty()) {
+        m_lastError = QStringLiteral("Mensagem vazia para exportação.");
+        emit errorChanged();
+        return {};
+    }
+
+    const QString title = m_currentChatTitle.trimmed().isEmpty()
+        ? QStringLiteral("DFDX047 — Resposta")
+        : m_currentChatTitle.trimmed();
+
+    QString contentToWrite = md;
+    QString sourceKind = QStringLiteral("markdown");
+    if (fmt == QStringLiteral("txt")) {
+        contentToWrite = stripMarkdownToPlainText(md);
+        sourceKind = QStringLiteral("text");
+    }
+
+    FileExporter exporter(m_settings);
+    const ExportResult res = exporter.exportToPath(destPath, fmt, contentToWrite, title, sourceKind);
+    if (!res.ok) {
+        m_lastError = res.message.isEmpty()
+            ? QStringLiteral("Falha ao exportar documento .%1").arg(fmt)
+            : res.message;
+        emit errorChanged();
+        return {};
+    }
+
+    m_lastExportedFilePath = res.filePath;
+    emit lastExportedChanged();
+    setStatusNotice(QStringLiteral("Exportado: %1 (%2)").arg(res.fileName, res.sizeText), 8000);
+    return res.filePath;
+}
+
+QString AppController::exportMessageToDocument(qint64 messageId, const QString& format)
+{
+    const QString fmt = format.trimmed().toLower();
+    const QString baseExports = m_settings ? m_settings->exportsDir() : QDir::homePath();
+    QDir().mkpath(baseExports);
+    const QString safeName = FileExporter::sanitizeFilename(
+        m_currentChatTitle.trimmed().isEmpty() ? QStringLiteral("resposta_dfdx047") : m_currentChatTitle,
+        fmt);
+    const QString suggested = baseExports + QLatin1Char('/') + safeName;
+
+    QString chosen;
+    if (auto* dlg = qobject_cast<NativeFileDialog*>(m_nativeDialog)) {
+        chosen = dlg->saveFileAs(QStringLiteral("Exportar resposta (.%1)").arg(fmt),
+                                 suggested,
+                                 exportFilterForFormat(fmt));
+    } else {
+        NativeFileDialog fallbackDlg;
+        chosen = fallbackDlg.saveFileAs(QStringLiteral("Exportar resposta (.%1)").arg(fmt),
+                                        suggested,
+                                        exportFilterForFormat(fmt));
+    }
+    if (chosen.isEmpty()) return {};
+    if (!chosen.endsWith(QLatin1Char('.') + fmt, Qt::CaseInsensitive)) {
+        chosen += QLatin1Char('.') + fmt;
+    }
+    return exportMessageToPath(messageId, fmt, chosen);
+}
+
+QString AppController::exportShareableCardHtml(qint64 messageId, const QString& explicitDestPath)
+{
+    if (!m_db || m_currentChatId <= 0 || messageId <= 0) return {};
+    const int row = m_messageModel ? m_messageModel->findRowById(messageId) : -1;
+    MessageRecord msg;
+    if (row >= 0) {
+        msg = m_messageModel->recordAt(row);
+    } else {
+        const auto all = m_db->listMessages(m_currentChatId);
+        bool found = false;
+        for (const auto& m : all) {
+            if (m.id == messageId) {
+                msg = m;
+                found = true;
+                break;
+            }
+        }
+        if (!found) return {};
+    }
+
+    const QString md = messageExportMarkdown(msg);
+    if (md.isEmpty()) return {};
+
+    const QString title = m_currentChatTitle.trimmed().isEmpty()
+        ? QStringLiteral("DFDX047 — Resposta")
+        : m_currentChatTitle.trimmed();
+    const QString sub = QDateTime::currentDateTime().toString(QStringLiteral("dd/MM/yyyy HH:mm"));
+    const QString cardHtml = FileExporter::buildStyledHtmlDocument(title, md, /*shareableCard=*/true, sub);
+
+    QString destPath = explicitDestPath.trimmed();
+    if (destPath.isEmpty()) {
+        const QString baseExports = (m_settings ? m_settings->exportsDir() : QDir::homePath()) + QStringLiteral("/compartilhar");
+        QDir().mkpath(baseExports);
+        const QString safeName = FileExporter::sanitizeFilename(
+            title + QStringLiteral("_cartao_") + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss")),
+            QStringLiteral("html"));
+        destPath = baseExports + QLatin1Char('/') + safeName;
+    }
+
+    FileExporter exporter(m_settings);
+    const ExportResult res = exporter.exportToPath(destPath, QStringLiteral("html"), cardHtml, title, QStringLiteral("html"));
+    if (!res.ok) {
+        m_lastError = res.message;
+        emit errorChanged();
+        return {};
+    }
+
+    m_lastExportedFilePath = res.filePath;
+    emit lastExportedChanged();
+    copyToClipboard(res.filePath);
+    if (explicitDestPath.trimmed().isEmpty() && m_platform) {
+        m_platform->openExternalUrl(QUrl::fromLocalFile(QFileInfo(res.filePath).absolutePath()));
+    }
+    setStatusNotice(QStringLiteral("Cartão HTML salvo e caminho copiado: %1").arg(res.fileName), 8000);
+    return res.filePath;
+}
+
+QString AppController::exportConversationUntilMessage(qint64 messageId, const QString& format, const QString& explicitDestPath)
+{
+    if (!m_db || m_currentChatId <= 0 || messageId <= 0) return {};
+    const auto all = m_db->listMessages(m_currentChatId);
+    int cutoff = -1;
+    for (int i = 0; i < all.size(); ++i) {
+        if (all[i].id == messageId) {
+            cutoff = i;
+            break;
+        }
+    }
+    if (cutoff < 0) return {};
+
+    const QString fmt = (format.trimmed().toLower() == QStringLiteral("html"))
+        ? QStringLiteral("html")
+        : QStringLiteral("md");
+    const QString title = m_currentChatTitle.trimmed().isEmpty()
+        ? QStringLiteral("Conversa DFDX047")
+        : m_currentChatTitle.trimmed();
+
+    QStringList sections;
+    sections.append(QStringLiteral("# %1").arg(title));
+    for (int i = 0; i <= cutoff; ++i) {
+        const auto& m = all[i];
+        if (m.role == QStringLiteral("compaction")) continue;
+        const QString who = (m.role == QStringLiteral("user")) ? QStringLiteral("Você") : QStringLiteral("DFDX047");
+        const QString body = messageExportMarkdown(m);
+        if (body.isEmpty()) continue;
+        sections.append(QStringLiteral("## %1\n\n%2").arg(who, body));
+    }
+    const QString combinedMd = sections.join(QStringLiteral("\n\n---\n\n"));
+
+    QString destPath = explicitDestPath.trimmed();
+    if (destPath.isEmpty()) {
+        const QString baseExports = m_settings ? m_settings->exportsDir() : QDir::homePath();
+        QDir().mkpath(baseExports);
+        const QString safeName = FileExporter::sanitizeFilename(title + QStringLiteral("_conversa"), fmt);
+        const QString suggested = baseExports + QLatin1Char('/') + safeName;
+        if (auto* dlg = qobject_cast<NativeFileDialog*>(m_nativeDialog)) {
+            destPath = dlg->saveFileAs(QStringLiteral("Exportar conversa até aqui (.%1)").arg(fmt),
+                                       suggested,
+                                       exportFilterForFormat(fmt));
+        } else {
+            NativeFileDialog fallbackDlg;
+            destPath = fallbackDlg.saveFileAs(QStringLiteral("Exportar conversa até aqui (.%1)").arg(fmt),
+                                              suggested,
+                                              exportFilterForFormat(fmt));
+        }
+        if (destPath.isEmpty()) return {};
+        if (!destPath.endsWith(QLatin1Char('.') + fmt, Qt::CaseInsensitive)) {
+            destPath += QLatin1Char('.') + fmt;
+        }
+    }
+
+    FileExporter exporter(m_settings);
+    const QString outPayload = (fmt == QStringLiteral("html"))
+        ? FileExporter::buildStyledHtmlDocument(title, combinedMd, true, QDateTime::currentDateTime().toString(QStringLiteral("dd/MM/yyyy HH:mm")))
+        : combinedMd;
+    const ExportResult res = exporter.exportToPath(destPath, fmt, outPayload, title, fmt == QStringLiteral("html") ? QStringLiteral("html") : QStringLiteral("markdown"));
+    if (!res.ok) {
+        m_lastError = res.message;
+        emit errorChanged();
+        return {};
+    }
+
+    m_lastExportedFilePath = res.filePath;
+    emit lastExportedChanged();
+    setStatusNotice(QStringLiteral("Conversa exportada: %1 (%2)").arg(res.fileName, res.sizeText), 8000);
+    return res.filePath;
+}
+
+void AppController::openLastExportedFile()
+{
+    if (m_lastExportedFilePath.isEmpty() || !m_platform) return;
+    m_platform->openExternalUrl(QUrl::fromLocalFile(m_lastExportedFilePath));
+}
+
+void AppController::openLastExportedFolder()
+{
+    if (m_lastExportedFilePath.isEmpty() || !m_platform) return;
+    m_platform->openExternalUrl(QUrl::fromLocalFile(QFileInfo(m_lastExportedFilePath).absolutePath()));
+}
+
+void AppController::clearLastExportedFile()
+{
+    if (!m_lastExportedFilePath.isEmpty()) {
+        m_lastExportedFilePath.clear();
+        emit lastExportedChanged();
     }
 }
 

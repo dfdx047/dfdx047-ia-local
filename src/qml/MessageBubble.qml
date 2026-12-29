@@ -18,6 +18,7 @@ Item {
 
     property var msgId: 0
     property string role: "assistant"
+    property bool isLastMessage: false
     property string content: ""
     property string reasoningContent: ""
     property string attachmentsJson: "[]"
@@ -61,6 +62,28 @@ Item {
         if (v < 100000) return (v / 1000.0).toFixed(1) + "k";
         return Math.round(v / 1000.0) + "k";
     }
+
+    function cleanMessageMarkdown() {
+        var c = String(root.content || "").trim();
+        if (c.length > 0) return c;
+        var parts = [];
+        try {
+            var arr = JSON.parse(root.segmentsJson || "[]");
+            if (Array.isArray(arr)) {
+                for (var i = 0; i < arr.length; ++i) {
+                    if (arr[i] && arr[i].type === "text" && arr[i].text) {
+                        var t = String(arr[i].text).trim();
+                        if (t.length > 0) parts.push(t);
+                    }
+                }
+            }
+        } catch (e) {}
+        return parts.join("\n\n");
+    }
+
+    readonly property bool hasActionableContent: root.cleanMessageMarkdown().length > 0
+    readonly property bool isSpeakingThis: speechController && speechController.speaking && speechController.activeMessageId === root.msgId
+    readonly property bool showGeminiFooterBar: root.role === "assistant" && !root.isStreaming && root.hasActionableContent
 
     signal openArtifactRequested(string artifactId)
 
@@ -480,9 +503,9 @@ Item {
                     Layout.minimumWidth: 0
                 }
 
-                // Clean Action Buttons
+                // Clean Header Action Buttons (User messages only; assistant actions live in the Gemini-style footer bar)
                 RowLayout {
-                    visible: !root.isStreaming
+                    visible: !root.isStreaming && root.role === "user"
                     spacing: 4
 
                     UiButton {
@@ -514,18 +537,6 @@ Item {
                             editBox.text = root.content;
                             root.editing = !root.editing;
                         }
-                    }
-
-                    UiButton {
-                        visible: root.role === "assistant" && ListView.view && index === (ListView.view.count - 1) && !app.isGenerating
-                        compact: true
-                        variant: "ghost"
-                        iconName: "rotate-ccw"
-                        iconSize: 13
-                        text: root.bubbleWidth < 380 ? "" : "Regenerar"
-                        ToolTip.visible: hovered && root.bubbleWidth < 380
-                        ToolTip.text: "Regenerar"
-                        onClicked: app.regenerateLast()
                     }
                 }
             }
@@ -1026,6 +1037,329 @@ Item {
                             border.color: Theme.borderSubtle
                         }
                     }
+                }
+            }
+
+            // Gemini-style Footer Action Bar (only on completed assistant messages, smoothly fades in)
+            RowLayout {
+                id: geminiActionBar
+                objectName: "geminiMessageActionBar"
+                visible: root.showGeminiFooterBar
+                opacity: root.showGeminiFooterBar ? 1.0 : 0.0
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                spacing: 4
+
+                Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+
+                // 1. Copiar Markdown limpo
+                UiButton {
+                    id: footerCopyBtn
+                    objectName: "msgActionCopyBtn"
+                    compact: true
+                    variant: root.justCopied ? "accentOutline" : "ghost"
+                    iconName: root.justCopied ? "check" : "copy"
+                    iconSize: 14
+                    text: root.justCopied ? "Copiado" : ""
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 250
+                    ToolTip.text: root.justCopied ? "Markdown copiado!" : "Copiar resposta (Markdown)"
+                    onClicked: {
+                        app.copyToClipboard(root.cleanMessageMarkdown());
+                        root.justCopied = true;
+                        copiedResetTimer.restart();
+                    }
+                }
+
+                // 2. Ouvir em voz alta (TTS 100% CPU, 0 VRAM)
+                UiButton {
+                    id: footerSpeakBtn
+                    objectName: "msgActionSpeakBtn"
+                    compact: true
+                    variant: root.isSpeakingThis ? "accentOutline" : "ghost"
+                    iconName: root.isSpeakingThis ? "stop" : "volume-2"
+                    iconSize: 14
+                    text: root.isSpeakingThis ? "Parar" : ""
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 250
+                    ToolTip.text: root.isSpeakingThis
+                                  ? "Parar leitura em voz alta"
+                                  : ("Ouvir em voz alta (" + (speechController ? speechController.backendName : "TTS offline") + ")")
+                    onClicked: {
+                        if (speechController) {
+                            speechController.toggleSpeak(root.msgId, root.cleanMessageMarkdown());
+                        }
+                    }
+                }
+
+                // 3. Ramificar em nova conversa (Branch / Fork no SQLite)
+                UiButton {
+                    id: footerBranchBtn
+                    objectName: "msgActionBranchBtn"
+                    compact: true
+                    variant: "ghost"
+                    iconName: "git-branch"
+                    iconSize: 14
+                    text: ""
+                    enabled: !app.isGenerating && root.msgId > 0
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 250
+                    ToolTip.text: "Ramificar em nova conversa a partir daqui"
+                    onClicked: app.branchChatFromMessage(root.msgId)
+                }
+
+                // 4. Exportar para documento (Menu compacto: .md, .pdf, .docx, .html, .txt)
+                UiButton {
+                    id: footerExportBtn
+                    objectName: "msgActionExportBtn"
+                    compact: true
+                    variant: exportDocMenu.opened ? "accentOutline" : "ghost"
+                    iconName: "file-down"
+                    iconSize: 14
+                    text: ""
+                    enabled: root.msgId > 0
+                    ToolTip.visible: hovered && !exportDocMenu.opened
+                    ToolTip.delay: 250
+                    ToolTip.text: "Exportar para documento (.md, .pdf, .docx, .html, .txt)"
+                    onClicked: {
+                        var ov = Overlay.overlay;
+                        if (ov) {
+                            var p = footerExportBtn.mapToItem(ov, 0, -exportDocMenu.implicitHeight - 6);
+                            if (p.y < 12) p = footerExportBtn.mapToItem(ov, 0, footerExportBtn.height + 6);
+                            exportDocMenu.x = Math.max(12, Math.min(p.x, ov.width - exportDocMenu.width - 12));
+                            exportDocMenu.y = Math.max(12, Math.min(p.y, ov.height - exportDocMenu.implicitHeight - 12));
+                        }
+                        exportDocMenu.open();
+                    }
+                }
+
+                // 5. Compartilhar (HTML rico, texto simples, cartão HTML, conversa até aqui)
+                UiButton {
+                    id: footerShareBtn
+                    objectName: "msgActionShareBtn"
+                    compact: true
+                    variant: shareMsgMenu.opened ? "accentOutline" : "ghost"
+                    iconName: "share-2"
+                    iconSize: 14
+                    text: ""
+                    enabled: root.msgId > 0
+                    ToolTip.visible: hovered && !shareMsgMenu.opened
+                    ToolTip.delay: 250
+                    ToolTip.text: "Compartilhar / Mais opções de cópia"
+                    onClicked: {
+                        var ov = Overlay.overlay;
+                        if (ov) {
+                            var p = footerShareBtn.mapToItem(ov, 0, -shareMsgMenu.implicitHeight - 6);
+                            if (p.y < 12) p = footerShareBtn.mapToItem(ov, 0, footerShareBtn.height + 6);
+                            shareMsgMenu.x = Math.max(12, Math.min(p.x, ov.width - shareMsgMenu.width - 12));
+                            shareMsgMenu.y = Math.max(12, Math.min(p.y, ov.height - shareMsgMenu.implicitHeight - 12));
+                        }
+                        shareMsgMenu.open();
+                    }
+                }
+
+                // 6. Regenerar (harmoniously integrated when last assistant message)
+                UiButton {
+                    id: footerRegenBtn
+                    objectName: "msgActionRegenerateBtn"
+                    visible: root.isLastMessage && !app.isGenerating
+                    compact: true
+                    variant: "ghost"
+                    iconName: "rotate-ccw"
+                    iconSize: 14
+                    text: ""
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 250
+                    ToolTip.text: "Regenerar resposta"
+                    onClicked: app.regenerateLast()
+                }
+
+                Item { Layout.fillWidth: true }
+            }
+        }
+    }
+
+    // Export Document Popover Menu
+    Popup {
+        id: exportDocMenu
+        objectName: "msgExportDocPopup"
+        parent: Overlay.overlay
+        width: 224
+        padding: 6
+        modal: false
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        background: GlassSurface {
+            variant: "popup"
+            radius: Theme.radiusMd
+            focused: true
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 2
+
+            Label {
+                text: "Exportar resposta como"
+                color: Theme.textMuted
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                leftPadding: 8
+                topPadding: 4
+                bottomPadding: 4
+            }
+
+            Repeater {
+                model: [
+                    { fmt: "md",   label: "Markdown (.md)",          icon: "file-text" },
+                    { fmt: "pdf",  label: "Documento PDF (.pdf)",    icon: "file-down" },
+                    { fmt: "docx", label: "Word (.docx)",            icon: "file-text" },
+                    { fmt: "html", label: "HTML estilizado (.html)", icon: "code" },
+                    { fmt: "txt",  label: "Texto puro (.txt)",       icon: "file-text" }
+                ]
+                delegate: Button {
+                    id: expOptBtn
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 31
+                    hoverEnabled: true
+                    onClicked: {
+                        exportDocMenu.close();
+                        app.exportMessageToDocument(root.msgId, modelData.fmt);
+                    }
+                    background: Rectangle {
+                        radius: Theme.radiusSm
+                        color: expOptBtn.hovered ? Theme.bgHover : "transparent"
+                    }
+                    contentItem: RowLayout {
+                        spacing: 8
+                        AppIcon { name: modelData.icon; size: 13; color: expOptBtn.hovered ? Theme.accentText : Theme.textSecondary }
+                        Label {
+                            text: modelData.label
+                            color: Theme.textPrimary
+                            font.pixelSize: 12
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Share & Rich Copy Popover Menu
+    Popup {
+        id: shareMsgMenu
+        objectName: "msgShareMenuPopup"
+        parent: Overlay.overlay
+        width: 264
+        padding: 6
+        modal: false
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        background: GlassSurface {
+            variant: "popup"
+            radius: Theme.radiusMd
+            focused: true
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 2
+
+            Label {
+                text: "Compartilhar e copiar"
+                color: Theme.textMuted
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                leftPadding: 8
+                topPadding: 4
+                bottomPadding: 4
+            }
+
+            Button {
+                id: shRichBtn
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                hoverEnabled: true
+                onClicked: {
+                    shareMsgMenu.close();
+                    app.copyRichHtmlToClipboard(root.cleanMessageMarkdown());
+                }
+                background: Rectangle { radius: Theme.radiusSm; color: shRichBtn.hovered ? Theme.bgHover : "transparent" }
+                contentItem: RowLayout {
+                    spacing: 8
+                    AppIcon { name: "copy"; size: 13; color: shRichBtn.hovered ? Theme.accentText : Theme.textSecondary }
+                    Label { text: "Copiar com formatação rica (HTML)"; color: Theme.textPrimary; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight }
+                }
+            }
+
+            Button {
+                id: shPlainBtn
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                hoverEnabled: true
+                onClicked: {
+                    shareMsgMenu.close();
+                    app.copyPlainTextToClipboard(root.cleanMessageMarkdown());
+                }
+                background: Rectangle { radius: Theme.radiusSm; color: shPlainBtn.hovered ? Theme.bgHover : "transparent" }
+                contentItem: RowLayout {
+                    spacing: 8
+                    AppIcon { name: "file-text"; size: 13; color: shPlainBtn.hovered ? Theme.accentText : Theme.textSecondary }
+                    Label { text: "Copiar texto simples (sem Markdown)"; color: Theme.textPrimary; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight }
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.borderSubtle; Layout.topMargin: 2; Layout.bottomMargin: 2 }
+
+            Button {
+                id: shCardBtn
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                hoverEnabled: true
+                onClicked: {
+                    shareMsgMenu.close();
+                    app.exportShareableCardHtml(root.msgId);
+                }
+                background: Rectangle { radius: Theme.radiusSm; color: shCardBtn.hovered ? Theme.bgHover : "transparent" }
+                contentItem: RowLayout {
+                    spacing: 8
+                    AppIcon { name: "share-2"; size: 13; color: shCardBtn.hovered ? Theme.accentText : Theme.textSecondary }
+                    Label { text: "Exportar cartão HTML compartilhável"; color: Theme.textPrimary; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight }
+                }
+            }
+
+            Button {
+                id: shConvMdBtn
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                hoverEnabled: true
+                onClicked: {
+                    shareMsgMenu.close();
+                    app.exportConversationUntilMessage(root.msgId, "md");
+                }
+                background: Rectangle { radius: Theme.radiusSm; color: shConvMdBtn.hovered ? Theme.bgHover : "transparent" }
+                contentItem: RowLayout {
+                    spacing: 8
+                    AppIcon { name: "file-down"; size: 13; color: shConvMdBtn.hovered ? Theme.accentText : Theme.textSecondary }
+                    Label { text: "Exportar conversa até aqui (.md)"; color: Theme.textPrimary; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight }
+                }
+            }
+
+            Button {
+                id: shConvHtmlBtn
+                Layout.fillWidth: true
+                Layout.preferredHeight: 32
+                hoverEnabled: true
+                onClicked: {
+                    shareMsgMenu.close();
+                    app.exportConversationUntilMessage(root.msgId, "html");
+                }
+                background: Rectangle { radius: Theme.radiusSm; color: shConvHtmlBtn.hovered ? Theme.bgHover : "transparent" }
+                contentItem: RowLayout {
+                    spacing: 8
+                    AppIcon { name: "external-link"; size: 13; color: shConvHtmlBtn.hovered ? Theme.accentText : Theme.textSecondary }
+                    Label { text: "Exportar conversa até aqui (.html)"; color: Theme.textPrimary; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight }
                 }
             }
         }

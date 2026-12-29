@@ -2,6 +2,22 @@
 
 Todas as alterações notáveis do aplicativo **DFDX047** são registradas cronologicamente neste arquivo.
 
+## [1.4.0] — 2026-12-29 (Muse Glimmer 1.5 Dense STQ + Barra de Ações Estilo Gemini no Chat + Piper TTS PT-BR CPU)
+### Adicionado
+- **Suporte Completo ao Muse Glimmer 1.5 (Dense 30B STQ 3.00bpw-Attn3.50, Apache 2.0):**
+  - Motor **`glimmer`** (`Muse Glimmer 1.5`) registrado no `dfdx047-hub` (porta `8079`, log `cache/ia-glimmer.log`, exclusão mútua estrita na RTX 4080 SUPER via `ia-stop`), no seletor expansível `EngineSwitcherPopover.qml`, `HubClient`, `Sidebar.qml` e auto-switch inteligente do `AppController` (preservando `glimmer` ativo ao enviar mensagens no chat).
+  - Aba **Benchmarks (`BenchmarksView.qml` + `BenchRunner`)** atualizada com seletor de preset **Qwen4-35B-A3B (MoE)** vs **Muse Glimmer 1.5 (Dense STQ)** usando as flags corretas para cada arquitetura.
+  - Scripts operacionais atualizados e espelhados em `ops/`: `ia-glimmer`, `ia-update` (build unificado `qwen4exp;museglimmer` em `sm_89` + validação dupla + rollback atômico), `dfdx047_hub.py`, `ia-update-all` e `ia-finalizar-sudo.sh`.
+- **Barra de Ações Estilo Gemini no Rodapé das Mensagens (`MessageBubble.qml` + `SpeechController` + `Database` + `AppController` + `FileExporter`):**
+  - Barra discreta e fluida abaixo de cada mensagem concluída do assistente (oculta durante streaming; fade-in suave ao finalizar), com 4 novos ícones SVG vetoriais (`volume-2.svg`, `git-branch.svg`, `file-down.svg`, `share-2.svg`) via `SvgIconProvider` e integração harmônica com **Regenerar**:
+    1. **Copiar:** cópia 1-clique em Markdown limpo com feedback visual imediato (*"Copiado"* por 1,5 s) + opções secundárias **"Copiar com formatação rica (HTML)"** (`QMimeData::setHtml` + `setText`) e **"Copiar texto simples (sem Markdown)"**.
+    2. **Ouvir em voz alta (`SpeechController`, 100% CPU / `0 MiB` VRAM, offline):** limpeza inteligente de Markdown (omissão natural de blocos de código e tabelas), **Piper TTS** neural PT-BR (`pt_BR-faber-medium.onnx` em `/mnt/jogos/IA Local/modelos/tts/`) via `pw-play`/`aplay` no Linux (fallback `espeak-ng`/`spd-say`) e `say` nativo (voz `Luciana` PT-BR) no macOS, com encerramento imediato sem processos órfãos ao trocar de mensagem/chat ou fechar o app.
+    3. **Ramificar em nova conversa (`Database::branchChatFromMessage`):** fork transacional real no SQLite herdando projeto, memória, contexto e âncora de compactação, clonando em ordem cronológica até a mensagem escolhida sem alterar o chat original e alternando automaticamente para o novo chat.
+    4. **Exportar para documento:** menu popover compacto exportando para **Markdown (`.md`)**, **PDF (`.pdf`)**, **Word (`.docx`)**, **HTML estilizado (`.html`)** e **Texto puro (`.txt`)** via `NativeFileDialog`, com ações rápidas **"Abrir arquivo"** e **"Abrir pasta"** no banner de confirmação.
+    5. **Compartilhar:** menu compacto com cópia rica HTML, texto simples, **Cartão HTML compartilhável** autônomo (tema claro/escuro responsivo) e **Exportar conversa até aqui (`.md` / `.html`)**.
+- **Testes, Orçamento de Memória & Empacotamento:**
+  - Nova suíte `test_message_actions_v140` + expansão do `test_ui_e2e` (`16/16` suítes `ctest` 100% verdes, `0` warnings QML, `< 125 MiB` RSS e `0 MiB` VRAM em `--software-render`, zero `QtWebEngine`/Chromium).
+
 ## [1.3.0] — 2026-12-23 (Motor Local de Efeitos Sonoros SFX · MOSS-SoundEffect v2.0 48 kHz / 24-bit)
 ### Adicionado
 - **Motor Isolado de SFX (`MOSS-SoundEffect-v2.0`, porta `8002`, Apache 2.0):**

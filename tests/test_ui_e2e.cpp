@@ -795,6 +795,38 @@ private slots:
                  qPrintable(QStringLiteral("QML warnings/errors during sampling UI test:\n") + out));
     }
 
+    void testRealBinaryV140GeminiActionBarAndMemoryBudget()
+    {
+        const QString work = QStringLiteral(TEST_WORK_DIR) + QStringLiteral("/ui_v140");
+        QDir(work).removeRecursively();
+        QDir().mkpath(work);
+
+        const QString binPath = QStringLiteral(CMAKE_BINARY_DIR_PATH) + QStringLiteral("/dfdx047-ai");
+        QVERIFY(QFileInfo::exists(binPath));
+
+        QProcess proc;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+        proc.setProcessEnvironment(env);
+        proc.setProcessChannelMode(QProcess::MergedChannels);
+        proc.start(binPath, {
+            QStringLiteral("--ui-v140-test"),
+            QStringLiteral("--data-dir"), work,
+            QStringLiteral("--window-size"), QStringLiteral("1280x820")
+        });
+        QVERIFY2(proc.waitForFinished(20000), "dfdx047-ai --ui-v140-test timed out");
+        const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+        QVERIFY2(proc.exitCode() == 0,
+                 qPrintable(QStringLiteral("V140 UI E2E failed (exit %1):\n%2").arg(proc.exitCode()).arg(out)));
+        QVERIFY2(out.contains(QStringLiteral("V140_E2E_OK")),
+                 qPrintable(QStringLiteral("Missing V140_E2E_OK:\n") + out));
+        QVERIFY2(!out.contains(QStringLiteral("ReferenceError"))
+                     && !out.contains(QStringLiteral("TypeError"))
+                     && !out.contains(QStringLiteral("Unable to assign"))
+                     && !out.contains(QStringLiteral("Binding loop")),
+                 qPrintable(QStringLiteral("QML warnings/errors during v1.4.0 E2E test:\n") + out));
+    }
+
     void testLengthTruncationLoopBreakerAndHistoryReasoningStrip()
     {
         const QString work = QStringLiteral(TEST_WORK_DIR) + QStringLiteral("/loop_length_recovery");

@@ -74,7 +74,20 @@ def catalog_entries() -> list[dict[str, Any]]:
             "vram_est_gb": 15.0,
             "license": "Apache 2.0",
             "description": "Basalt-Ada sm_89 · 256k ctx · DFlash2 · Visão",
-            "installed": (BASE_DIR / "servidor" / "Basalt-Ada" / "bin" / "basalt").exists(),
+            "installed": (BASE_DIR / "servidor" / "Basalt-Ada" / "bin" / "basalt").exists()
+                         and (BASE_DIR / "modelos" / "Qwen4-35B-A3B-UD-Q5_K_XL-engramQ8.basalt").exists(),
+        },
+        {
+            "engine": "glimmer",
+            "profile": "glimmer-256k",
+            "name": "Muse Glimmer 1.5",
+            "category": "Texto / Visão (Dense STQ)",
+            "port": 8080,
+            "vram_est_gb": 13.5,
+            "license": "Apache 2.0",
+            "description": "Basalt-Ada sm_89 · Dense 30B STQ 3.0bpw · 256k · DFlash2 · ViT-G/14",
+            "installed": (BASE_DIR / "servidor" / "Basalt-Ada" / "bin" / "basalt").exists()
+                         and (BASE_DIR / "modelos" / "Muse-Glimmer-1.5-30B-STQ-3.00bpw-Attn3.50.basalt").exists(),
         },
         {
             "engine": "image",
@@ -220,8 +233,13 @@ def detect_runtime_status() -> dict[str, Any]:
     detail: dict[str, Any] = {}
 
     if proc_running("basalt", exact=True):
-        engine = "qwen4"
-        profile = profile or "qwen4-256k"
+        is_glimmer = proc_running("Muse-Glimmer", exact=False) or proc_running("ia-glimmer", exact=False)
+        if is_glimmer or (engine == "glimmer" and not proc_running("Qwen4", exact=False)):
+            engine = "glimmer"
+            profile = "glimmer-256k"
+        else:
+            engine = "qwen4"
+            profile = "qwen4-256k"
         port = 8080
         ok, d = http_probe("http://127.0.0.1:8080/health")
         healthy = bool(ok and d.get("loaded", True))
@@ -282,8 +300,14 @@ def detect_runtime_status() -> dict[str, Any]:
 
 def launch_engine(engine: str, profile: str) -> tuple[bool, str, int]:
     if engine == "qwen4":
+        profile = profile or "qwen4-256k"
         cmd = [str(SCRIPTS_DIR / "ia-qwen4"), "8080", "--no-watch"]
         log_path = BASE_DIR / "cache" / "ia-qwen4.log"
+        port = 8080
+    elif engine == "glimmer":
+        profile = profile or "glimmer-256k"
+        cmd = [str(SCRIPTS_DIR / "ia-glimmer"), "8080", "--no-watch"]
+        log_path = BASE_DIR / "cache" / "ia-glimmer.log"
         port = 8080
     elif engine == "image":
         prof = profile if profile in ("z-image-turbo", "flux-klein") else "z-image-turbo"
@@ -450,7 +474,7 @@ class HubHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
         if path == "/api/ping":
-            self._send_json(200, {"ok": True, "service": "dfdx047-hub", "version": "1.3.0"})
+            self._send_json(200, {"ok": True, "service": "dfdx047-hub", "version": "1.4.0"})
             return
         if not self._check_auth():
             return

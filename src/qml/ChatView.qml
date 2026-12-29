@@ -811,7 +811,7 @@ Item {
         // Discreet Engine Status / Auto-Switch Banner (never switches just by clicking Chat tab)
         Rectangle {
             objectName: "chatEngineBanner"
-            visible: app.switchingToQwen || (hubClient.reachable && hubClient.activeEngine !== "qwen4")
+            visible: app.switchingToQwen || (hubClient.reachable && hubClient.activeEngine !== "qwen4" && hubClient.activeEngine !== "glimmer")
             Layout.fillWidth: true
             Layout.preferredHeight: 34
             color: app.switchingToQwen ? Theme.accentMuted : Theme.bgSurface
@@ -961,9 +961,30 @@ Item {
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
+                UiButton {
+                    objectName: "statusOpenExportedFileBtn"
+                    visible: app.lastExportedFilePath.length > 0
+                    compact: true
+                    variant: "accentOutline"
+                    iconName: "external-link"
+                    text: "Abrir arquivo"
+                    onClicked: app.openLastExportedFile()
+                }
+                UiButton {
+                    objectName: "statusOpenExportedFolderBtn"
+                    visible: app.lastExportedFilePath.length > 0
+                    compact: true
+                    variant: "ghost"
+                    iconName: "folder"
+                    text: "Abrir pasta"
+                    onClicked: app.openLastExportedFolder()
+                }
                 ToolButton {
                     Layout.preferredWidth: 24; Layout.preferredHeight: 24
-                    onClicked: app.clearStatusNotice()
+                    onClicked: {
+                        app.clearStatusNotice();
+                        app.clearLastExportedFile();
+                    }
                     contentItem: Item { AppIcon { anchors.centerIn: parent; name: "close"; size: 12; color: Theme.accentHover } }
                     background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                 }
@@ -1072,6 +1093,7 @@ Item {
                 delegate: MessageBubble {
                     msgId: model.msgId
                     role: model.role
+                    isLastMessage: index === (msgList.count - 1)
                     content: model.content
                     reasoningContent: model.reasoningContent
                     attachmentsJson: model.attachmentsJson

@@ -104,6 +104,7 @@ void HubClient::setBusy(bool v)
 QString HubClient::activeLabel() const
 {
     if (m_activeEngine == QStringLiteral("qwen4")) return QStringLiteral("Qwen4");
+    if (m_activeEngine == QStringLiteral("glimmer")) return QStringLiteral("Muse Glimmer 1.5");
     if (m_activeEngine == QStringLiteral("image")) {
         return m_activeProfile == QStringLiteral("flux-klein")
             ? QStringLiteral("FLUX Klein")

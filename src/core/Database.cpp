@@ -664,6 +664,153 @@ bool Database::deleteChat(int64_t chatId)
     return sqlite3_step(g.stmt) == SQLITE_DONE;
 }
 
+int64_t Database::branchChatFromMessage(int64_t chatId, int64_t messageId)
+{
+    if (!m_db || chatId <= 0 || messageId <= 0) {
+        m_lastError = QStringLiteral("Parâmetros inválidos para ramificação.");
+        return 0;
+    }
+
+    const auto srcOpt = getChat(chatId);
+    if (!srcOpt.has_value()) {
+        m_lastError = QStringLiteral("Chat original não encontrado.");
+        return 0;
+    }
+
+    const auto allMsgs = listMessages(chatId);
+    int cutoffIdx = -1;
+    for (int i = 0; i < allMsgs.size(); ++i) {
+        if (allMsgs[i].id == messageId) {
+            cutoffIdx = i;
+            break;
+        }
+    }
+    if (cutoffIdx < 0) {
+        m_lastError = QStringLiteral("Mensagem alvo não encontrada no chat.");
+        return 0;
+    }
+
+    QString baseTitle = srcOpt->title.trimmed();
+    const QString prefix = QStringLiteral("Ramificação: ");
+    if (baseTitle.startsWith(prefix)) {
+        baseTitle = baseTitle.mid(prefix.size()).trimmed();
+    }
+    if (baseTitle.isEmpty()) baseTitle = QStringLiteral("Conversa");
+    const QString newTitle = prefix + baseTitle;
+
+    const bool keepCompaction = (srcOpt->compactedBeforeMessageId > 0 && srcOpt->compactedBeforeMessageId <= messageId);
+    const QString now = utcNowIso();
+
+    if (!execSimple("BEGIN IMMEDIATE;")) {
+        m_lastError = QString::fromUtf8(sqlite3_errmsg(m_db));
+        return 0;
+    }
+
+    int64_t newChatId = 0;
+    bool ok = true;
+    {
+        StmtGuard g;
+        const char* sql =
+            "INSERT INTO chats(project_id, title, memory_mode_override, reasoning_effort, web_search_enabled, "
+            "agent_mode_enabled, execution_mode, artifacts_enabled, md_summary_enabled, context_limit, "
+            "last_prompt_tokens, last_completion_tokens, context_tokens_used, compacted_before_message_id, "
+            "compaction_summary, compaction_count, last_compacted_at, pinned, title_manual, title_generated, "
+            "created_at, updated_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+        if (sqlite3_prepare_v2(m_db, sql, -1, &g.stmt, nullptr) != SQLITE_OK) {
+            ok = false;
+        } else {
+            bindOptInt64(g.stmt, 1, srcOpt->projectId);
+            bindText(g.stmt, 2, newTitle);
+            bindText(g.stmt, 3, srcOpt->memoryModeOverride);
+            bindText(g.stmt, 4, srcOpt->reasoningEffort.isEmpty() ? QStringLiteral("high") : srcOpt->reasoningEffort);
+            sqlite3_bind_int(g.stmt, 5, srcOpt->webSearchEnabled ? 1 : 0);
+            sqlite3_bind_int(g.stmt, 6, srcOpt->agentModeEnabled ? 1 : 0);
+            bindText(g.stmt, 7, srcOpt->executionMode);
+            sqlite3_bind_int(g.stmt, 8, srcOpt->artifactsEnabledOverride);
+            sqlite3_bind_int(g.stmt, 9, srcOpt->mdSummaryEnabledOverride);
+            sqlite3_bind_int(g.stmt, 10, srcOpt->contextLimit > 0 ? srcOpt->contextLimit : 262144);
+            sqlite3_bind_int(g.stmt, 11, 0);
+            sqlite3_bind_int(g.stmt, 12, 0);
+            sqlite3_bind_int(g.stmt, 13, 0);
+            sqlite3_bind_int64(g.stmt, 14, 0);
+            bindText(g.stmt, 15, keepCompaction ? srcOpt->compactionSummary : QString());
+            sqlite3_bind_int(g.stmt, 16, keepCompaction ? qMax(0, srcOpt->compactionCount) : 0);
+            bindText(g.stmt, 17, keepCompaction ? srcOpt->lastCompactedAt : QString());
+            sqlite3_bind_int(g.stmt, 18, 0);
+            sqlite3_bind_int(g.stmt, 19, 1);
+            sqlite3_bind_int(g.stmt, 20, 1);
+            bindText(g.stmt, 21, now);
+            bindText(g.stmt, 22, now);
+            if (sqlite3_step(g.stmt) != SQLITE_DONE) {
+                ok = false;
+            } else {
+                newChatId = sqlite3_last_insert_rowid(m_db);
+            }
+        }
+    }
+
+    int64_t mappedCompactionAnchor = 0;
+    if (ok && newChatId > 0) {
+        StmtGuard g;
+        const char* insSql =
+            "INSERT INTO messages(chat_id, role, content, reasoning_content, attachments_json, tool_calls_json, "
+            "sources_json, segments_json, prompt_tokens, completion_tokens, tok_per_sec, elapsed_ms, status, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+        if (sqlite3_prepare_v2(m_db, insSql, -1, &g.stmt, nullptr) != SQLITE_OK) {
+            ok = false;
+        } else {
+            for (int i = 0; i <= cutoffIdx && ok; ++i) {
+                const auto& m = allMsgs[i];
+                sqlite3_reset(g.stmt);
+                sqlite3_clear_bindings(g.stmt);
+                sqlite3_bind_int64(g.stmt, 1, newChatId);
+                bindText(g.stmt, 2, m.role);
+                bindText(g.stmt, 3, m.content);
+                bindText(g.stmt, 4, m.reasoningContent);
+                bindText(g.stmt, 5, m.attachmentsJson.isEmpty() ? QStringLiteral("[]") : m.attachmentsJson);
+                bindText(g.stmt, 6, m.toolCallsJson.isEmpty() ? QStringLiteral("[]") : m.toolCallsJson);
+                bindText(g.stmt, 7, m.sourcesJson.isEmpty() ? QStringLiteral("[]") : m.sourcesJson);
+                bindText(g.stmt, 8, m.segmentsJson.isEmpty() ? QStringLiteral("[]") : m.segmentsJson);
+                sqlite3_bind_int(g.stmt, 9, m.promptTokens);
+                sqlite3_bind_int(g.stmt, 10, m.completionTokens);
+                sqlite3_bind_double(g.stmt, 11, m.tokPerSec);
+                sqlite3_bind_int64(g.stmt, 12, m.elapsedMs);
+                bindText(g.stmt, 13, m.status.isEmpty() ? QStringLiteral("done") : m.status);
+                bindText(g.stmt, 14, m.createdAt.isEmpty() ? now : m.createdAt);
+                if (sqlite3_step(g.stmt) != SQLITE_DONE) {
+                    ok = false;
+                } else {
+                    const int64_t clonedMsgId = sqlite3_last_insert_rowid(m_db);
+                    if (keepCompaction && mappedCompactionAnchor == 0 && m.id >= srcOpt->compactedBeforeMessageId) {
+                        mappedCompactionAnchor = clonedMsgId;
+                    }
+                }
+            }
+        }
+    }
+
+    if (ok && keepCompaction && mappedCompactionAnchor > 0) {
+        StmtGuard u;
+        if (sqlite3_prepare_v2(m_db, "UPDATE chats SET compacted_before_message_id=? WHERE id=?;", -1, &u.stmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(u.stmt, 1, mappedCompactionAnchor);
+            sqlite3_bind_int64(u.stmt, 2, newChatId);
+            if (sqlite3_step(u.stmt) != SQLITE_DONE) {
+                ok = false;
+            }
+        } else {
+            ok = false;
+        }
+    }
+
+    if (!ok || !execSimple("COMMIT;")) {
+        m_lastError = QString::fromUtf8(sqlite3_errmsg(m_db));
+        execSimple("ROLLBACK;");
+        return 0;
+    }
+    return newChatId;
+}
+
 QVector<ChatRecord> Database::listChats(std::optional<int64_t> projectId, bool onlyStandalone)
 {
     QVector<ChatRecord> out;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(dfdx047-ai VERSION 1.3.0 LANGUAGES CXX)
+project(dfdx047-ai VERSION 1.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -76,6 +76,8 @@ set(DFDX_CORE_SOURCES
     src/stt/AudioRecorder.cpp
     src/stt/WhisperWorker.h
     src/stt/WhisperWorker.cpp
+    src/stt/SpeechController.h
+    src/stt/SpeechController.cpp
     src/agent/ToolRegistry.h
     src/agent/ToolRegistry.cpp
     src/agent/AgentRunner.h
@@ -224,6 +226,7 @@ dfdx_add_test(test_responsiveness_and_recovery tests/test_responsiveness_and_rec
 dfdx_add_test(test_context_autocompact tests/test_context_autocompact.cpp)
 dfdx_add_test(test_multimodal_hub_studio tests/test_multimodal_hub_studio.cpp)
 dfdx_add_test(test_move_chat_and_smart_titles tests/test_move_chat_and_smart_titles.cpp)
+dfdx_add_test(test_message_actions_v140 tests/test_message_actions_v140.cpp)
 
 add_executable(dfdx047_live_eval EXCLUDE_FROM_ALL tests/live_eval_tool.cpp)
 target_link_libraries(dfdx047_live_eval PRIVATE dfdx047_core)

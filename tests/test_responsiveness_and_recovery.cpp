@@ -676,7 +676,8 @@ private slots:
 
             ctrl.sendUserMessage(QStringLiteral("Meça a velocidade real do meu Wi-Fi agora."));
             QTRY_VERIFY_WITH_TIMEOUT(!ctrl.isGenerating(), 10000);
-            QCOMPARE(server.requestCount(), 4);
+            QVERIFY2(server.requestCount() >= 4 && server.requestCount() <= 5,
+                     qPrintable(QStringLiteral("Expected 4 chat steps (+ optional 1 async auto-title request), got %1").arg(server.requestCount())));
 
             const MessageRecord rec = model.recordAt(model.rowCount() - 1);
             asstMsgId = rec.id;

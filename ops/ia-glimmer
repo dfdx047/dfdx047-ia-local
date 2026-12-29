@@ -1,0 +1,98 @@
+#!/bin/bash
+set -euo pipefail
+
+PORT="8080"
+WATCH_UPDATES=1
+AUTO_APPLY=0
+
+for arg in "$@"; do
+  case "${arg}" in
+    --auto-apply) AUTO_APPLY=1 ;;
+    --no-watch) WATCH_UPDATES=0 ;;
+    -h|--help)
+      cat <<'EOF'
+Uso: ia-glimmer [PORTA] [--auto-apply] [--no-watch]
+  PORTA         Porta HTTP do servidor (padrão: 8080)
+  --auto-apply  Permite ao monitor aplicar atualizações automaticamente quando ocioso
+  --no-watch    Desativa o monitor em segundo plano (basalt_watch_updates.py)
+EOF
+      exit 0
+      ;;
+    *)
+      if [[ "${arg}" =~ ^[0-9]+$ ]]; then
+        PORT="${arg}"
+      else
+        echo "[ia-glimmer] Argumento desconhecido: ${arg}" >&2
+        exit 1
+      fi
+      ;;
+  esac
+done
+
+BASE_DIR="/mnt/jogos/IA Local"
+BASALT_BIN="${BASE_DIR}/servidor/Basalt-Ada/bin/basalt"
+VENV_PY="${BASE_DIR}/.venv/bin/python"
+MODEL_PATH="${BASE_DIR}/modelos/Muse-Glimmer-1.5-30B-STQ-3.00bpw-Attn3.50.basalt"
+WATCHER="${BASE_DIR}/scripts/basalt_watch_updates.py"
+COMMIT_SHORT=$(git -C "${BASE_DIR}/servidor/Basalt-Ada" rev-parse --short HEAD 2>/dev/null || echo "HEAD")
+
+"${BASE_DIR}/scripts/ia-stop"
+
+echo "============================================================"
+echo "  Modelo ativo   : Muse Glimmer 1.5 30B Dense STQ 3.00bpw-Attn3.50 (Basalt-Ada ${COMMIT_SHORT} sm_89)"
+echo "  Pacote .basalt : ${MODEL_PATH}"
+echo "  Contexto       : 262144 tokens (256k) | KV Cache: int8 (--kv-resident auto)"
+echo "  Aceleração     : DFlash2 embutido (--spec 16) | Visão ViT-G/14 (--vision dynamic, pinned RAM)"
+echo "  VRAM / RAM     : ~12.5-15.6 GiB VRAM | ~11.5 GiB RAM total (modelo denso, 0 GiB spill SSD)"
+echo "  Benchmark 16k  : pp 1291 t/s | conv 141.9 t/s | struct 728.4 t/s | prose 108.3 t/s"
+echo "  API OpenAI     : http://127.0.0.1:${PORT}/v1 (alias: local) | /v1/trim ativo"
+echo "  API Anthropic  : http://127.0.0.1:${PORT}/v1/messages"
+echo "  Web UI / Stats : http://127.0.0.1:${PORT}"
+echo "  Esforço padrão : high (opções válidas via API/OpenCode: none, low, high, xhigh)"
+echo "  Monitor        : basalt_watch_updates.py (6h | auto-apply=${AUTO_APPLY}) | Atualizador: ia-update"
+echo "============================================================"
+
+WATCH_PID=""
+BASALT_PID=""
+
+cleanup() {
+  if [ -n "${WATCH_PID}" ] && kill -0 "${WATCH_PID}" 2>/dev/null; then
+    kill "${WATCH_PID}" 2>/dev/null || true
+    wait "${WATCH_PID}" 2>/dev/null || true
+  fi
+}
+
+forward_stop() {
+  if [ -n "${BASALT_PID}" ] && kill -0 "${BASALT_PID}" 2>/dev/null; then
+    kill -TERM "${BASALT_PID}" 2>/dev/null || true
+    wait "${BASALT_PID}" 2>/dev/null || true
+  fi
+  cleanup
+}
+
+trap cleanup EXIT
+trap forward_stop INT TERM
+
+if [ "${WATCH_UPDATES}" -eq 1 ] && [ -f "${WATCHER}" ]; then
+  WATCH_ARGS=(--interval-hours 6 --initial-delay 10 --port "${PORT}")
+  if [ "${AUTO_APPLY}" -eq 1 ] || [ "${BASALT_AUTO_APPLY:-0}" = "1" ]; then
+    WATCH_ARGS+=(--auto-apply)
+  fi
+  "${VENV_PY}" "${WATCHER}" "${WATCH_ARGS[@]}" &
+  WATCH_PID=$!
+fi
+
+"${BASALT_BIN}" serve "${MODEL_PATH}" \
+  --python "${VENV_PY}" \
+  --alias local \
+  --host 0.0.0.0 \
+  --port "${PORT}" \
+  --max-context 262144 \
+  --kv int8 \
+  --kv-resident auto \
+  --vision dynamic \
+  --spec 16 \
+  --reasoning-effort high &
+BASALT_PID=$!
+
+wait "${BASALT_PID}"

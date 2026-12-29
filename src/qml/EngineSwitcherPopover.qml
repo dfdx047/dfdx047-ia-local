@@ -67,7 +67,8 @@ Popup {
                 enabled: hubClient.reachable && !hubClient.busy && !!modelData.installed
                 readonly property bool isCurrent: hubClient.activeEngine === modelData.engine
                                                   && (modelData.profile === "" || hubClient.activeProfile === modelData.profile
-                                                      || (modelData.engine === "qwen4" && hubClient.activeEngine === "qwen4"))
+                                                      || (modelData.engine === "qwen4" && hubClient.activeEngine === "qwen4")
+                                                      || (modelData.engine === "glimmer" && hubClient.activeEngine === "glimmer"))
 
                 onClicked: {
                     hubClient.switchEngine(modelData.engine, modelData.profile);
@@ -90,9 +91,10 @@ Popup {
                     spacing: 8
                     AppIcon {
                         name: modelData.engine === "qwen4" ? "chat"
+                              : (modelData.engine === "glimmer" ? "sparkles"
                               : (modelData.engine === "image" ? "image"
                               : (modelData.engine === "video" ? "video"
-                              : (modelData.engine === "sfx" ? "waveform" : "mic")))
+                              : (modelData.engine === "sfx" ? "waveform" : "mic"))))
                         size: Theme.iconSm
                         color: engRow.isCurrent ? Theme.accentText : Theme.textSecondary
                     }

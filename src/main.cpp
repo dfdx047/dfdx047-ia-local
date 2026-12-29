@@ -19,6 +19,7 @@
 #include "server/ModelScanner.h"
 #include "server/ServerManager.h"
 #include "server/UpdateManager.h"
+#include "stt/SpeechController.h"
 #include "stt/WhisperWorker.h"
 
 #include <QApplication>
@@ -68,6 +69,7 @@ int main(int argc, char* argv[])
     bool cliUiSamplingTest = false;
     bool cliUiStudioShots = false;
     bool cliUiV120Test = false;
+    bool cliUiV140Test = false;
     QString cliDataDir;
     QString cliScreenshotDir;
     QString cliThemeOverride;
@@ -108,6 +110,9 @@ int main(int argc, char* argv[])
         } else if (std::strcmp(argv[i], "--ui-v120-test") == 0) {
             cliUiV120Test = true;
             cliSoftwareRender = true;
+        } else if (std::strcmp(argv[i], "--ui-v140-test") == 0) {
+            cliUiV140Test = true;
+            cliSoftwareRender = true;
         } else if (std::strcmp(argv[i], "--version") == 0) {
             std::printf("dfdx047-ai %s\n", DFDX047_VERSION);
             return 0;
@@ -130,7 +135,7 @@ int main(int argc, char* argv[])
         if (!cliScreenshotDir.isEmpty()
             && !cliUiScrollTest && !cliUiInspectorTest && !cliUiStressTest
             && !cliUiUsabilityTest && !cliUiMultistepTest && !cliUiCompactionTest
-            && !cliUiSamplingTest && !cliUiStudioShots && !cliUiV120Test) {
+            && !cliUiSamplingTest && !cliUiStudioShots && !cliUiV120Test && !cliUiV140Test) {
             cliUiSmokeTest = true;
         }
     }
@@ -200,6 +205,7 @@ int main(int argc, char* argv[])
     dfdx::QmlSandboxBridge qmlSandbox;
     dfdx::AgentRunner agentRunner(&memoryManager, &webTools, &artifactManager, &activityTracker);
     dfdx::WhisperWorker whisperWorker(&settings);
+    dfdx::SpeechController speechController(&settings);
     dfdx::ModelScanner modelScanner(&settings, &db);
     dfdx::ServerManager serverManager(&settings, &db, platform.get(), &llm);
     dfdx::UpdateManager updateManager(&settings);
@@ -207,6 +213,8 @@ int main(int argc, char* argv[])
     dfdx::BackupManager backupManager(&settings, &db, &memoryManager);
     dfdx::AppController controller(&settings, &db, platform.get(), &llm, &messageModel, &memoryManager, &agentRunner, &artifactManager, &activityTracker);
     controller.setHubClient(&hubClient);
+    controller.setSpeechController(&speechController);
+    controller.setNativeFileDialog(&nativeDialog);
 
     QObject::connect(&backupManager, &dfdx::BackupManager::dataRestored, &controller, [&]() {
         controller.reloadAll();
@@ -225,6 +233,7 @@ int main(int argc, char* argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("artifactManager"), &artifactManager);
     engine.rootContext()->setContextProperty(QStringLiteral("qmlSandbox"), &qmlSandbox);
     engine.rootContext()->setContextProperty(QStringLiteral("whisperWorker"), &whisperWorker);
+    engine.rootContext()->setContextProperty(QStringLiteral("speechController"), &speechController);
     engine.rootContext()->setContextProperty(QStringLiteral("modelScanner"), &modelScanner);
     engine.rootContext()->setContextProperty(QStringLiteral("serverManager"), &serverManager);
     engine.rootContext()->setContextProperty(QStringLiteral("hubClient"), &hubClient);
@@ -2344,6 +2353,140 @@ int main(int argc, char* argv[])
             }
         });
         timer->start(140);
+    }
+
+    if (cliUiV140Test) {
+        if (engine.rootObjects().isEmpty()) {
+            std::fprintf(stderr, "V140_E2E_FAIL: no root QML object\n");
+            return 2;
+        }
+        QObject* rootObj = engine.rootObjects().first();
+        auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
+        if (!quickWin) {
+            std::fprintf(stderr, "V140_E2E_FAIL: root is not QQuickWindow\n");
+            return 3;
+        }
+        quickWin->resize(cliWinW > 0 ? cliWinW : 1280, cliWinH > 0 ? cliWinH : 820);
+        if (!cliScreenshotDir.isEmpty()) QDir().mkpath(cliScreenshotDir);
+
+        // Seed a completed assistant message and test streaming visibility toggle
+        dfdx::ChatRecord c;
+        c.title = QStringLiteral("Comparativo Qwen4 vs Muse Glimmer 1.5");
+        c.contextLimit = 262144;
+        const int64_t cid = db.createChat(c);
+        dfdx::MessageRecord u1;
+        u1.chatId = cid;
+        u1.role = QStringLiteral("user");
+        u1.content = QStringLiteral("Resuma as diferenças entre Qwen4-35B-A3B e Muse Glimmer 1.5 STQ na RTX 4080 SUPER.");
+        db.insertMessage(u1);
+
+        dfdx::MessageRecord a1;
+        a1.chatId = cid;
+        a1.role = QStringLiteral("assistant");
+        a1.content = QStringLiteral(
+            "## Comparativo na RTX 4080 SUPER (16 GiB)\n\n"
+            "- **Qwen4-35B-A3B (MoE + Engram Q8_0):** arquitetura esparsa com 3B ativos, contexto `256K` em KV `int8` e excelente throughput em código e raciocínio.\n"
+            "- **Muse Glimmer 1.5 (Dense 30B STQ 3.00bpw):** modelo denso completo residente em ~13,5 GiB de VRAM com `--kv-resident auto`, visão `ViT-G/14` dinâmica e especulação **DFlash-2**.\n\n"
+            "Use a barra abaixo para **copiar**, **ouvir em voz alta** (Piper TTS CPU), **ramificar**, **exportar** ou **compartilhar** esta resposta."
+        );
+        a1.tokPerSec = 198.4;
+        a1.completionTokens = 142;
+        a1.elapsedMs = 715;
+        a1.status = QStringLiteral("done");
+        const int64_t a1Id = db.insertMessage(a1);
+        controller.selectChat(cid);
+
+        struct V140State { int stage = 0; int streamingRow = -1; };
+        auto st = std::make_shared<V140State>();
+        auto* timer = new QTimer(&app);
+        QObject::connect(timer, &QTimer::timeout, &app, [st, rootObj, quickWin, timer, &messageModel, &controller, &platform, cliScreenshotDir, cid, a1Id]() {
+            auto fail = [&](const QString& msg) {
+                std::fprintf(stderr, "V140_E2E_FAIL stage=%d: %s\n", st->stage, qPrintable(msg));
+                timer->stop();
+                QCoreApplication::exit(40 + st->stage);
+            };
+            std::function<QQuickItem*(QQuickItem*, const QString&)> findVisual =
+                [&findVisual](QQuickItem* item, const QString& objName) -> QQuickItem* {
+                    if (!item) return nullptr;
+                    if (item->objectName() == objName) return item;
+                    for (QQuickItem* child : item->childItems()) {
+                        if (auto* hit = findVisual(child, objName)) return hit;
+                    }
+                    return nullptr;
+                };
+
+            auto collectBars = [&](QQuickItem* rootItem) {
+                QVector<QQuickItem*> bars;
+                std::function<void(QQuickItem*)> walk = [&](QQuickItem* item) {
+                    if (!item) return;
+                    if (item->objectName() == QStringLiteral("geminiMessageActionBar")) {
+                        bars.append(item);
+                    }
+                    for (QQuickItem* child : item->childItems()) walk(child);
+                };
+                walk(rootItem);
+                return bars;
+            };
+
+            if (st->stage == 0) {
+                const auto bars = collectBars(quickWin->contentItem());
+                QQuickItem* visibleBar = nullptr;
+                int visibleCount = 0;
+                for (QQuickItem* b : bars) {
+                    if (b->isVisible()) {
+                        ++visibleCount;
+                        visibleBar = b;
+                    }
+                }
+                if (!visibleBar || visibleCount != 1) {
+                    return fail(QStringLiteral("Expected exactly 1 visible geminiMessageActionBar on completed assistant message (found %1 of %2)")
+                                    .arg(visibleCount).arg(bars.size()));
+                }
+                for (const char* btnName : {"msgActionCopyBtn", "msgActionSpeakBtn", "msgActionBranchBtn", "msgActionExportBtn", "msgActionShareBtn"}) {
+                    auto* b = findVisual(visibleBar, QString::fromLatin1(btnName));
+                    if (!b || !b->isVisible()) {
+                        return fail(QStringLiteral("Missing or hidden action button: %1").arg(QString::fromLatin1(btnName)));
+                    }
+                }
+                if (!cliScreenshotDir.isEmpty()) {
+                    quickWin->grabWindow().save(cliScreenshotDir + QStringLiteral("/v140_gemini_action_bar_1280x820.png"));
+                }
+
+                // Append a streaming assistant message and verify its footer bar is HIDDEN while streaming
+                dfdx::MessageRecord sMsg;
+                sMsg.id = a1Id + 100;
+                sMsg.chatId = cid;
+                sMsg.role = QStringLiteral("assistant");
+                sMsg.content = QStringLiteral("Resposta parcial em streaming...");
+                sMsg.status = QStringLiteral("streaming");
+                st->streamingRow = messageModel.appendMessage(sMsg, /*streaming=*/true);
+                st->stage = 1;
+            } else if (st->stage == 1) {
+                const auto bars = collectBars(quickWin->contentItem());
+                int visBars = 0;
+                for (QQuickItem* b : bars) if (b->isVisible()) ++visBars;
+                if (bars.size() < 3 || visBars != 1) {
+                    return fail(QStringLiteral("Expected >=3 message items with exactly 1 visible bar while 2nd assistant is streaming, got total=%1 visible=%2")
+                                    .arg(bars.size()).arg(visBars));
+                }
+                // Finish streaming on 2nd message and verify bar appears
+                messageModel.setStreamingState(st->streamingRow, false, QStringLiteral("done"));
+                st->stage = 2;
+            } else if (st->stage == 2) {
+                const auto bars = collectBars(quickWin->contentItem());
+                int visBars = 0;
+                for (QQuickItem* b : bars) if (b->isVisible()) ++visBars;
+                if (visBars != 2) {
+                    return fail(QStringLiteral("Expected 2 visible action bars after streaming finished, got %1").arg(visBars));
+                }
+                const double rssMiB = platform->processRssMiB();
+                std::printf("V140_E2E_OK bars_visible=%d rss_mib=%.1f\n", visBars, rssMiB);
+                std::fflush(stdout);
+                timer->stop();
+                QCoreApplication::quit();
+            }
+        });
+        timer->start(180);
     }
 
     return app.exec();
