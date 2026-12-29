@@ -50,7 +50,7 @@ echo "  Benchmark 16k  : pp 7882 t/s | conv 211.7 t/s | struct 433.2 t/s | prose
 echo "  API OpenAI     : http://127.0.0.1:${PORT}/v1 (alias: local) | /v1/trim ativo"
 echo "  API Anthropic  : http://127.0.0.1:${PORT}/v1/messages"
 echo "  Web UI / Stats : http://127.0.0.1:${PORT}"
-echo "  Esforço padrão : high (opções válidas via API/OpenCode: off, low, high, xhigh)"
+echo "  Esforço padrão : high (opções válidas via API/DFDX047: off, low, high, xhigh)"
 echo "  Monitor        : basalt_watch_updates.py (6h | auto-apply=${AUTO_APPLY}) | Atualizador: ia-update"
 echo "============================================================"
 
