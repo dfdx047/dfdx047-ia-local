@@ -1,0 +1,36 @@
+DFDX047 AI Local Studio (dfdx047-ia-local)
+Copyright (c) 2026 DFD (dfdx047)
+Repository: https://github.com/dfdx047/dfdx047-ia-local
+
+Licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later;
+see LICENSE).
+
+================================================================================
+Additional Terms under GPLv3 Section 7(b) (DFD (dfdx047) contributions only)
+================================================================================
+
+Pursuant to Section 7(b) of the GNU General Public License version 3, the
+following additional requirement applies ONLY to the code and contributions
+authored by DFD (dfdx047) in this repository:
+
+  Redistributions and modified versions must preserve reasonable legal notices
+  and author attributions for DFD (dfdx047) — including copyright/SPDX headers
+  in the source files authored by DFD (dfdx047) and the author/project
+  attribution displayed in any "About" ("Sobre") screen or legal notice UI.
+
+This Section 7(b) requirement applies strictly to DFD (dfdx047)'s own original
+contributions and does NOT add restrictions to, nor alter the licenses of, any
+third-party libraries or dependencies.
+
+================================================================================
+Third-Party Dependencies
+================================================================================
+
+This desktop application links against system/external libraries that remain
+under their respective licenses:
+- Qt 6 (Core, Gui, Widgets, Quick, QuickControls2, Network, Multimedia, Svg,
+  Test) — LGPL-3.0 / GPL-3.0
+- SQLite3 — Public Domain
+- KDE Frameworks 6 (KF6WindowSystem, optional) — LGPL-2.1-or-later / MIT
+- External local AI inference servers/models invoked by ops scripts remain
+  under their respective licenses.
