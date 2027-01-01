@@ -4,17 +4,20 @@ set -euo pipefail
 PORT="8080"
 WATCH_UPDATES=1
 AUTO_APPLY=0
+SKIP_STOP=0
 
 for arg in "$@"; do
   case "${arg}" in
     --auto-apply) AUTO_APPLY=1 ;;
     --no-watch) WATCH_UPDATES=0 ;;
+    --skip-stop) SKIP_STOP=1 ;;
     -h|--help)
       cat <<'EOF'
-Uso: ia-qwen4 [PORTA] [--auto-apply] [--no-watch]
+Uso: ia-qwen4 [PORTA] [--auto-apply] [--no-watch] [--skip-stop]
   PORTA         Porta HTTP do servidor (padrão: 8080)
   --auto-apply  Permite ao monitor aplicar atualizações automaticamente quando ocioso
   --no-watch    Desativa o monitor em segundo plano (basalt_watch_updates.py)
+  --skip-stop   Não executa ia-stop novamente (usado pelo dfdx047-hub)
 EOF
       exit 0
       ;;
@@ -36,9 +39,20 @@ VENV_PY="${BASE_DIR}/.venv/bin/python"
 MODEL_PATH="${BASE_DIR}/modelos/Qwen4-35B-A3B-UD-Q5_K_XL-engramQ8.basalt"
 PROF_PATH="${BASE_DIR}/modelos/Qwen4-35B-A3B-UD-Q5_K_XL.prof"
 WATCHER="${BASE_DIR}/scripts/basalt_watch_updates.py"
+STATE_FILE="${BASE_DIR}/configs/active_engine.json"
 COMMIT_SHORT=$(git -C "${BASE_DIR}/servidor/Basalt-Ada" rev-parse --short HEAD 2>/dev/null || echo "HEAD")
 
-"${BASE_DIR}/scripts/ia-stop"
+mkdir -p "${BASE_DIR}/cache/tmp"
+export TMPDIR="${BASE_DIR}/cache/tmp"
+
+if [ "${SKIP_STOP}" -eq 0 ]; then
+  "${BASE_DIR}/scripts/ia-stop"
+fi
+
+mkdir -p "$(dirname "${STATE_FILE}")"
+cat > "${STATE_FILE}" <<EOF
+{"engine":"qwen4","profile":"qwen4-256k","port":${PORT},"updated_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+EOF
 
 echo "============================================================"
 echo "  Modelo ativo   : Qwen4-35B-A3B UD-Q5_K_XL + Engram Q8_0 (Basalt-Ada ${COMMIT_SHORT} sm_89)"

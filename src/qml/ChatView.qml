@@ -825,32 +825,36 @@ Item {
 
         // Discreet Engine Status / Auto-Switch Banner (never switches just by clicking Chat tab)
         Rectangle {
+            id: chatEngineBanner
             objectName: "chatEngineBanner"
+            readonly property bool hasHubErr: !app.switchingToQwen && hubClient.reachable && hubClient.lastError.length > 0 && hubClient.activeEngine === "offline"
             visible: app.switchingToQwen || (hubClient.reachable && hubClient.activeEngine !== "qwen4" && hubClient.activeEngine !== "glimmer")
             Layout.fillWidth: true
             Layout.preferredHeight: 36
-            color: app.switchingToQwen ? Theme.accentMuted : Theme.bgSurface
+            color: app.switchingToQwen ? Theme.accentMuted : (chatEngineBanner.hasHubErr ? Theme.dangerMuted : Theme.bgSurface)
 
             Rectangle {
                 anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                height: 1; color: app.switchingToQwen ? Theme.accentBorder : Theme.borderSubtle
+                height: 1; color: app.switchingToQwen ? Theme.accentBorder : (chatEngineBanner.hasHubErr ? Theme.danger : Theme.borderSubtle)
             }
 
             RowLayout {
                 anchors.fill: parent; anchors.leftMargin: 20; anchors.rightMargin: 16; spacing: 8
                 Rectangle {
                     Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4
-                    color: app.switchingToQwen ? Theme.warning : Theme.textMuted
+                    color: app.switchingToQwen ? Theme.warning : (chatEngineBanner.hasHubErr ? Theme.danger : Theme.textMuted)
                 }
                 Label {
                     objectName: "chatEngineBannerLabel"
                     Layout.fillWidth: true; elide: Text.ElideRight; font.pixelSize: 12
-                    color: app.switchingToQwen ? Theme.accentText : Theme.textSecondary
+                    color: app.switchingToQwen ? Theme.accentText : (chatEngineBanner.hasHubErr ? Theme.danger : Theme.textSecondary)
                     text: app.switchingToQwen
                           ? (app.engineSwitchStatus || "Iniciando motor LLM (Basalt-Ada)...")
-                          : (hubClient.activeEngine === "offline" || !hubClient.activeEngine
-                             ? "Nenhum motor LLM ativo"
-                             : ("Motor ativo: " + hubClient.activeLabel))
+                          : (chatEngineBanner.hasHubErr
+                             ? ("Erro no motor: " + hubClient.lastError)
+                             : (hubClient.activeEngine === "offline" || !hubClient.activeEngine
+                                ? "Nenhum motor LLM ativo"
+                                : ("Motor ativo: " + hubClient.activeLabel)))
                 }
                 UiButton {
                     objectName: "chatBannerStartQwenBtn"

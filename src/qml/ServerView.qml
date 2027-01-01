@@ -442,7 +442,7 @@ Item {
                             spacing: 8
                             AppIcon { name: "terminal"; size: Theme.iconXs; color: Theme.textMuted }
                             Label {
-                                text: "Log ao vivo: " + settings.logFilePath
+                                text: "Log ao vivo: " + (serverManager.currentLogPath || settings.logFilePath)
                                 color: Theme.textSecondary
                                 font.pixelSize: 12
                                 font.family: Theme.fontMono
@@ -509,7 +509,7 @@ Item {
             edCtx.currentIndex = Math.max(0, ctxVals.indexOf(draft.maxContext));
             var kvVals = ["int8", "k8v4", "k8v5", "fp16"];
             edKv.currentIndex = Math.max(0, kvVals.indexOf(draft.kvCache));
-            var ramVals = [3072, 4096, 5120, 6144];
+            var ramVals = [2048, 3072, 4096, 5120, 6144];
             edRamRes.currentIndex = Math.max(0, ramVals.indexOf(draft.ramReserveMiB));
             edVramRes.value = draft.vramReserveMiB || 0;
             edPle.currentIndex = (draft.pleIo === "ram") ? 1 : 0;
@@ -578,7 +578,7 @@ Item {
                         DarkComboBox { id: edKv; Layout.fillWidth: true; visible: !edRemote.checked; model: ["int8", "k8v4", "k8v5", "fp16"] }
 
                         Label { text: "--ram-reserve-mib:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
-                        DarkComboBox { id: edRamRes; Layout.fillWidth: true; visible: !edRemote.checked; model: ["3072", "4096", "5120", "6144"] }
+                        DarkComboBox { id: edRamRes; Layout.fillWidth: true; visible: !edRemote.checked; model: ["2048", "3072", "4096", "5120", "6144"] }
 
                         Label { text: "--vram-reserve-mib:"; color: Theme.textSecondary; font.pixelSize: 12; visible: !edRemote.checked }
                         DarkSpinBox { id: edVramRes; visible: !edRemote.checked; from: 0; to: 4096; stepSize: 256; editable: true }
@@ -618,7 +618,7 @@ Item {
                     compact: true
                     onClicked: {
                         var ctxVals = [32768, 65536, 131072, 262144];
-                        var ramVals = [3072, 4096, 5120, 6144];
+                        var ramVals = [2048, 3072, 4096, 5120, 6144];
                         modelScanner.saveProfile({
                             id: profEditor.draft.id || 0,
                             name: edName.text,

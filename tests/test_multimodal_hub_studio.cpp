@@ -387,6 +387,168 @@ private slots:
                                 .arg(tc.w).arg(tc.h).arg(QString::fromLatin1(tc.theme), out)));
         }
     }
+
+    void testVoiceQwen3TtsDesignCloneLibraryAndRemoteUrl()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        AppSettings settings(dir.path(), dir.path() + QStringLiteral("/data"));
+
+        // 1) Local default & remote URL derivation (:8003) + explicit override
+        HubClient hub(&settings);
+        QCOMPARE(hub.endpointForEngine(QStringLiteral("voz")), QStringLiteral("http://127.0.0.1:8003"));
+
+        settings.setHubUrl(QStringLiteral("http://192.168.1.76:8079"));
+        QCOMPARE(hub.endpointForEngine(QStringLiteral("voz")), QStringLiteral("http://192.168.1.76:8003"));
+        QCOMPARE(hub.endpointForEngine(QStringLiteral("voice")), QStringLiteral("http://192.168.1.76:8003"));
+
+        settings.setHubUrl(QStringLiteral("http://127.0.0.1:8079"));
+        settings.setIsRemote(true);
+        settings.setServerHost(QStringLiteral("192.168.1.76"));
+        QCOMPARE(hub.endpointForEngine(QStringLiteral("voz")), QStringLiteral("http://192.168.1.76:8003"));
+
+        settings.setVoiceApiUrl(QStringLiteral("http://10.0.0.5:8003/"));
+        QCOMPARE(hub.endpointForEngine(QStringLiteral("voz")), QStringLiteral("http://10.0.0.5:8003"));
+
+        settings.setVoiceApiUrl(QString());
+        settings.setIsRemote(false);
+        settings.setServerHost(QStringLiteral("127.0.0.1"));
+        QCOMPARE(hub.endpointForEngine(QStringLiteral("voz")), QStringLiteral("http://127.0.0.1:8003"));
+
+        // 2) Hub activeLabel & status parsing for voz
+        const QByteArray vozStatus = R"({"engine":"voz","profile":"qwen3-tts","port":8003,"healthy":true,"loading":false,"switching":false})";
+        QVERIFY(hub.applyStatusJson(vozStatus));
+        QCOMPARE(hub.activeEngine(), QStringLiteral("voz"));
+        QCOMPARE(hub.activeProfile(), QStringLiteral("qwen3-tts"));
+        QCOMPARE(hub.activeLabel(), QStringLiteral("Qwen3-TTS"));
+
+        // 3) Presets, languages, custom voice export dir, and payload builders
+        StudioController studio(&settings, &hub);
+        QVERIFY(StudioController::voiceDesignPresets().size() >= 3);
+        QVERIFY(StudioController::voiceLanguages().contains(QStringLiteral("Portuguese")));
+        QCOMPARE(settings.voiceDefaultLanguage(), QStringLiteral("Portuguese"));
+        QCOMPARE(settings.voiceDefaultSampleRate(), 48000);
+
+        const QString customVoiceDir = dir.path() + QStringLiteral("/minhas_vozes");
+        settings.setStudioVoiceOutDir(customVoiceDir);
+        QCOMPARE(studio.outputDirFor(QStringLiteral("voz")), customVoiceDir);
+        QVERIFY(QDir(customVoiceDir).exists());
+
+        QVariantMap dp;
+        dp[QStringLiteral("text")] = QStringLiteral("Olá mundo em português brasileiro!");
+        dp[QStringLiteral("instruct")] = QStringLiteral("Voz grave de narrador de documentário");
+        dp[QStringLiteral("language")] = QStringLiteral("Portuguese");
+        dp[QStringLiteral("sampleRate")] = 48000;
+        dp[QStringLiteral("seed")] = 77;
+        const QJsonObject designObj = studio.buildVoiceDesignPayload(dp);
+        QCOMPARE(designObj.value(QStringLiteral("text")).toString(), QStringLiteral("Olá mundo em português brasileiro!"));
+        QCOMPARE(designObj.value(QStringLiteral("instruct")).toString(), QStringLiteral("Voz grave de narrador de documentário"));
+        QCOMPARE(designObj.value(QStringLiteral("language")).toString(), QStringLiteral("Portuguese"));
+        QCOMPARE(designObj.value(QStringLiteral("sample_rate")).toInt(), 48000);
+        QCOMPARE(designObj.value(QStringLiteral("seed")).toInt(), 77);
+        QCOMPARE(designObj.value(QStringLiteral("output_dir")).toString(), customVoiceDir);
+
+        // Clone payload with saved voice_id + x_vector_only + 24 kHz clamping
+        QVariantMap cp;
+        cp[QStringLiteral("text")] = QStringLiteral("Segunda fala clonada do personagem.");
+        cp[QStringLiteral("voiceId")] = QStringLiteral("narrador_01");
+        cp[QStringLiteral("refText")] = QStringLiteral("Texto de referência");
+        cp[QStringLiteral("xVectorOnlyMode")] = true;
+        cp[QStringLiteral("sampleRate")] = 24000;
+        const QJsonObject cloneObj = studio.buildVoiceClonePayload(cp);
+        QCOMPARE(cloneObj.value(QStringLiteral("voice_id")).toString(), QStringLiteral("narrador_01"));
+        QCOMPARE(cloneObj.value(QStringLiteral("x_vector_only_mode")).toBool(), true);
+        QCOMPARE(cloneObj.value(QStringLiteral("sample_rate")).toInt(), 24000);
+
+        // Clone payload with local file upload encodes base64 for remote LAN compatibility
+        const QString dummyWav = dir.path() + QStringLiteral("/ref_sample.wav");
+        {
+            QFile wf(dummyWav);
+            QVERIFY(wf.open(QIODevice::WriteOnly));
+            wf.write("RIFF....WAVEfmt ");
+            wf.close();
+        }
+        QVariantMap cpFile;
+        cpFile[QStringLiteral("text")] = QStringLiteral("Clone de arquivo importado.");
+        cpFile[QStringLiteral("refAudioPath")] = dummyWav;
+        const QJsonObject cloneFileObj = studio.buildVoiceClonePayload(cpFile);
+        QVERIFY(!cloneFileObj.value(QStringLiteral("ref_audio_b64")).toString().isEmpty());
+        QCOMPARE(cloneFileObj.value(QStringLiteral("ref_audio_filename")).toString(), QStringLiteral("ref_sample.wav"));
+
+        settings.resetStudioOutDir(QStringLiteral("voz"));
+        QVERIFY(studio.outputDirFor(QStringLiteral("voz")).endsWith(QStringLiteral("/voz")));
+
+        // 4) Live mock Qwen3-TTS server: /health, /v1/voices, POST /v1/voices, POST /v1/voice/design, POST /v1/voice/clone
+        QTcpServer mockVoice;
+        QVERIFY(mockVoice.listen(QHostAddress::LocalHost, 0));
+        bool sawDesign = false;
+        bool sawClone = false;
+        bool sawSaveVoice = false;
+        const QString outDesignWav = dir.path() + QStringLiteral("/mock_design.wav");
+        const QString outCloneWav = dir.path() + QStringLiteral("/mock_clone.wav");
+        {
+            QFile f1(outDesignWav); QVERIFY(f1.open(QIODevice::WriteOnly)); f1.write("RIFFmock1"); f1.close();
+            QFile f2(outCloneWav); QVERIFY(f2.open(QIODevice::WriteOnly)); f2.write("RIFFmock2"); f2.close();
+        }
+        QObject::connect(&mockVoice, &QTcpServer::newConnection, &mockVoice, [&]() {
+            auto* sock = mockVoice.nextPendingConnection();
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock]() {
+                const QByteArray req = sock->readAll();
+                QByteArray body;
+                if (req.startsWith("GET /health")) {
+                    body = R"({"ok":true,"status":"ready","loaded_model":"base","attn_implementation":"sdpa","vram_used_mib":4045,"voices_count":1})";
+                } else if (req.startsWith("GET /v1/voices")) {
+                    body = R"({"ok":true,"count":1,"voices":[{"id":"narrador_01","name":"Narrador Tech","language":"Portuguese","duration_s":12.4,"ref_text":"Olá"}]})";
+                } else if (req.startsWith("POST /v1/voices")) {
+                    sawSaveVoice = true;
+                    body = R"({"ok":true,"voice":{"id":"narrador_01","name":"Narrador Tech","language":"Portuguese","duration_s":12.4}})";
+                } else if (req.startsWith("POST /v1/voice/design")) {
+                    sawDesign = true;
+                    body = QStringLiteral(R"({"ok":true,"seed":42,"duration_s":6.2,"rtf":0.66,"sample_rate":48000,"file":{"path":"%1","filename":"mock_design.wav","duration_s":6.2,"sample_rate":48000}})").arg(outDesignWav).toUtf8();
+                } else if (req.startsWith("POST /v1/voice/clone")) {
+                    sawClone = true;
+                    body = QStringLiteral(R"({"ok":true,"seed":101,"duration_s":5.1,"rtf":0.64,"sample_rate":48000,"prompt_cached":true,"file":{"path":"%1","filename":"mock_clone.wav","duration_s":5.1,"sample_rate":48000}})").arg(outCloneWav).toUtf8();
+                } else {
+                    body = R"({"ok":true})";
+                }
+                sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                sock->flush();
+                sock->disconnectFromHost();
+            });
+            QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+        });
+
+        settings.setVoiceApiUrl(QStringLiteral("http://127.0.0.1:%1").arg(mockVoice.serverPort()));
+        studio.testVoiceConnection();
+        QTRY_VERIFY_WITH_TIMEOUT(studio.voiceHealthOk(), 4000);
+        QVERIFY(studio.voiceHealthStatus().contains(QStringLiteral("Qwen3-TTS")));
+        QTRY_COMPARE_WITH_TIMEOUT(studio.savedVoices().size(), 1, 4000);
+
+        // VoiceDesign call
+        studio.generateVoiceDesign(dp);
+        QTRY_VERIFY_WITH_TIMEOUT(sawDesign && !studio.busy(), 4000);
+        QCOMPARE(studio.lastVoicePath(), outDesignWav);
+
+        // Save character call
+        bool savedSignalOk = false;
+        QString savedId;
+        QObject::connect(&studio, &StudioController::voiceSaved, &studio, [&](bool ok, const QString&, const QString& id) {
+            savedSignalOk = ok;
+            savedId = id;
+        });
+        QVariantMap sv;
+        sv[QStringLiteral("name")] = QStringLiteral("Narrador Tech");
+        sv[QStringLiteral("sourceAudioPath")] = outDesignWav;
+        sv[QStringLiteral("refText")] = QStringLiteral("Olá mundo em português brasileiro!");
+        studio.saveVoiceCharacter(sv);
+        QTRY_VERIFY_WITH_TIMEOUT(sawSaveVoice && savedSignalOk, 4000);
+        QCOMPARE(savedId, QStringLiteral("narrador_01"));
+
+        // Base Clone call
+        studio.generateVoiceClone(cp);
+        QTRY_VERIFY_WITH_TIMEOUT(sawClone && !studio.busy(), 4000);
+        QCOMPARE(studio.lastVoicePath(), outCloneWav);
+    }
 };
 
 QTEST_MAIN(TestMultimodalHubStudio)

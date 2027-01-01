@@ -36,6 +36,7 @@ class ServerManager : public QObject {
     Q_PROPERTY(double appRssMiB READ appRssMiB NOTIFY telemetryChanged)
 
     Q_PROPERTY(QString logText READ logText NOTIFY logChanged)
+    Q_PROPERTY(QString currentLogPath READ currentLogPath NOTIFY logChanged)
     Q_PROPERTY(QString statusBanner READ statusBanner NOTIFY statusBannerChanged)
     Q_PROPERTY(QString lastTrimStatus READ lastTrimStatus NOTIFY trimStatusChanged)
     Q_PROPERTY(bool lastTrimOk READ lastTrimOk NOTIFY trimStatusChanged)
@@ -76,6 +77,7 @@ public:
     double appRssMiB() const { return m_appRssMiB; }
 
     QString logText() const;
+    QString currentLogPath() const { return m_currentLogPath.isEmpty() && m_settings ? m_settings->logFilePath() : m_currentLogPath; }
     QString statusBanner() const { return m_statusBanner; }
     QString lastTrimStatus() const { return m_lastTrimStatus; }
     bool lastTrimOk() const { return m_lastTrimOk; }
@@ -93,6 +95,7 @@ private slots:
 
 private:
     void tailLogFile();
+    QString resolveActiveLogPath() const;
     void launchActiveLocalProfile();
     void setStatusBanner(const QString& msg);
 
@@ -126,6 +129,7 @@ private:
     QString m_statusBanner;
     QString m_lastTrimStatus;
     bool m_lastTrimOk = false;
+    QString m_currentLogPath;
     qint64 m_logOffset = 0;
     QStringList m_logLines;
     static constexpr int MaxLogLines = 400;

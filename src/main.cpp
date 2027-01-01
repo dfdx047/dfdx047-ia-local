@@ -193,6 +193,10 @@ int main(int argc, char* argv[])
         return 1;
     }
 
+    if (cliUiSamplingTest || cliUiCompactionTest || cliUiStressTest || cliUiMultistepTest || cliUiV140Test) {
+        settings.setHubUrl(QStringLiteral("http://127.0.0.1:1"));
+    }
+
     dfdx::LlmClient llm(&settings);
     dfdx::HubClient hubClient(&settings);
     dfdx::StudioController studio(&settings, &hubClient);
@@ -645,6 +649,7 @@ int main(int argc, char* argv[])
         }
         settings.setServerHost(QStringLiteral("127.0.0.1"));
         settings.setServerPort(mockServer->serverPort());
+        settings.setHubUrl(QStringLiteral("http://127.0.0.1:1"));
         settings.setIsRemote(false);
         settings.setDefaultExecutionMode(QStringLiteral("agent"));
 
@@ -1056,7 +1061,7 @@ int main(int argc, char* argv[])
         if (!cliScreenshotDir.isEmpty()) {
             QDir().mkpath(cliScreenshotDir);
         }
-        // Visit all top-level tabs + Settings sub-tabs + Studio sub-tabs (including Efeitos SFX)
+        // Visit all top-level tabs + Settings sub-tabs + Studio sub-tabs (including Efeitos SFX & Voz Qwen3-TTS)
         struct SmokeView { int tab; int subTab; const char* name; };
         const QVector<SmokeView> views = {
             {0, 0, "00_chat"},
@@ -1064,17 +1069,20 @@ int main(int argc, char* argv[])
             {2, 0, "02_updates"},
             {3, 0, "03_server"},
             {4, 0, "04_settings_geral"},
+            {4, 0, "04b_settings_voz"},
             {4, 1, "05_settings_temas"},
             {4, 2, "06_settings_memoria"},
             {4, 3, "07_settings_benchmarks"},
             {4, 4, "08_settings_backup"},
             {5, 0, "09_studio_image"},
-            {5, 3, "10_studio_sfx"}
+            {5, 3, "10_studio_sfx"},
+            {5, 4, "11_studio_voz_design"},
+            {5, 4, "12_studio_voz_clone"}
         };
         auto stepPtr = std::make_shared<int>(0);
         auto phasePtr = std::make_shared<int>(0);
         auto* timer = new QTimer(&app);
-        QObject::connect(timer, &QTimer::timeout, &app, [rootObj, quickWin, cliScreenshotDir, views, stepPtr, phasePtr, timer]() {
+        QObject::connect(timer, &QTimer::timeout, &app, [rootObj, quickWin, cliScreenshotDir, views, stepPtr, phasePtr, timer, &studio]() {
             int& step = *stepPtr;
             int& phase = *phasePtr;
             if (step < views.size()) {
@@ -1083,11 +1091,27 @@ int main(int argc, char* argv[])
                         rootObj->setProperty("settingsSubTab", views[step].subTab);
                     }
                     rootObj->setProperty("currentTab", views[step].tab);
+                    if (std::strcmp(views[step].name, "04b_settings_voz") == 0) {
+                        if (auto* flick = rootObj->findChild<QObject*>(QStringLiteral("settingsScrollView"))) {
+                            flick->setProperty("contentY", 1080);
+                        }
+                    }
                     if (views[step].tab == 5) {
                         if (auto* sv = rootObj->findChild<QObject*>(QStringLiteral("studioViewRoot"))) {
                             sv->setProperty("subTab", views[step].subTab);
                             if (views[step].subTab == 3) {
                                 sv->setProperty("sfxAdvOpen", true);
+                            } else if (views[step].subTab == 4) {
+                                if (std::strcmp(views[step].name, "11_studio_voz_design") == 0) {
+                                    sv->setProperty("voiceMode", QStringLiteral("design"));
+                                    sv->setProperty("voiceInstruct", QStringLiteral("Voz masculina jovem-adulta em português brasileiro, timbre grave e envolvente, ritmo energético de narrador de tecnologia no YouTube."));
+                                    sv->setProperty("voiceText", QStringLiteral("Bem-vindos de volta ao canal! Hoje vamos testar o motor local Qwen3-TTS rodando cem por cento offline na RTX 4080 Super."));
+                                } else {
+                                    studio.applyVoicesListJson(R"JSON({"ok":true,"count":2,"voices":[{"id":"narrador_tech_01","name":"Narrador Tech","language":"Portuguese","duration_s":18.3,"ref_text":"Bem-vindos de volta ao canal!","instruct":"Timbre grave energético"},{"id":"warou_protagonista_02","name":"Warou (Protagonista)","language":"Portuguese","duration_s":6.4,"ref_text":"O vale inteiro precisa da nossa ajuda.","instruct":"Voz firme e dramática"}]})JSON");
+                                    sv->setProperty("voiceMode", QStringLiteral("clone"));
+                                    QMetaObject::invokeMethod(sv, "selectSavedVoiceById", Q_ARG(QVariant, QStringLiteral("narrador_tech_01")));
+                                    sv->setProperty("voiceText", QStringLiteral("Agora estamos clonando a mesma voz travada na biblioteca de personagens em 48 kHz pronto para o DaVinci Resolve."));
+                                }
                             }
                         }
                     }
@@ -1100,6 +1124,11 @@ int main(int argc, char* argv[])
                     if (quickWin) {
                         const QImage shot = quickWin->grabWindow();
                         shot.save(QStringLiteral("%1/%2.png").arg(cliScreenshotDir, QString::fromLatin1(views[step].name)));
+                        if (std::strcmp(views[step].name, "04_settings_geral") == 0) {
+                            if (auto* flick = rootObj->findChild<QObject*>(QStringLiteral("settingsGeralFlick"))) {
+                                flick->setProperty("contentY", 540);
+                            }
+                        }
                     }
                     phase = 0;
                     ++step;
@@ -1131,6 +1160,7 @@ int main(int argc, char* argv[])
         }
         settings.setServerHost(QStringLiteral("127.0.0.1"));
         settings.setServerPort(mockServer->serverPort());
+        settings.setHubUrl(QStringLiteral("http://127.0.0.1:1"));
         settings.setIsRemote(false);
 
         auto streamFinishedFlag = std::make_shared<bool>(false);
@@ -1621,6 +1651,7 @@ int main(int argc, char* argv[])
         }
         settings.setServerHost(QStringLiteral("127.0.0.1"));
         settings.setServerPort(mockServer->serverPort());
+        settings.setHubUrl(QStringLiteral("http://127.0.0.1:1"));
         settings.setIsRemote(false);
 
         auto trimCalls = std::make_shared<int>(0);
@@ -1819,6 +1850,7 @@ int main(int argc, char* argv[])
         }
         settings.setServerHost(QStringLiteral("127.0.0.1"));
         settings.setServerPort(mockServer->serverPort());
+        settings.setHubUrl(QStringLiteral("http://127.0.0.1:1"));
         settings.setIsRemote(false);
 
         auto capturedBodies = std::make_shared<QVector<QJsonObject>>();
@@ -2127,6 +2159,7 @@ int main(int argc, char* argv[])
         }
         settings.setServerHost(QStringLiteral("127.0.0.1"));
         settings.setServerPort(mockServer->serverPort());
+        settings.setHubUrl(QStringLiteral("http://127.0.0.1:1"));
         settings.setIsRemote(false);
         settings.setHubUrl(QStringLiteral("http://127.0.0.1:1"));
 

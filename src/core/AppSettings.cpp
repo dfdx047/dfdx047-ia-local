@@ -138,12 +138,20 @@ QString AppSettings::studioSfxOutDir() const
         : m_studioSfxOutDir.trimmed();
 }
 
+QString AppSettings::studioVoiceOutDir() const
+{
+    return m_studioVoiceOutDir.trimmed().isEmpty()
+        ? (exportsDir() + QStringLiteral("/voz"))
+        : m_studioVoiceOutDir.trimmed();
+}
+
 void AppSettings::resetStudioOutDir(const QString& kind)
 {
     if (kind == QStringLiteral("image") || kind == QStringLiteral("imagens")) setStudioImageOutDir(QString());
     else if (kind == QStringLiteral("video") || kind == QStringLiteral("videos")) setStudioVideoOutDir(QString());
     else if (kind == QStringLiteral("music") || kind == QStringLiteral("musicas")) setStudioMusicOutDir(QString());
     else if (kind == QStringLiteral("sfx")) setStudioSfxOutDir(QString());
+    else if (kind == QStringLiteral("voz") || kind == QStringLiteral("voice")) setStudioVoiceOutDir(QString());
 }
 
 QString AppSettings::serverBaseUrl() const
@@ -210,6 +218,13 @@ void AppSettings::load()
     m_studioVideoOutDir = o.value(QStringLiteral("studioVideoOutDir")).toString(m_studioVideoOutDir);
     m_studioMusicOutDir = o.value(QStringLiteral("studioMusicOutDir")).toString(m_studioMusicOutDir);
     m_studioSfxOutDir = o.value(QStringLiteral("studioSfxOutDir")).toString(m_studioSfxOutDir);
+    m_studioVoiceOutDir = o.value(QStringLiteral("studioVoiceOutDir")).toString(m_studioVoiceOutDir);
+    m_voiceApiUrl = o.value(QStringLiteral("voiceApiUrl")).toString(m_voiceApiUrl);
+    m_voiceDefaultLanguage = o.value(QStringLiteral("voiceDefaultLanguage")).toString(m_voiceDefaultLanguage);
+    {
+        const int vsr = o.value(QStringLiteral("voiceDefaultSampleRate")).toInt(m_voiceDefaultSampleRate);
+        m_voiceDefaultSampleRate = (vsr >= 44100) ? 48000 : 24000;
+    }
 
     m_temperature = o.value(QStringLiteral("temperature")).toDouble(m_temperature);
     m_topP = o.value(QStringLiteral("topP")).toDouble(m_topP);
@@ -286,6 +301,10 @@ void AppSettings::save()
     o.insert(QStringLiteral("studioVideoOutDir"), m_studioVideoOutDir);
     o.insert(QStringLiteral("studioMusicOutDir"), m_studioMusicOutDir);
     o.insert(QStringLiteral("studioSfxOutDir"), m_studioSfxOutDir);
+    o.insert(QStringLiteral("studioVoiceOutDir"), m_studioVoiceOutDir);
+    o.insert(QStringLiteral("voiceApiUrl"), m_voiceApiUrl);
+    o.insert(QStringLiteral("voiceDefaultLanguage"), m_voiceDefaultLanguage);
+    o.insert(QStringLiteral("voiceDefaultSampleRate"), m_voiceDefaultSampleRate);
     o.insert(QStringLiteral("temperature"), m_temperature);
     o.insert(QStringLiteral("topP"), m_topP);
     o.insert(QStringLiteral("topK"), m_topK);
@@ -457,6 +476,18 @@ void AppSettings::setStudioImageOutDir(const QString& v) { SET_AND_SAVE(m_studio
 void AppSettings::setStudioVideoOutDir(const QString& v) { SET_AND_SAVE(m_studioVideoOutDir, v.trimmed()) }
 void AppSettings::setStudioMusicOutDir(const QString& v) { SET_AND_SAVE(m_studioMusicOutDir, v.trimmed()) }
 void AppSettings::setStudioSfxOutDir(const QString& v) { SET_AND_SAVE(m_studioSfxOutDir, v.trimmed()) }
+void AppSettings::setStudioVoiceOutDir(const QString& v) { SET_AND_SAVE(m_studioVoiceOutDir, v.trimmed()) }
+void AppSettings::setVoiceApiUrl(const QString& v) { SET_AND_SAVE(m_voiceApiUrl, v.trimmed()) }
+void AppSettings::setVoiceDefaultLanguage(const QString& v)
+{
+    const QString norm = v.trimmed().isEmpty() ? QStringLiteral("Portuguese") : v.trimmed();
+    SET_AND_SAVE(m_voiceDefaultLanguage, norm)
+}
+void AppSettings::setVoiceDefaultSampleRate(int v)
+{
+    const int norm = (v >= 44100) ? 48000 : 24000;
+    SET_AND_SAVE(m_voiceDefaultSampleRate, norm)
+}
 void AppSettings::setTemperature(double v)
 {
     const double clamped = qBound(0.0, v, 2.0);

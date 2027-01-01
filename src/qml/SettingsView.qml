@@ -546,6 +546,121 @@ Item {
                         }
                     }
 
+                    // Qwen3-TTS Voice Engine (Local 8003 + LAN Remote Mac mini M4)
+                    GlassSurface {
+                        objectName: "settingsVoiceCard"
+                        variant: "card"
+                        Layout.fillWidth: true
+                        implicitHeight: voiceCfgCol.implicitHeight + 28
+
+                        ColumnLayout {
+                            id: voiceCfgCol
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                            anchors.margins: 14
+                            spacing: 10
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                AppIcon { name: "volume-2"; size: Theme.iconSm; color: Theme.accent }
+                                Label {
+                                    text: "Motor de Voz (Qwen3-TTS · Porta 8003)"
+                                    color: Theme.textPrimary; font.weight: Font.DemiBold; font.pixelSize: 14
+                                    Layout.fillWidth: true
+                                }
+                                UiButton {
+                                    objectName: "settingsVoiceTestBtn"
+                                    compact: true; variant: "accentOutline"; iconName: "refresh"
+                                    text: "Testar /health"
+                                    onClicked: studio.testVoiceConnection()
+                                }
+                            }
+
+                            Label {
+                                text: "URL efetiva: " + hubClient.endpointForEngine("voz")
+                                      + "  ·  Deixe o campo abaixo vazio para derivar automaticamente (Local 127.0.0.1:8003 ou Remoto <host>:8003). O botão \"Ouvir em voz alta\" do Chat continua usando Piper TTS em CPU (0 MiB VRAM)."
+                                color: Theme.textMuted; font.pixelSize: 11; wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: 14
+                                rowSpacing: 8
+
+                                Label { text: "URL do Motor de Voz:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                UiTextField {
+                                    objectName: "settingsVoiceUrlField"
+                                    Layout.fillWidth: true
+                                    placeholderText: "Auto (Local: http://127.0.0.1:8003 · Remoto: http://192.168.1.76:8003)"
+                                    text: settings.voiceApiUrl
+                                    onEditingFinished: settings.voiceApiUrl = text
+                                }
+
+                                Label { text: "Idioma padrão:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                DarkComboBox {
+                                    objectName: "settingsVoiceLangCombo"
+                                    Layout.fillWidth: true
+                                    model: studio.voiceLanguages()
+                                    currentIndex: Math.max(0, model.indexOf(settings.voiceDefaultLanguage))
+                                    onActivated: settings.voiceDefaultLanguage = currentText
+                                }
+
+                                Label { text: "Sample Rate padrão:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 8
+                                    UiButton {
+                                        objectName: "settingsVoiceSr48Btn"
+                                        Layout.fillWidth: true; compact: true
+                                        text: "48 kHz (DaVinci Resolve)"
+                                        variant: settings.voiceDefaultSampleRate >= 44100 ? "accentOutline" : "secondary"
+                                        onClicked: settings.voiceDefaultSampleRate = 48000
+                                    }
+                                    UiButton {
+                                        objectName: "settingsVoiceSr24Btn"
+                                        Layout.fillWidth: true; compact: true
+                                        text: "24 kHz (Nativo)"
+                                        variant: settings.voiceDefaultSampleRate < 44100 ? "accentOutline" : "secondary"
+                                        onClicked: settings.voiceDefaultSampleRate = 24000
+                                    }
+                                }
+
+                                Label { text: "Pasta de exportação:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    UiTextField {
+                                        objectName: "settingsVoiceOutDirField"
+                                        Layout.fillWidth: true
+                                        text: settings.studioVoiceOutDir
+                                        onEditingFinished: settings.studioVoiceOutDir = text
+                                    }
+                                    UiButton {
+                                        compact: true; variant: "secondary"; text: "Pasta..."
+                                        onClicked: {
+                                            var d = nativeDialog.selectFolder("Escolher pasta de exportação de Voz", settings.studioVoiceOutDir);
+                                            if (d.length > 0) settings.studioVoiceOutDir = d;
+                                        }
+                                    }
+                                    UiButton {
+                                        compact: true; variant: "ghost"; iconName: "rotate-ccw"
+                                        onClicked: settings.resetStudioOutDir("voz")
+                                    }
+                                }
+                            }
+
+                            Label {
+                                objectName: "settingsVoiceHealthLabel"
+                                visible: studio.voiceHealthStatus.length > 0
+                                text: studio.voiceHealthStatus
+                                color: studio.voiceHealthOk ? Theme.success : Theme.warning
+                                font.pixelSize: 11; font.family: Theme.fontMono
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+
                     // Rendering & Zero VRAM
                     GlassSurface {
                         variant: "card"

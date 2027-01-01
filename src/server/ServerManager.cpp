@@ -136,9 +136,36 @@ QString ServerManager::detectedLlmEngine() const
     return QString();
 }
 
+QString ServerManager::resolveActiveLogPath() const
+{
+    const QString qwenLog = m_settings->logFilePath();
+    const QString glimmerLog = m_settings->cacheDir() + QStringLiteral("/ia-glimmer.log");
+
+    const QString det = detectedLlmEngine();
+    if (det == QStringLiteral("glimmer") && QFileInfo::exists(glimmerLog)) {
+        return glimmerLog;
+    }
+    if (det == QStringLiteral("qwen4") && QFileInfo::exists(qwenLog)) {
+        return qwenLog;
+    }
+
+    const QFileInfo qfi(qwenLog);
+    const QFileInfo gfi(glimmerLog);
+    if (gfi.exists() && (!qfi.exists() || gfi.lastModified() > qfi.lastModified())) {
+        return glimmerLog;
+    }
+    return qwenLog;
+}
+
 void ServerManager::tailLogFile()
 {
-    const QString path = m_settings->logFilePath();
+    const QString path = resolveActiveLogPath();
+    if (path != m_currentLogPath) {
+        m_currentLogPath = path;
+        m_logOffset = 0;
+        m_logLines.clear();
+        emit logChanged();
+    }
     QFile f(path);
     if (!f.exists() || !f.open(QIODevice::ReadOnly | QIODevice::Text)) {
         return;
@@ -218,7 +245,11 @@ void ServerManager::startServer()
 void ServerManager::launchActiveLocalProfile()
 {
     const auto activeOpt = m_db->getActiveServerProfile();
-    const QString logPath = m_settings->logFilePath();
+    const bool isGlimmerProfile = activeOpt.has_value()
+        && activeOpt->modelPath.contains(QStringLiteral("glimmer"), Qt::CaseInsensitive);
+    const QString logPath = isGlimmerProfile
+        ? (m_settings->cacheDir() + QStringLiteral("/ia-glimmer.log"))
+        : m_settings->logFilePath();
     QDir().mkpath(QFileInfo(logPath).absolutePath());
     {
         QFile f(logPath);
@@ -226,6 +257,7 @@ void ServerManager::launchActiveLocalProfile()
             f.write("[DFDX047] Iniciando servidor Basalt-Ada...\n");
         }
     }
+    m_currentLogPath = logPath;
     m_logOffset = 0;
     m_logLines.clear();
     emit logChanged();
@@ -242,22 +274,28 @@ void ServerManager::launchActiveLocalProfile()
              << QStringLiteral("--max-context") << QString::number(p.maxContext > 0 ? p.maxContext : 262144)
              << QStringLiteral("--kv") << (p.kvCache.isEmpty() ? QStringLiteral("int8") : p.kvCache)
              << QStringLiteral("--vision") << (p.visionMode.isEmpty() ? QStringLiteral("dynamic") : p.visionMode)
-             << QStringLiteral("--ple-io") << (p.pleIo.isEmpty() ? QStringLiteral("direct") : p.pleIo)
-             << QStringLiteral("--ram-reserve-mib") << QString::number(p.ramReserveMiB)
              << QStringLiteral("--reasoning-effort") << (p.defaultEffort.isEmpty() ? QStringLiteral("high") : p.defaultEffort);
 
-        if (p.vramReserveMiB > 0) {
-            args << QStringLiteral("--vram-reserve-mib") << QString::number(p.vramReserveMiB);
-        }
-        if (p.residentExperts) {
-            args << QStringLiteral("--resident-experts");
-        }
-        if (!p.drafter.isEmpty() && p.drafter != QStringLiteral("none")) {
-            args << QStringLiteral("--drafter") << p.drafter
-                 << QStringLiteral("--spec") << QString::number(p.specTokens > 0 ? p.specTokens : 8);
-        }
-        if (!p.profPath.isEmpty()) {
-            args << QStringLiteral("--expert-profile-save") << p.profPath;
+        if (isGlimmerProfile) {
+            args << QStringLiteral("--kv-resident") << QStringLiteral("auto")
+                 << QStringLiteral("--vram-reserve-mib") << QString::number(p.vramReserveMiB > 0 ? p.vramReserveMiB : 640)
+                 << QStringLiteral("--spec") << QString::number(p.specTokens > 0 ? p.specTokens : 16);
+        } else {
+            args << QStringLiteral("--ple-io") << (p.pleIo.isEmpty() ? QStringLiteral("direct") : p.pleIo)
+                 << QStringLiteral("--ram-reserve-mib") << QString::number(p.ramReserveMiB);
+            if (p.vramReserveMiB > 0) {
+                args << QStringLiteral("--vram-reserve-mib") << QString::number(p.vramReserveMiB);
+            }
+            if (p.residentExperts) {
+                args << QStringLiteral("--resident-experts");
+            }
+            if (!p.drafter.isEmpty() && p.drafter != QStringLiteral("none")) {
+                args << QStringLiteral("--drafter") << p.drafter
+                     << QStringLiteral("--spec") << QString::number(p.specTokens > 0 ? p.specTokens : 8);
+            }
+            if (!p.profPath.isEmpty()) {
+                args << QStringLiteral("--expert-profile-save") << p.profPath;
+            }
         }
         if (!p.extraArgs.trimmed().isEmpty()) {
             args.append(QProcess::splitCommand(p.extraArgs));

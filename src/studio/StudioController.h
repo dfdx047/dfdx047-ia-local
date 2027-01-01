@@ -37,11 +37,21 @@ class StudioController : public QObject {
     Q_PROPERTY(QString lastVideoPath READ lastVideoPath NOTIFY resultsChanged)
     Q_PROPERTY(QString lastMusicPath READ lastMusicPath NOTIFY resultsChanged)
     Q_PROPERTY(QString lastSfxPath READ lastSfxPath NOTIFY resultsChanged)
+    Q_PROPERTY(QString lastVoicePath READ lastVoicePath NOTIFY resultsChanged)
+    Q_PROPERTY(QString lastVoiceRemotePath READ lastVoiceRemotePath NOTIFY resultsChanged)
+    Q_PROPERTY(QString lastVoiceText READ lastVoiceText NOTIFY resultsChanged)
+    Q_PROPERTY(QString lastVoiceInstruct READ lastVoiceInstruct NOTIFY resultsChanged)
+    Q_PROPERTY(QString lastVoiceLanguage READ lastVoiceLanguage NOTIFY resultsChanged)
     Q_PROPERTY(QVariantList imageHistory READ imageHistory NOTIFY resultsChanged)
     Q_PROPERTY(QVariantList videoHistory READ videoHistory NOTIFY resultsChanged)
     Q_PROPERTY(QVariantList musicHistory READ musicHistory NOTIFY resultsChanged)
     Q_PROPERTY(QVariantList sfxHistory READ sfxHistory NOTIFY resultsChanged)
+    Q_PROPERTY(QVariantList voiceHistory READ voiceHistory NOTIFY resultsChanged)
     Q_PROPERTY(QVariantList lastSfxBatch READ lastSfxBatch NOTIFY resultsChanged)
+    Q_PROPERTY(QVariantList savedVoices READ savedVoices NOTIFY voicesChanged)
+    Q_PROPERTY(bool voicesLoading READ voicesLoading NOTIFY voicesChanged)
+    Q_PROPERTY(QString voiceHealthStatus READ voiceHealthStatus NOTIFY voiceHealthChanged)
+    Q_PROPERTY(bool voiceHealthOk READ voiceHealthOk NOTIFY voiceHealthChanged)
 
     Q_PROPERTY(QString prefsJson READ prefsJson NOTIFY prefsChanged)
 
@@ -57,6 +67,13 @@ public:
     Q_INVOKABLE void generateMusic(const QVariantMap& params);
     Q_INVOKABLE void generateSfx(const QVariantMap& params);
     Q_INVOKABLE void selectSfxFile(const QString& filePath);
+    Q_INVOKABLE void generateVoiceDesign(const QVariantMap& params);
+    Q_INVOKABLE void generateVoiceClone(const QVariantMap& params);
+    Q_INVOKABLE void selectVoiceFile(const QString& filePath);
+    Q_INVOKABLE void refreshVoices();
+    Q_INVOKABLE void saveVoiceCharacter(const QVariantMap& params);
+    Q_INVOKABLE void deleteVoiceCharacter(const QString& voiceId);
+    Q_INVOKABLE void testVoiceConnection();
 
     Q_INVOKABLE void openExportsFolder(const QString& kind) const;
     Q_INVOKABLE QString outputDirFor(const QString& kind) const;
@@ -70,6 +87,8 @@ public:
     Q_INVOKABLE static QString negativePromptPreset(const QString& presetId);
     Q_INVOKABLE static QStringList musicStyleChips();
     Q_INVOKABLE static QVariantList sfxCategoryChips();
+    Q_INVOKABLE static QVariantList voiceDesignPresets();
+    Q_INVOKABLE static QStringList voiceLanguages();
     static int alignWanFrames(int requested);
 
     // Pure payload builders exposed for unit testing
@@ -77,6 +96,9 @@ public:
     QJsonObject buildVideoPayload(const QVariantMap& params) const;
     QJsonObject buildMusicPayload(const QVariantMap& params) const;
     QJsonObject buildSfxPayload(const QVariantMap& params) const;
+    QJsonObject buildVoiceDesignPayload(const QVariantMap& params) const;
+    QJsonObject buildVoiceClonePayload(const QVariantMap& params) const;
+    bool applyVoicesListJson(const QByteArray& jsonBytes);
 
     // Exposed for unit testing error/timeout reset
     void simulateJobErrorForTest(const QString& statusText, const QString& err);
@@ -97,17 +119,30 @@ public:
     QString lastVideoPath() const { return m_lastVideoPath; }
     QString lastMusicPath() const { return m_lastMusicPath; }
     QString lastSfxPath() const { return m_lastSfxPath; }
+    QString lastVoicePath() const { return m_lastVoicePath; }
+    QString lastVoiceRemotePath() const { return m_lastVoiceRemotePath; }
+    QString lastVoiceText() const { return m_lastVoiceText; }
+    QString lastVoiceInstruct() const { return m_lastVoiceInstruct; }
+    QString lastVoiceLanguage() const { return m_lastVoiceLanguage; }
     QVariantList imageHistory() const { return m_imageHistory; }
     QVariantList videoHistory() const { return m_videoHistory; }
     QVariantList musicHistory() const { return m_musicHistory; }
     QVariantList sfxHistory() const { return m_sfxHistory; }
+    QVariantList voiceHistory() const { return m_voiceHistory; }
     QVariantList lastSfxBatch() const { return m_lastSfxBatch; }
+    QVariantList savedVoices() const { return m_savedVoices; }
+    bool voicesLoading() const { return m_voicesLoading; }
+    QString voiceHealthStatus() const { return m_voiceHealthStatus; }
+    bool voiceHealthOk() const { return m_voiceHealthOk; }
     QString prefsJson() const;
 
 signals:
     void jobChanged();
     void capabilitiesChanged();
     void resultsChanged();
+    void voicesChanged();
+    void voiceHealthChanged();
+    void voiceSaved(bool ok, const QString& message, const QString& voiceId);
     void prefsChanged();
     void outputReady(const QString& kind, const QString& filePath);
 
@@ -121,6 +156,12 @@ private:
     void dispatchVideoJob(const QVariantMap& params);
     void dispatchMusicJob(const QVariantMap& params);
     void dispatchSfxJob(const QVariantMap& params);
+    void dispatchVoiceDesignJob(const QVariantMap& params);
+    void dispatchVoiceCloneJob(const QVariantMap& params);
+    void handleVoiceGenerationReply(QNetworkReply* reply, const QString& modeLabel, const QString& spokenText, const QString& instruct, const QString& language);
+    void downloadVoiceRemote(const QString& relOrAbsUrl, const QString& filename, const QString& seedStr, const QString& metaSummary, const QString& modeLabel);
+    void finalizeVoiceOutput(const QString& localPath, const QString& remotePath, const QString& seedStr, const QString& metaSummary, const QString& modeLabel);
+    QString voiceEndpoint() const;
     void downloadNextSfxRemote();
     void finalizeSfxBatch(const QVariantList& items, const QString& seedStr, const QString& metaSummary);
     void pollSwitchReady();
@@ -173,11 +214,21 @@ private:
     QString m_lastVideoPath;
     QString m_lastMusicPath;
     QString m_lastSfxPath;
+    QString m_lastVoicePath;
+    QString m_lastVoiceRemotePath;
+    QString m_lastVoiceText;
+    QString m_lastVoiceInstruct;
+    QString m_lastVoiceLanguage = QStringLiteral("Portuguese");
     QVariantList m_imageHistory;
     QVariantList m_videoHistory;
     QVariantList m_musicHistory;
     QVariantList m_sfxHistory;
+    QVariantList m_voiceHistory;
     QVariantList m_lastSfxBatch;
+    QVariantList m_savedVoices;
+    bool m_voicesLoading = false;
+    QString m_voiceHealthStatus;
+    bool m_voiceHealthOk = false;
 
     // Remote SFX download queue (Mac mini M4 -> PC LAN)
     QVariantList m_pendingSfxDownloads;

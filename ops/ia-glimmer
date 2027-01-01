@@ -4,17 +4,21 @@ set -euo pipefail
 PORT="8080"
 WATCH_UPDATES=1
 AUTO_APPLY=0
+SKIP_STOP=0
+VRAM_RESERVE_MIB="${GLIMMER_VRAM_RESERVE_MIB:-640}"
 
 for arg in "$@"; do
   case "${arg}" in
     --auto-apply) AUTO_APPLY=1 ;;
     --no-watch) WATCH_UPDATES=0 ;;
+    --skip-stop) SKIP_STOP=1 ;;
     -h|--help)
       cat <<'EOF'
-Uso: ia-glimmer [PORTA] [--auto-apply] [--no-watch]
+Uso: ia-glimmer [PORTA] [--auto-apply] [--no-watch] [--skip-stop]
   PORTA         Porta HTTP do servidor (padrão: 8080)
   --auto-apply  Permite ao monitor aplicar atualizações automaticamente quando ocioso
   --no-watch    Desativa o monitor em segundo plano (basalt_watch_updates.py)
+  --skip-stop   Não executa ia-stop novamente (usado pelo dfdx047-hub)
 EOF
       exit 0
       ;;
@@ -34,16 +38,27 @@ BASALT_BIN="${BASE_DIR}/servidor/Basalt-Ada/bin/basalt"
 VENV_PY="${BASE_DIR}/.venv/bin/python"
 MODEL_PATH="${BASE_DIR}/modelos/Muse-Glimmer-1.5-30B-STQ-3.00bpw-Attn3.50.basalt"
 WATCHER="${BASE_DIR}/scripts/basalt_watch_updates.py"
+STATE_FILE="${BASE_DIR}/configs/active_engine.json"
 COMMIT_SHORT=$(git -C "${BASE_DIR}/servidor/Basalt-Ada" rev-parse --short HEAD 2>/dev/null || echo "HEAD")
 
-"${BASE_DIR}/scripts/ia-stop"
+mkdir -p "${BASE_DIR}/cache/tmp"
+export TMPDIR="${BASE_DIR}/cache/tmp"
+
+if [ "${SKIP_STOP}" -eq 0 ]; then
+  "${BASE_DIR}/scripts/ia-stop"
+fi
+
+mkdir -p "$(dirname "${STATE_FILE}")"
+cat > "${STATE_FILE}" <<EOF
+{"engine":"glimmer","profile":"glimmer-256k","port":${PORT},"updated_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+EOF
 
 echo "============================================================"
 echo "  Modelo ativo   : Muse Glimmer 1.5 30B Dense STQ 3.00bpw-Attn3.50 (Basalt-Ada ${COMMIT_SHORT} sm_89)"
 echo "  Pacote .basalt : ${MODEL_PATH}"
 echo "  Contexto       : 262144 tokens (256k) | KV Cache: int8 (--kv-resident auto)"
 echo "  Aceleração     : DFlash2 embutido (--spec 16) | Visão ViT-G/14 (--vision dynamic, pinned RAM)"
-echo "  VRAM / RAM     : ~12.5-15.6 GiB VRAM | ~11.5 GiB RAM total (modelo denso, 0 GiB spill SSD)"
+echo "  VRAM / RAM     : ~12.5-15.4 GiB VRAM (--vram-reserve-mib ${VRAM_RESERVE_MIB}) | ~11.5 GiB RAM total"
 echo "  Benchmark 16k  : pp 1291 t/s | conv 141.9 t/s | struct 728.4 t/s | prose 108.3 t/s"
 echo "  API OpenAI     : http://127.0.0.1:${PORT}/v1 (alias: local) | /v1/trim ativo"
 echo "  API Anthropic  : http://127.0.0.1:${PORT}/v1/messages"
@@ -90,6 +105,7 @@ fi
   --max-context 262144 \
   --kv int8 \
   --kv-resident auto \
+  --vram-reserve-mib "${VRAM_RESERVE_MIB}" \
   --vision dynamic \
   --spec 16 \
   --reasoning-effort high &

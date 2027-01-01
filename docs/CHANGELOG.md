@@ -2,6 +2,20 @@
 
 Todas as alterações notáveis do aplicativo **DFDX047** são registradas cronologicamente neste arquivo.
 
+## [1.5.0] — 2027-01-01 (Motor Local de Voz & Clonagem · Qwen3-TTS 1.7B + Correção MOSS-SFX)
+### Adicionado
+- **Motor Isolado de Voz (`Qwen3-TTS 1.7B`, porta `8003`, Apache 2.0):**
+  - Ambiente Python 3.12 isolado em `"/mnt/jogos/IA Local/voz/.venv"` (`torch 2.11.0+cu128`, `transformers 4.57.3`, `qwen-tts 0.1.1`), modelos oficiais `Qwen3-TTS-12Hz-1.7B-VoiceDesign`, `Qwen3-TTS-12Hz-1.7B-Base` e `Qwen3-TTS-Tokenizer-12Hz` em `HF_HOME="/mnt/jogos/IA Local/cache/hf"` (zero escrita em `/` ou `~/.cache/huggingface`).
+  - API HTTP local `voz/server.py` (`GET /health`, `GET /v1/models`, `POST /v1/voice/design`, `POST /v1/voice/clone`, `GET/POST/DELETE /v1/voices`, `POST /v1/unload`, `GET /v1/audio`) com lazy-load + troca limpa anti-leak (`~4,1 GiB` VRAM, RTF `0,65–0,68`), cache de speaker prompt (`create_voice_clone_prompt`), chunking automático de textos longos e saída WAV 24-bit em `24 kHz` ou `48 kHz` (DaVinci Resolve).
+  - Scripts e Hub: novo `ia-voz` (symlink `~/.local/bin/ia-voz`), encerramento no `ia-stop`, registro do motor `voz` no `dfdx047-hub` (`8079`) com exclusão mútua estrita na GPU e regra UFW LAN `8003` no `ia-finalizar-sudo.sh`.
+- **Aba `Voz` no Estúdio + Seletor + Configurações (`StudioView.qml` + `StudioController` + `HubClient` + `SettingsView.qml` + `AppSettings`):**
+  - Nova 5ª sub-aba **`Voz`** no Estúdio Multimídia com banner de ativação em 1 clique, alternância rápida entre **Criar Voz (`VoiceDesign`)** (com 5 presets PT-BR) e **Clonar Voz (`Base`)** (personagens salvos, importação de `.wav/.mp3` via `NativeFileDialog`, `ref_text` e toggle *Modo rápido só embedding*).
+  - Fluxo completo **Criar Voz → Salvar como Personagem (1 clique) → Clonar Falas**, player integrado `QtMultimedia`, biblioteca de personagens gerenciável e histórico `Recentes`.
+  - Configurações dedicadas para o motor de Voz: URL configurável com derivação automática Local (`127.0.0.1:8003`) / Remoto (`<host>:8003` para Mac mini M4), botão **Testar `/health`**, idioma padrão (`Portuguese`), sample rate padrão (`48 kHz` / `24 kHz`) e pasta de exportação.
+  - Botão *"Ouvir em voz alta"* do Chat preservado 100% em CPU (`Piper TTS` / `say`, `0 MiB` VRAM).
+### Corrigido
+- **MOSS-SoundEffect (`8002`) / `dfdx047-hub`:** corrigido falso alerta de erro (`código -15`) exibido quando `ia-stop` encerrava `sfx_api.py` via `SIGTERM` fora do Hub; adicionado handler limpo de `SIGTERM` em `sfx_api.py`, suporte a `--skip-stop` em `ia-sfx`, symlink `~/.local/bin/ia-sfx` e detecção de encerramento gracioso em `dfdx047_hub.py`.
+
 ## [1.4.1] — 2026-12-29 (Paridade Total Qwen4 vs. Muse Glimmer 1.5 no Chat, `reasoning_effort` Dinâmico, Amostragem, Contexto & Trim)
 ### Adicionado e Aprimorado
 - **Escolha do Motor LLM ao Enviar Mensagem no Chat (`AppSettings` + `AppController` + `ChatView.qml` + `SettingsView.qml` + `Sidebar.qml`):**

@@ -19,6 +19,9 @@ public:
     Q_INVOKABLE QString openImageFile(const QString& title = QStringLiteral("Escolher imagem"),
                                       const QString& startDir = QString()) const;
 
+    Q_INVOKABLE QString openAudioFile(const QString& title = QStringLiteral("Escolher áudio de referência"),
+                                      const QString& startDir = QString()) const;
+
     Q_INVOKABLE QString selectFolder(const QString& title = QStringLiteral("Escolher pasta de saída"),
                                      const QString& startDir = QString()) const;
 

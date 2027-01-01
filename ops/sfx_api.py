@@ -12,9 +12,11 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import threading
 import time
+import traceback
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -261,6 +263,7 @@ def _generate_one_sync(
         finally:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
+                torch.cuda.ipc_collect()
 
 
 @app.get("/health")
@@ -367,11 +370,13 @@ async def generate_sfx(req: GenerateSfxRequest, request: Request) -> dict[str, A
     except HTTPException:
         raise
     except Exception as exc:
+        print(f"[sfx_api] ERRO na geração de SFX: {exc}\n{traceback.format_exc()}", flush=True)
         raise HTTPException(status_code=500, detail=f"Erro na geração de SFX: {exc}") from exc
     finally:
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
 
     elapsed_s = round(time.perf_counter() - t_start, 3)
     return {
@@ -404,7 +409,21 @@ def get_audio(path: str = Query(..., min_length=1)) -> FileResponse:
 
 
 def main() -> int:
-    uvicorn.run(app, host=BIND_HOST, port=BIND_PORT, log_level="info", access_log=True)
+    config = uvicorn.Config(app, host=BIND_HOST, port=BIND_PORT, log_level="info", access_log=True)
+    server = uvicorn.Server(config)
+
+    # Handle SIGTERM/SIGINT cleanly and exit 0 after graceful shutdown
+    # (uvicorn >= 0.28 re-raises SIGTERM by default, returning -15 to supervisors).
+    def _request_shutdown(signum: int, _frame: Any) -> None:
+        if server.should_exit:
+            server.force_exit = True
+        else:
+            server.should_exit = True
+
+    server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+    signal.signal(signal.SIGTERM, _request_shutdown)
+    signal.signal(signal.SIGINT, _request_shutdown)
+    server.run()
     return 0
 
 

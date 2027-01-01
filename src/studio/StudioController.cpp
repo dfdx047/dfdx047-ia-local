@@ -122,6 +122,51 @@ QVariantList StudioController::sfxCategoryChips()
     };
 }
 
+QVariantList StudioController::voiceDesignPresets()
+{
+    auto mk = [](const QString& label, const QString& instruct, const QString& sampleText) {
+        QVariantMap m;
+        m.insert(QStringLiteral("label"), label);
+        m.insert(QStringLiteral("instruct"), instruct);
+        m.insert(QStringLiteral("sampleText"), sampleText);
+        return QVariant(m);
+    };
+    return {
+        mk(QStringLiteral("Narrador YouTube energético"),
+           QStringLiteral("Voz masculina jovem-adulta em português brasileiro, timbre grave e envolvente, dicção cristalina, ritmo energético de apresentador de tecnologia no YouTube, tom confiante e carismático."),
+           QStringLiteral("Fala pessoal, bem-vindos de volta! Hoje vamos testar uma tecnologia incrível rodando cem por cento local no nosso PC.")),
+        mk(QStringLiteral("Documentário grave e calmo"),
+           QStringLiteral("Voz masculina madura, timbre muito grave e aveludado, ritmo pausado e contemplativo de narrador de documentário cinematográfico, tom sério, calmo e profundo."),
+           QStringLiteral("Nas profundezas do oceano, longe da luz solar, um mundo silencioso permanece intacto há milhões de anos.")),
+        mk(QStringLiteral("Personagem dramático"),
+           QStringLiteral("Voz expressiva de personagem de jogo RPG em português brasileiro, timbre firme e emotivo, dicção teatral com intensidade dramática e urgência contida."),
+           QStringLiteral("Não há mais tempo para hesitar! Se a barreira cair antes do amanhecer, o vale inteiro será engolido pela tempestade.")),
+        mk(QStringLiteral("Apresentadora acolhedora"),
+           QStringLiteral("Voz feminina jovem-adulta em português brasileiro, timbre suave, quente e acolhedor, ritmo natural e fluido, sorriso audível na fala, ótima para tutoriais e podcasts."),
+           QStringLiteral("Que bom ter você por aqui! Vamos construir esse projeto passo a passo, de um jeito simples, organizado e sem complicação.")),
+        mk(QStringLiteral("Vilão sombrio"),
+           QStringLiteral("Voz masculina rouca e ameaçadora, timbre baixo e calculista, pausas deliberadas e tom irônico de antagonista cinematográfico."),
+           QStringLiteral("Você realmente acreditou que poderia mudar o destino dessa cidade? O jogo apenas começou."))
+    };
+}
+
+QStringList StudioController::voiceLanguages()
+{
+    return {
+        QStringLiteral("Portuguese"),
+        QStringLiteral("English"),
+        QStringLiteral("Spanish"),
+        QStringLiteral("French"),
+        QStringLiteral("German"),
+        QStringLiteral("Italian"),
+        QStringLiteral("Japanese"),
+        QStringLiteral("Korean"),
+        QStringLiteral("Chinese"),
+        QStringLiteral("Russian"),
+        QStringLiteral("Auto")
+    };
+}
+
 int StudioController::alignWanFrames(int requested)
 {
     const int clamped = qMax(5, requested);
@@ -138,6 +183,8 @@ QString StudioController::outputDirFor(const QString& kind) const
         path = m_settings ? m_settings->studioVideoOutDir() : QStringLiteral("/mnt/jogos/IA Local/exports/videos");
     } else if (kind == QStringLiteral("sfx")) {
         path = m_settings ? m_settings->studioSfxOutDir() : QStringLiteral("/mnt/jogos/IA Local/exports/sfx");
+    } else if (kind == QStringLiteral("voz") || kind == QStringLiteral("voice")) {
+        path = m_settings ? m_settings->studioVoiceOutDir() : QStringLiteral("/mnt/jogos/IA Local/exports/voz");
     } else {
         path = m_settings ? m_settings->studioMusicOutDir() : QStringLiteral("/mnt/jogos/IA Local/exports/musicas");
     }
@@ -209,6 +256,7 @@ void StudioController::refreshHistory()
     m_videoHistory = scanHistory(QStringLiteral("video"), {QStringLiteral("mp4"), QStringLiteral("webm"), QStringLiteral("avi"), QStringLiteral("webp")});
     m_musicHistory = scanHistory(QStringLiteral("music"), {QStringLiteral("wav"), QStringLiteral("mp3"), QStringLiteral("flac"), QStringLiteral("opus"), QStringLiteral("aac")});
     m_sfxHistory = scanHistory(QStringLiteral("sfx"), {QStringLiteral("wav"), QStringLiteral("flac"), QStringLiteral("mp3")});
+    m_voiceHistory = scanHistory(QStringLiteral("voz"), {QStringLiteral("wav"), QStringLiteral("flac"), QStringLiteral("mp3")});
     if ((m_lastImagePath.isEmpty() || !QFileInfo::exists(m_lastImagePath)) && !m_imageHistory.isEmpty()) {
         m_lastImagePath = m_imageHistory.first().toMap().value(QStringLiteral("path")).toString();
     }
@@ -220,6 +268,9 @@ void StudioController::refreshHistory()
     }
     if ((m_lastSfxPath.isEmpty() || !QFileInfo::exists(m_lastSfxPath)) && !m_sfxHistory.isEmpty()) {
         m_lastSfxPath = m_sfxHistory.first().toMap().value(QStringLiteral("path")).toString();
+    }
+    if ((m_lastVoicePath.isEmpty() || !QFileInfo::exists(m_lastVoicePath)) && !m_voiceHistory.isEmpty()) {
+        m_lastVoicePath = m_voiceHistory.first().toMap().value(QStringLiteral("path")).toString();
     }
     emit resultsChanged();
 }
@@ -233,6 +284,19 @@ void StudioController::selectSfxFile(const QString& filePath)
     if (clean.isEmpty() || !QFileInfo::exists(clean)) return;
     if (m_lastSfxPath != clean) {
         m_lastSfxPath = clean;
+        emit resultsChanged();
+    }
+}
+
+void StudioController::selectVoiceFile(const QString& filePath)
+{
+    QString clean = filePath.trimmed();
+    if (clean.startsWith(QStringLiteral("file://"))) {
+        clean = QUrl(clean).toLocalFile();
+    }
+    if (clean.isEmpty() || !QFileInfo::exists(clean)) return;
+    if (m_lastVoicePath != clean) {
+        m_lastVoicePath = clean;
         emit resultsChanged();
     }
 }
@@ -410,11 +474,105 @@ QJsonObject StudioController::buildSfxPayload(const QVariantMap& p) const
     return o;
 }
 
+QJsonObject StudioController::buildVoiceDesignPayload(const QVariantMap& p) const
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("text"), p.value(QStringLiteral("text")).toString().trimmed());
+    o.insert(QStringLiteral("instruct"), p.value(QStringLiteral("instruct")).toString().trimmed());
+    const QString defLang = m_settings ? m_settings->voiceDefaultLanguage() : QStringLiteral("Portuguese");
+    const QString lang = p.value(QStringLiteral("language"), defLang).toString().trimmed();
+    o.insert(QStringLiteral("language"), lang.isEmpty() ? QStringLiteral("Portuguese") : lang);
+    o.insert(QStringLiteral("seed"), static_cast<qint64>(p.value(QStringLiteral("seed"), -1).toLongLong()));
+    const int defSr = m_settings ? m_settings->voiceDefaultSampleRate() : 48000;
+    const int sr = p.value(QStringLiteral("sampleRate"), defSr).toInt();
+    o.insert(QStringLiteral("sample_rate"), sr >= 44100 ? 48000 : 24000);
+
+    const QString outDir = p.value(QStringLiteral("outputDir")).toString().trimmed();
+    if (!outDir.isEmpty()) {
+        o.insert(QStringLiteral("output_dir"), outDir);
+    } else if (!m_settings || m_settings->isLocalHostConnection()) {
+        o.insert(QStringLiteral("output_dir"), outputDirFor(QStringLiteral("voz")));
+    }
+    return o;
+}
+
+QJsonObject StudioController::buildVoiceClonePayload(const QVariantMap& p) const
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("text"), p.value(QStringLiteral("text")).toString().trimmed());
+    const QString voiceId = p.value(QStringLiteral("voiceId")).toString().trimmed();
+    if (!voiceId.isEmpty()) {
+        o.insert(QStringLiteral("voice_id"), voiceId);
+    }
+    const QString refAudioPath = p.value(QStringLiteral("refAudioPath")).toString().trimmed();
+    if (!refAudioPath.isEmpty()) {
+        QString cleanPath = refAudioPath.startsWith(QStringLiteral("file://"))
+            ? QUrl(refAudioPath).toLocalFile()
+            : refAudioPath;
+        QFile f(cleanPath);
+        if (f.open(QIODevice::ReadOnly)) {
+            o.insert(QStringLiteral("ref_audio_b64"), QString::fromLatin1(f.readAll().toBase64()));
+            o.insert(QStringLiteral("ref_audio_filename"), QFileInfo(cleanPath).fileName());
+        } else {
+            o.insert(QStringLiteral("ref_audio_path"), cleanPath);
+        }
+    }
+    o.insert(QStringLiteral("ref_text"), p.value(QStringLiteral("refText")).toString().trimmed());
+    o.insert(QStringLiteral("x_vector_only_mode"), p.value(QStringLiteral("xVectorOnlyMode"), false).toBool());
+    const QString defLang = m_settings ? m_settings->voiceDefaultLanguage() : QStringLiteral("Portuguese");
+    const QString lang = p.value(QStringLiteral("language"), defLang).toString().trimmed();
+    o.insert(QStringLiteral("language"), lang.isEmpty() ? QStringLiteral("Portuguese") : lang);
+    o.insert(QStringLiteral("seed"), static_cast<qint64>(p.value(QStringLiteral("seed"), -1).toLongLong()));
+    const int defSr = m_settings ? m_settings->voiceDefaultSampleRate() : 48000;
+    const int sr = p.value(QStringLiteral("sampleRate"), defSr).toInt();
+    o.insert(QStringLiteral("sample_rate"), sr >= 44100 ? 48000 : 24000);
+
+    const QString outDir = p.value(QStringLiteral("outputDir")).toString().trimmed();
+    if (!outDir.isEmpty()) {
+        o.insert(QStringLiteral("output_dir"), outDir);
+    } else if (!m_settings || m_settings->isLocalHostConnection()) {
+        o.insert(QStringLiteral("output_dir"), outputDirFor(QStringLiteral("voz")));
+    }
+    return o;
+}
+
+bool StudioController::applyVoicesListJson(const QByteArray& jsonBytes)
+{
+    QJsonParseError err;
+    const auto doc = QJsonDocument::fromJson(jsonBytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        return false;
+    }
+    const auto arr = doc.object().value(QStringLiteral("voices")).toArray();
+    QVariantList items;
+    for (const auto& v : arr) {
+        items.append(v.toObject().toVariantMap());
+    }
+    m_savedVoices = items;
+    m_voicesLoading = false;
+    emit voicesChanged();
+    return true;
+}
+
+QString StudioController::voiceEndpoint() const
+{
+    if (m_hub) {
+        return m_hub->endpointForEngine(QStringLiteral("voz"));
+    }
+    if (m_settings && !m_settings->voiceApiUrl().trimmed().isEmpty()) {
+        QString u = m_settings->voiceApiUrl().trimmed();
+        while (u.endsWith(QLatin1Char('/'))) u.chop(1);
+        return u;
+    }
+    return QStringLiteral("http://127.0.0.1:8003");
+}
+
 static QString friendlyProfileLabel(const QString& engine, const QString& profile)
 {
     if (engine == QStringLiteral("video")) return QStringLiteral("Wan 2.2 TI2V-5B");
     if (engine == QStringLiteral("music")) return QStringLiteral("ACE-Step 1.5 XL (4B)");
     if (engine == QStringLiteral("sfx")) return QStringLiteral("MOSS-SoundEffect v2.0");
+    if (engine == QStringLiteral("voz") || engine == QStringLiteral("voice")) return QStringLiteral("Qwen3-TTS 1.7B");
     return (profile == QStringLiteral("flux-klein")) ? QStringLiteral("FLUX Klein") : QStringLiteral("Z-Image-Turbo");
 }
 
@@ -497,6 +655,8 @@ void StudioController::dispatchPendingJob()
     else if (m_activeJobKind == QStringLiteral("video")) dispatchVideoJob(m_pendingParams);
     else if (m_activeJobKind == QStringLiteral("music")) dispatchMusicJob(m_pendingParams);
     else if (m_activeJobKind == QStringLiteral("sfx")) dispatchSfxJob(m_pendingParams);
+    else if (m_activeJobKind == QStringLiteral("voice_design")) dispatchVoiceDesignJob(m_pendingParams);
+    else if (m_activeJobKind == QStringLiteral("voice_clone")) dispatchVoiceCloneJob(m_pendingParams);
 }
 
 void StudioController::generateImage(const QVariantMap& params)
@@ -557,6 +717,158 @@ void StudioController::generateSfx(const QVariantMap& params)
         return;
     }
     beginWithAutoSwitch(QStringLiteral("sfx"), QStringLiteral("sfx"), QStringLiteral("moss-sfx-v2"), params);
+}
+
+void StudioController::generateVoiceDesign(const QVariantMap& params)
+{
+    if (m_busy) return;
+    if (params.value(QStringLiteral("text")).toString().trimmed().isEmpty()) {
+        finishJob(false, QStringLiteral("Texto da fala vazio"), QStringLiteral("Digite o texto que deseja sintetizar."));
+        return;
+    }
+    beginWithAutoSwitch(QStringLiteral("voice_design"), QStringLiteral("voz"), QStringLiteral("qwen3-tts"), params);
+}
+
+void StudioController::generateVoiceClone(const QVariantMap& params)
+{
+    if (m_busy) return;
+    if (params.value(QStringLiteral("text")).toString().trimmed().isEmpty()) {
+        finishJob(false, QStringLiteral("Texto da fala vazio"), QStringLiteral("Digite a fala do personagem para gerar."));
+        return;
+    }
+    const QString vid = params.value(QStringLiteral("voiceId")).toString().trimmed();
+    const QString refPath = params.value(QStringLiteral("refAudioPath")).toString().trimmed();
+    if (vid.isEmpty() && refPath.isEmpty()) {
+        finishJob(false, QStringLiteral("Voz de referência ausente"),
+                  QStringLiteral("Selecione um personagem salvo ou importe um áudio de referência (.wav/.mp3)."));
+        return;
+    }
+    beginWithAutoSwitch(QStringLiteral("voice_clone"), QStringLiteral("voz"), QStringLiteral("qwen3-tts"), params);
+}
+
+void StudioController::refreshVoices()
+{
+    m_voicesLoading = true;
+    emit voicesChanged();
+    QNetworkRequest req((QUrl(voiceEndpoint() + QStringLiteral("/v1/voices"))));
+    req.setTransferTimeout(6000);
+    auto* reply = m_nam.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            m_voicesLoading = false;
+            emit voicesChanged();
+            return;
+        }
+        applyVoicesListJson(reply->readAll());
+    });
+}
+
+void StudioController::saveVoiceCharacter(const QVariantMap& params)
+{
+    const QString name = params.value(QStringLiteral("name")).toString().trimmed();
+    if (name.isEmpty()) {
+        emit voiceSaved(false, QStringLiteral("Informe um nome para o personagem."), QString());
+        return;
+    }
+    QJsonObject payload;
+    payload.insert(QStringLiteral("name"), name);
+    payload.insert(QStringLiteral("ref_text"), params.value(QStringLiteral("refText")).toString().trimmed());
+    payload.insert(QStringLiteral("instruct"), params.value(QStringLiteral("instruct")).toString().trimmed());
+    const QString defLang = m_settings ? m_settings->voiceDefaultLanguage() : QStringLiteral("Portuguese");
+    payload.insert(QStringLiteral("language"), params.value(QStringLiteral("language"), defLang).toString().trimmed());
+    payload.insert(QStringLiteral("notes"), params.value(QStringLiteral("notes")).toString().trimmed());
+
+    const QString remotePath = params.value(QStringLiteral("sourceAudioRemotePath")).toString().trimmed();
+    const QString localPathRaw = params.value(QStringLiteral("sourceAudioPath")).toString().trimmed();
+    const QString localPath = localPathRaw.startsWith(QStringLiteral("file://"))
+        ? QUrl(localPathRaw).toLocalFile()
+        : localPathRaw;
+
+    if (!remotePath.isEmpty() && (!m_settings || m_settings->isLocalHostConnection() || localPath.isEmpty())) {
+        payload.insert(QStringLiteral("source_audio_path"), remotePath);
+    } else if (!localPath.isEmpty() && QFileInfo::exists(localPath)) {
+        QFile f(localPath);
+        if (f.open(QIODevice::ReadOnly)) {
+            payload.insert(QStringLiteral("audio_b64"), QString::fromLatin1(f.readAll().toBase64()));
+            payload.insert(QStringLiteral("filename"), QFileInfo(localPath).fileName());
+        } else {
+            payload.insert(QStringLiteral("source_audio_path"), localPath);
+        }
+    } else if (!remotePath.isEmpty()) {
+        payload.insert(QStringLiteral("source_audio_path"), remotePath);
+    } else {
+        emit voiceSaved(false, QStringLiteral("Nenhum áudio de referência disponível para salvar."), QString());
+        return;
+    }
+
+    QNetworkRequest req((QUrl(voiceEndpoint() + QStringLiteral("/v1/voices"))));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setTransferTimeout(20000);
+    auto* reply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray raw = reply->readAll();
+        const auto obj = QJsonDocument::fromJson(raw).object();
+        if (reply->error() != QNetworkReply::NoError || httpCode >= 400 || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("detail")).toString(reply->errorString());
+            emit voiceSaved(false, err.isEmpty() ? QStringLiteral("Falha ao salvar personagem.") : err, QString());
+            return;
+        }
+        const auto voiceObj = obj.value(QStringLiteral("voice")).toObject();
+        const QString vid = voiceObj.value(QStringLiteral("id")).toString();
+        const QString vname = voiceObj.value(QStringLiteral("name")).toString();
+        refreshVoices();
+        emit voiceSaved(true, QStringLiteral("Personagem \"%1\" salvo na biblioteca!").arg(vname), vid);
+    });
+}
+
+void StudioController::deleteVoiceCharacter(const QString& voiceId)
+{
+    const QString clean = voiceId.trimmed();
+    if (clean.isEmpty()) return;
+    QNetworkRequest req((QUrl(voiceEndpoint() + QStringLiteral("/v1/voices/") + clean)));
+    req.setTransferTimeout(10000);
+    auto* reply = m_nam.deleteResource(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+        refreshVoices();
+    });
+}
+
+void StudioController::testVoiceConnection()
+{
+    m_voiceHealthOk = false;
+    m_voiceHealthStatus = QStringLiteral("Testando %1/health...").arg(voiceEndpoint());
+    emit voiceHealthChanged();
+
+    QNetworkRequest req((QUrl(voiceEndpoint() + QStringLiteral("/health"))));
+    req.setTransferTimeout(5000);
+    auto* reply = m_nam.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray raw = reply->readAll();
+        const auto obj = QJsonDocument::fromJson(raw).object();
+        if (reply->error() != QNetworkReply::NoError || httpCode >= 400 || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            m_voiceHealthOk = false;
+            m_voiceHealthStatus = QStringLiteral("Offline (%1): %2").arg(voiceEndpoint(), reply->errorString());
+            emit voiceHealthChanged();
+            return;
+        }
+        const QString loadedModel = obj.value(QStringLiteral("loaded_model")).toString(QStringLiteral("none"));
+        const QString attn = obj.value(QStringLiteral("attn_implementation")).toString(QStringLiteral("sdpa"));
+        const int vramUsed = obj.value(QStringLiteral("vram_used_mib")).toInt(0);
+        const int voicesCount = obj.value(QStringLiteral("voices_count")).toInt(0);
+        m_voiceHealthOk = true;
+        m_voiceHealthStatus = QStringLiteral("Online · Qwen3-TTS (%1 · modelo: %2 · %3 vozes · %4 MiB VRAM)")
+            .arg(attn, loadedModel)
+            .arg(voicesCount)
+            .arg(vramUsed);
+        emit voiceHealthChanged();
+        refreshVoices();
+    });
 }
 
 void StudioController::dispatchImageJob(const QVariantMap& params)
@@ -837,6 +1149,163 @@ void StudioController::finalizeSfxBatch(const QVariantList& items, const QString
         : QStringLiteral("Efeito sonoro concluído!"));
 }
 
+void StudioController::dispatchVoiceDesignJob(const QVariantMap& params)
+{
+    const QJsonObject payload = buildVoiceDesignPayload(params);
+    m_activeEndpoint = voiceEndpoint();
+    m_activeOutputExt = QStringLiteral("wav");
+    const int sr = payload.value(QStringLiteral("sample_rate")).toInt(48000);
+    const QString lang = payload.value(QStringLiteral("language")).toString(QStringLiteral("Portuguese"));
+    const QString spokenText = payload.value(QStringLiteral("text")).toString();
+    const QString instruct = payload.value(QStringLiteral("instruct")).toString();
+    m_lastSeedUsed = QString::number(payload.value(QStringLiteral("seed")).toInteger(-1));
+    m_lastMetaText = QStringLiteral("VoiceDesign · %1 · %2 kHz").arg(lang).arg(sr / 1000);
+    m_jobProgress = 0.2;
+    m_jobStatusText = QStringLiteral("Criando voz inédita (Qwen3-TTS VoiceDesign)...");
+    emit jobChanged();
+
+    m_timeoutTimer.start(300000);
+    QNetworkRequest req((QUrl(m_activeEndpoint + QStringLiteral("/v1/voice/design"))));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setTransferTimeout(290000);
+    m_activeReply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    connect(m_activeReply, &QNetworkReply::finished, this, [this, reply = m_activeReply.data(), spokenText, instruct, lang]() {
+        handleVoiceGenerationReply(reply, QStringLiteral("VoiceDesign"), spokenText, instruct, lang);
+    });
+}
+
+void StudioController::dispatchVoiceCloneJob(const QVariantMap& params)
+{
+    const QJsonObject payload = buildVoiceClonePayload(params);
+    m_activeEndpoint = voiceEndpoint();
+    m_activeOutputExt = QStringLiteral("wav");
+    const int sr = payload.value(QStringLiteral("sample_rate")).toInt(48000);
+    const QString lang = payload.value(QStringLiteral("language")).toString(QStringLiteral("Portuguese"));
+    const QString spokenText = payload.value(QStringLiteral("text")).toString();
+    m_lastSeedUsed = QString::number(payload.value(QStringLiteral("seed")).toInteger(-1));
+    m_lastMetaText = QStringLiteral("Clonar Voz · %1 · %2 kHz").arg(lang).arg(sr / 1000);
+    m_jobProgress = 0.2;
+    m_jobStatusText = QStringLiteral("Clonando voz do personagem (Qwen3-TTS Base)...");
+    emit jobChanged();
+
+    m_timeoutTimer.start(300000);
+    QNetworkRequest req((QUrl(m_activeEndpoint + QStringLiteral("/v1/voice/clone"))));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setTransferTimeout(290000);
+    m_activeReply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    connect(m_activeReply, &QNetworkReply::finished, this, [this, reply = m_activeReply.data(), spokenText, lang]() {
+        handleVoiceGenerationReply(reply, QStringLiteral("Base Clone"), spokenText, QString(), lang);
+    });
+}
+
+void StudioController::handleVoiceGenerationReply(QNetworkReply* reply, const QString& modeLabel,
+                                                  const QString& spokenText, const QString& instruct,
+                                                  const QString& language)
+{
+    if (!reply) return;
+    reply->deleteLater();
+    if (!m_busy) return;
+    const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QByteArray raw = reply->readAll();
+    const auto obj = QJsonDocument::fromJson(raw).object();
+    if (reply->error() != QNetworkReply::NoError || httpCode >= 400 || !obj.value(QStringLiteral("ok")).toBool(false)) {
+        const QString err = obj.value(QStringLiteral("detail")).toString(
+            obj.value(QStringLiteral("error")).toString(reply->errorString()));
+        finishJob(false, QStringLiteral("Falha ao gerar voz (HTTP %1)").arg(httpCode),
+                  err.isEmpty() ? QString::fromUtf8(raw.left(300)) : err);
+        return;
+    }
+
+    const auto fo = obj.value(QStringLiteral("file")).toObject();
+    const QString serverPath = fo.value(QStringLiteral("path")).toString();
+    const QString fileName = fo.value(QStringLiteral("filename")).toString();
+    const QString relUrl = fo.value(QStringLiteral("url")).toString();
+    const double durS = fo.value(QStringLiteral("duration_s")).toDouble(obj.value(QStringLiteral("duration_s")).toDouble(0.0));
+    const double rtf = obj.value(QStringLiteral("rtf")).toDouble(0.0);
+    const int sr = fo.value(QStringLiteral("sample_rate")).toInt(obj.value(QStringLiteral("sample_rate")).toInt(24000));
+    const QString seedStr = QString::number(obj.value(QStringLiteral("seed")).toInteger(-1));
+    const bool cached = obj.value(QStringLiteral("prompt_cached")).toBool(false);
+
+    QString metaStr = QStringLiteral("%1 · %2s · RTF %3 · %4kHz")
+        .arg(modeLabel)
+        .arg(QString::number(durS, 'f', 1))
+        .arg(QString::number(rtf, 'f', 2))
+        .arg(sr / 1000);
+    if (cached) metaStr += QStringLiteral(" · cache");
+
+    m_lastVoiceRemotePath = serverPath;
+    m_lastVoiceText = spokenText;
+    if (!instruct.isEmpty()) m_lastVoiceInstruct = instruct;
+    m_lastVoiceLanguage = language;
+
+    if (!serverPath.isEmpty() && QFileInfo::exists(serverPath)) {
+        finalizeVoiceOutput(serverPath, serverPath, seedStr, metaStr, modeLabel);
+        return;
+    }
+    if (!relUrl.isEmpty()) {
+        downloadVoiceRemote(relUrl, fileName, seedStr, metaStr, modeLabel);
+        return;
+    }
+    finishJob(false, QStringLiteral("Áudio de voz não localizado"), QStringLiteral("Servidor não retornou caminho ou URL do WAV."));
+}
+
+void StudioController::downloadVoiceRemote(const QString& relOrAbsUrl, const QString& filename,
+                                           const QString& seedStr, const QString& metaSummary,
+                                           const QString& modeLabel)
+{
+    const QString fullUrl = relOrAbsUrl.startsWith(QStringLiteral("http"))
+        ? relOrAbsUrl
+        : (m_activeEndpoint + relOrAbsUrl);
+    m_jobProgress = 0.85;
+    m_jobStatusText = QStringLiteral("Baixando áudio de voz do servidor...");
+    emit jobChanged();
+
+    QNetworkRequest req((QUrl(fullUrl)));
+    req.setTransferTimeout(60000);
+    m_activeReply = m_nam.get(req);
+    connect(m_activeReply, &QNetworkReply::finished, this, [this, reply = m_activeReply.data(), filename, seedStr, metaSummary, modeLabel]() {
+        if (!reply) return;
+        reply->deleteLater();
+        if (!m_busy) return;
+        if (reply->error() != QNetworkReply::NoError) {
+            finishJob(false, QStringLiteral("Falha no download de voz"), reply->errorString());
+            return;
+        }
+        const QByteArray bytes = reply->readAll();
+        if (bytes.isEmpty()) {
+            finishJob(false, QStringLiteral("WAV de voz vazio"), QStringLiteral("Servidor devolveu 0 bytes."));
+            return;
+        }
+        const QString dir = outputDirFor(QStringLiteral("voz"));
+        QString fname = filename.trimmed();
+        if (fname.isEmpty()) {
+            fname = QStringLiteral("voz_%1.wav").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz")));
+        }
+        const QString outPath = dir + QLatin1Char('/') + fname;
+        QFile f(outPath);
+        if (!f.open(QIODevice::WriteOnly)) {
+            finishJob(false, QStringLiteral("Erro ao salvar WAV de voz"), outPath);
+            return;
+        }
+        f.write(bytes);
+        f.close();
+        finalizeVoiceOutput(outPath, m_lastVoiceRemotePath, seedStr, metaSummary, modeLabel);
+    });
+}
+
+void StudioController::finalizeVoiceOutput(const QString& localPath, const QString& remotePath,
+                                           const QString& seedStr, const QString& metaSummary,
+                                           const QString& modeLabel)
+{
+    m_lastVoicePath = localPath;
+    if (!remotePath.isEmpty()) m_lastVoiceRemotePath = remotePath;
+    if (!seedStr.isEmpty()) m_lastSeedUsed = seedStr;
+    m_lastMetaText = metaSummary;
+    refreshHistory();
+    emit outputReady(QStringLiteral("voz"), localPath);
+    finishJob(true, QStringLiteral("Voz (%1) concluída!").arg(modeLabel));
+}
+
 void StudioController::pollSdJob()
 {
     if (m_activeJobId.isEmpty()) return;
@@ -1030,7 +1499,11 @@ void StudioController::cancelActiveJob()
         m_activeReply->abort();
         m_activeReply.clear();
     }
-    if (!m_activeJobId.isEmpty() && m_activeJobKind != QStringLiteral("music") && m_activeJobKind != QStringLiteral("sfx")) {
+    if (!m_activeJobId.isEmpty()
+        && m_activeJobKind != QStringLiteral("music")
+        && m_activeJobKind != QStringLiteral("sfx")
+        && m_activeJobKind != QStringLiteral("voice_design")
+        && m_activeJobKind != QStringLiteral("voice_clone")) {
         QNetworkRequest req((QUrl(m_activeEndpoint + QStringLiteral("/sdcpp/v1/jobs/") + m_activeJobId + QStringLiteral("/cancel"))));
         m_nam.post(req, QByteArray());
     }
@@ -1148,10 +1621,18 @@ QString StudioController::defaultPrefsJson() const
     sfx.insert(QStringLiteral("trimSilence"), true);
     sfx.insert(QStringLiteral("seed"), -1);
 
+    QJsonObject voice;
+    voice.insert(QStringLiteral("mode"), QStringLiteral("design"));
+    voice.insert(QStringLiteral("language"), m_settings ? m_settings->voiceDefaultLanguage() : QStringLiteral("Portuguese"));
+    voice.insert(QStringLiteral("sampleRate"), m_settings ? m_settings->voiceDefaultSampleRate() : 48000);
+    voice.insert(QStringLiteral("xVectorOnly"), false);
+    voice.insert(QStringLiteral("seed"), -1);
+
     o.insert(QStringLiteral("image"), img);
     o.insert(QStringLiteral("video"), vid);
     o.insert(QStringLiteral("music"), mus);
     o.insert(QStringLiteral("sfx"), sfx);
+    o.insert(QStringLiteral("voice"), voice);
     return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
 }
 

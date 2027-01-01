@@ -54,6 +54,10 @@ class AppSettings : public QObject {
     Q_PROPERTY(QString studioVideoOutDir READ studioVideoOutDir WRITE setStudioVideoOutDir NOTIFY settingsChanged)
     Q_PROPERTY(QString studioMusicOutDir READ studioMusicOutDir WRITE setStudioMusicOutDir NOTIFY settingsChanged)
     Q_PROPERTY(QString studioSfxOutDir READ studioSfxOutDir WRITE setStudioSfxOutDir NOTIFY settingsChanged)
+    Q_PROPERTY(QString studioVoiceOutDir READ studioVoiceOutDir WRITE setStudioVoiceOutDir NOTIFY settingsChanged)
+    Q_PROPERTY(QString voiceApiUrl READ voiceApiUrl WRITE setVoiceApiUrl NOTIFY settingsChanged)
+    Q_PROPERTY(QString voiceDefaultLanguage READ voiceDefaultLanguage WRITE setVoiceDefaultLanguage NOTIFY settingsChanged)
+    Q_PROPERTY(int voiceDefaultSampleRate READ voiceDefaultSampleRate WRITE setVoiceDefaultSampleRate NOTIFY settingsChanged)
 
     // Sampling & Chat defaults
     Q_PROPERTY(double temperature READ temperature WRITE setTemperature NOTIFY settingsChanged)
@@ -208,6 +212,14 @@ public:
     void setStudioMusicOutDir(const QString& v);
     QString studioSfxOutDir() const;
     void setStudioSfxOutDir(const QString& v);
+    QString studioVoiceOutDir() const;
+    void setStudioVoiceOutDir(const QString& v);
+    QString voiceApiUrl() const { return m_voiceApiUrl; }
+    void setVoiceApiUrl(const QString& v);
+    QString voiceDefaultLanguage() const { return m_voiceDefaultLanguage; }
+    void setVoiceDefaultLanguage(const QString& v);
+    int voiceDefaultSampleRate() const { return m_voiceDefaultSampleRate; }
+    void setVoiceDefaultSampleRate(int v);
     Q_INVOKABLE void resetStudioOutDir(const QString& kind);
 
     double temperature() const { return m_temperature; }
@@ -342,6 +354,10 @@ private:
     QString m_studioVideoOutDir;
     QString m_studioMusicOutDir;
     QString m_studioSfxOutDir;
+    QString m_studioVoiceOutDir;
+    QString m_voiceApiUrl;
+    QString m_voiceDefaultLanguage = QStringLiteral("Portuguese");
+    int m_voiceDefaultSampleRate = 48000;
 
     double m_temperature = 0.60;
     double m_topP = 0.90;

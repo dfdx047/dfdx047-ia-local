@@ -1388,6 +1388,15 @@ void AppController::pollQwenSwitchReady()
         ? QStringLiteral("Muse Glimmer 1.5")
         : QStringLiteral("Qwen4");
 
+    const QString hubErr = m_hub->lastError().trimmed();
+    if (m_qwenSwitchTicks >= 2 && !hubErr.isEmpty() && !m_hub->switching()
+        && (activeEng.isEmpty() || activeEng == QStringLiteral("offline"))) {
+        cancelQwenAutoSwitch();
+        m_lastError = QStringLiteral("Falha ao iniciar %1: %2").arg(targetLabel, hubErr);
+        emit errorChanged();
+        return;
+    }
+
     if (engineMatches && m_hub->activeHealthy()) {
         if (m_switchModelsReady) {
             const int64_t msgId = m_pendingSwitchUserMsgId;

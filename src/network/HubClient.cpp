@@ -76,9 +76,29 @@ QString HubClient::resolvedToken() const
 
 QString HubClient::endpointForEngine(const QString& engine) const
 {
+    if (engine == QStringLiteral("voz") || engine == QStringLiteral("voice")) {
+        if (m_settings) {
+            QString custom = m_settings->voiceApiUrl().trimmed();
+            if (!custom.isEmpty()) {
+                while (custom.endsWith(QLatin1Char('/'))) custom.chop(1);
+                return custom;
+            }
+        }
+    }
     const QUrl hub(baseUrl());
     const QString scheme = hub.scheme().isEmpty() ? QStringLiteral("http") : hub.scheme();
-    const QString host = hub.host().isEmpty() ? QStringLiteral("127.0.0.1") : hub.host();
+    QString host = hub.host().isEmpty() ? QStringLiteral("127.0.0.1") : hub.host();
+    if ((engine == QStringLiteral("voz") || engine == QStringLiteral("voice"))
+        && m_settings && m_settings->isRemote()
+        && (host == QStringLiteral("127.0.0.1") || host == QStringLiteral("localhost"))) {
+        const QString rawRemote = m_settings->serverHost().trimmed();
+        if (!rawRemote.isEmpty()) {
+            const QUrl ru(rawRemote.contains(QStringLiteral("://")) ? rawRemote : (QStringLiteral("http://") + rawRemote));
+            if (!ru.host().isEmpty()) {
+                host = ru.host();
+            }
+        }
+    }
     int port = 8080;
     if (engine == QStringLiteral("image") || engine == QStringLiteral("video")) {
         port = 8081;
@@ -86,6 +106,8 @@ QString HubClient::endpointForEngine(const QString& engine) const
         port = 8001;
     } else if (engine == QStringLiteral("sfx")) {
         port = 8002;
+    } else if (engine == QStringLiteral("voz") || engine == QStringLiteral("voice")) {
+        port = 8003;
     }
     return QStringLiteral("%1://%2:%3").arg(scheme, host).arg(port);
 }
@@ -121,6 +143,7 @@ QString HubClient::activeLabel() const
     if (m_activeEngine == QStringLiteral("video")) return QStringLiteral("Wan 2.2");
     if (m_activeEngine == QStringLiteral("music")) return QStringLiteral("ACE-Step XL");
     if (m_activeEngine == QStringLiteral("sfx")) return QStringLiteral("MOSS SFX");
+    if (m_activeEngine == QStringLiteral("voz") || m_activeEngine == QStringLiteral("voice")) return QStringLiteral("Qwen3-TTS");
     return QStringLiteral("Offline");
 }
 

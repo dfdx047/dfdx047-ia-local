@@ -1,0 +1,98 @@
+#!/bin/bash
+set -euo pipefail
+
+BASE_DIR="/mnt/jogos/IA Local"
+VOZ_DIR="${BASE_DIR}/voz"
+VENV_BIN="${VOZ_DIR}/.venv/bin"
+SERVER_SCRIPT="${VOZ_DIR}/server.py"
+LOG_FILE="${BASE_DIR}/cache/ia-voz.log"
+STATE_FILE="${BASE_DIR}/configs/active_engine.json"
+
+PROFILE="qwen3-tts"
+HOST="${VOZ_API_HOST:-0.0.0.0}"
+PORT="${VOZ_API_PORT:-8003}"
+SKIP_STOP=0
+
+for arg in "$@"; do
+  case "${arg}" in
+    qwen3-tts|qwen3|voz|voice) PROFILE="qwen3-tts" ;;
+    --skip-stop) SKIP_STOP=1 ;;
+    -h|--help)
+      cat <<'EOF'
+Uso: ia-voz [qwen3-tts] [PORTA] [--skip-stop]
+  Motor isolado de Voz & Clonagem: Qwen3-TTS 1.7B (VoiceDesign + Base 3s+, Apache 2.0)
+  PORTA         Porta HTTP da API local (padrão: 8003)
+  --skip-stop   Não executa ia-stop novamente (usado pelo dfdx047-hub)
+EOF
+      exit 0
+      ;;
+    *)
+      if [[ "${arg}" =~ ^[0-9]+$ ]]; then
+        PORT="${arg}"
+      else
+        echo "[ia-voz] Argumento desconhecido: ${arg}" >&2
+        exit 1
+      fi
+      ;;
+  esac
+done
+
+if [ ! -f "${SERVER_SCRIPT}" ]; then
+  echo "[ia-voz] ERRO: servidor não encontrado em ${SERVER_SCRIPT}." >&2
+  exit 1
+fi
+
+if [ ! -x "${VENV_BIN}/python" ]; then
+  echo "[ia-voz] ERRO: venv isolado não encontrado em ${VOZ_DIR}/.venv." >&2
+  exit 1
+fi
+
+mkdir -p "${BASE_DIR}/cache/hf" "${VOZ_DIR}"/{voices,outputs,logs} \
+  "${VOZ_DIR}/cache"/{uv,uv-python,pip,torch,tmp,triton,inductor,xdg} \
+  "${BASE_DIR}/exports/voz"
+
+export HF_HOME="${BASE_DIR}/cache/hf"
+export HUGGINGFACE_HUB_CACHE="${BASE_DIR}/cache/hf/hub"
+export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
+export TRANSFORMERS_OFFLINE="${TRANSFORMERS_OFFLINE:-1}"
+export UV_CACHE_DIR="${VOZ_DIR}/cache/uv"
+export UV_PYTHON_INSTALL_DIR="${VOZ_DIR}/cache/uv-python"
+export PIP_CACHE_DIR="${VOZ_DIR}/cache/pip"
+export TORCH_HOME="${VOZ_DIR}/cache/torch"
+export XDG_CACHE_HOME="${VOZ_DIR}/cache/xdg"
+export TMPDIR="${VOZ_DIR}/cache/tmp"
+export TRITON_CACHE_DIR="${VOZ_DIR}/cache/triton"
+export TORCHINDUCTOR_CACHE_DIR="${VOZ_DIR}/cache/inductor"
+export PYTORCH_ALLOC_CONF="${PYTORCH_ALLOC_CONF:-expandable_segments:True}"
+
+export VOZ_VOICES_DIR="${VOZ_DIR}/voices"
+export VOZ_DEFAULT_OUTPUT_DIR="${VOZ_DIR}/outputs"
+export VOZ_API_HOST="${HOST}"
+export VOZ_API_PORT="${PORT}"
+
+if [ "${SKIP_STOP}" -eq 0 ]; then
+  "${BASE_DIR}/scripts/ia-stop"
+fi
+
+mkdir -p "$(dirname "${STATE_FILE}")"
+cat > "${STATE_FILE}" <<EOF
+{"engine":"voz","profile":"${PROFILE}","port":${PORT},"updated_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+EOF
+
+ATTN_BACKEND="${VOZ_ATTN_IMPL:-sdpa}"
+if [ -z "${VOZ_ATTN_IMPL:-}" ] && "${VENV_BIN}/python" -c "import flash_attn" >/dev/null 2>&1; then
+  ATTN_BACKEND="flash_attention_2"
+fi
+
+echo "============================================================"
+echo "  Motor ativo   : Qwen3-TTS 1.7B (VoiceDesign + Base Clone, Apache 2.0)"
+echo "  Modelos HF    : Qwen3-TTS-12Hz-1.7B-VoiceDesign | Base | Tokenizer-12Hz"
+echo "  Cache HF      : ${HF_HOME}"
+echo "  Atenção/DType : ${ATTN_BACKEND} | bfloat16 (RTX 4080 SUPER sm_89)"
+echo "  Benchmark     : VoiceDesign RTF 0.68 (load 1.0s) | Base Clone RTF 0.65 (swap 1.6s) | ~4.1 GiB VRAM"
+echo "  API REST      : http://127.0.0.1:${PORT} (LAN: 0.0.0.0:${PORT})"
+echo "  Biblioteca    : ${VOZ_VOICES_DIR}"
+echo "  Log           : ${LOG_FILE}"
+echo "============================================================"
+
+exec "${VENV_BIN}/python" "${SERVER_SCRIPT}"

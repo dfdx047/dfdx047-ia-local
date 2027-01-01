@@ -94,7 +94,8 @@ Popup {
                               : (modelData.engine === "glimmer" ? "sparkles"
                               : (modelData.engine === "image" ? "image"
                               : (modelData.engine === "video" ? "video"
-                              : (modelData.engine === "sfx" ? "waveform" : "mic"))))
+                              : (modelData.engine === "sfx" ? "waveform"
+                              : (modelData.engine === "voz" ? "volume-2" : "mic")))))
                         size: Theme.iconSm
                         color: engRow.isCurrent ? Theme.accentText : Theme.textSecondary
                     }

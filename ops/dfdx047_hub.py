@@ -11,6 +11,7 @@ import json
 import os
 import secrets
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -33,8 +34,64 @@ BIND_PORT = int(os.environ.get("DFDX_HUB_PORT", "8079"))
 
 _SWITCH_LOCK = threading.Lock()
 _UPDATE_LOCK = threading.Lock()
+_PROC_LOCK = threading.Lock()
 _STATUS_STATE: dict[str, Any] = {"switching": False, "last_error": "", "last_action": ""}
+_LAUNCH_TRACK: dict[str, Any] = {
+    "gen": 0,
+    "proc": None,
+    "engine": "",
+    "profile": "",
+    "port": 0,
+    "log_path": None,
+}
 _UPDATE_JOB: dict[str, Any] = {"running": False, "target": "", "exit_code": None, "started_at": ""}
+
+
+def extract_error_from_log(log_path: Path | None) -> str:
+    if log_path is None or not log_path.exists():
+        return ""
+    tail = tail_file(log_path, 16384)
+    if not tail:
+        return ""
+    # Limit inspection to the most recent launch section to avoid stale errors
+    marker = "[dfdx047-hub] Starting "
+    idx = tail.rfind(marker)
+    if idx != -1:
+        tail = tail[idx:]
+    lines = [ln.strip() for ln in tail.splitlines() if ln.strip()]
+    patterns = (
+        "[server] error:",
+        "basalt: error:",
+        "basalt error:",
+        "erro:",
+        "error:",
+        "traceback (most recent call last):",
+        "cuda out of memory",
+        "address already in use",
+        "out of memory",
+        "ram ran out loading",
+        "lower --max-context",
+    )
+    for ln in reversed(lines):
+        low = ln.lower()
+        if "userwarning:" in low or "futurewarning:" in low or "deprecationwarning:" in low:
+            continue
+        if any(p in low for p in patterns):
+            if ln.startswith("[server] error:"):
+                ln = ln[len("[server] error:"):].strip()
+            return ln[:260]
+    return ""
+
+
+def write_active_state(engine: str, profile: str, port: int) -> None:
+    try:
+        CONFIGS_DIR.mkdir(parents=True, exist_ok=True)
+        ACTIVE_FILE.write_text(
+            json.dumps({"engine": engine, "profile": profile, "port": port, "updated_at": now_iso()}) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
 
 
 def now_iso() -> str:
@@ -143,6 +200,18 @@ def catalog_entries() -> list[dict[str, Any]]:
             "license": "Apache 2.0",
             "description": "DiT 1.3B + DAC 48 kHz + Qwen3-1.7B · Até 30 s",
             "installed": (sfx_m / "MOSS-SoundEffect-v2.0" / "model_index.json").exists(),
+        },
+        {
+            "engine": "voz",
+            "profile": "qwen3-tts",
+            "name": "Voz · Qwen3-TTS 1.7B",
+            "category": "Voz & Clonagem (PT-BR)",
+            "port": 8003,
+            "vram_est_gb": 4.2,
+            "license": "Apache 2.0",
+            "description": "VoiceDesign + Base Clone (3s+) · 24/48 kHz · Apache 2.0",
+            "installed": (BASE_DIR / "voz" / "server.py").exists()
+                         and (BASE_DIR / "voz" / ".venv" / "bin" / "python").exists(),
         },
     ]
 
@@ -277,10 +346,33 @@ def detect_runtime_status() -> dict[str, Any]:
         healthy = bool(ok and d.get("loaded", False))
         loading = bool(ok and d.get("loading", False)) or (not ok)
         detail = d
+    elif proc_running(r"voz/server\.py", exact=False):
+        engine = "voz"
+        profile = "qwen3-tts"
+        port = 8003
+        ok, d = http_probe("http://127.0.0.1:8003/health")
+        healthy = bool(ok and d.get("ok", False))
+        loading = bool(ok and d.get("loading", False)) or (not ok)
+        detail = d
     else:
-        engine = "offline"
-        profile = ""
-        port = 0
+        with _PROC_LOCK:
+            tr_proc = _LAUNCH_TRACK["proc"]
+            tr_eng = _LAUNCH_TRACK["engine"]
+            tr_prof = _LAUNCH_TRACK["profile"]
+            tr_port = _LAUNCH_TRACK["port"]
+        if tr_proc is not None and tr_proc.poll() is None and tr_eng:
+            engine = tr_eng
+            profile = tr_prof
+            port = int(tr_port or 0)
+            healthy = False
+            loading = True
+        else:
+            engine = "offline"
+            profile = ""
+            port = 0
+
+    if healthy and _STATUS_STATE["last_error"]:
+        _STATUS_STATE["last_error"] = ""
 
     return {
         "engine": engine,
@@ -301,12 +393,12 @@ def detect_runtime_status() -> dict[str, Any]:
 def launch_engine(engine: str, profile: str) -> tuple[bool, str, int]:
     if engine == "qwen4":
         profile = profile or "qwen4-256k"
-        cmd = [str(SCRIPTS_DIR / "ia-qwen4"), "8080", "--no-watch"]
+        cmd = [str(SCRIPTS_DIR / "ia-qwen4"), "8080", "--no-watch", "--skip-stop"]
         log_path = BASE_DIR / "cache" / "ia-qwen4.log"
         port = 8080
     elif engine == "glimmer":
         profile = profile or "glimmer-256k"
-        cmd = [str(SCRIPTS_DIR / "ia-glimmer"), "8080", "--no-watch"]
+        cmd = [str(SCRIPTS_DIR / "ia-glimmer"), "8080", "--no-watch", "--skip-stop"]
         log_path = BASE_DIR / "cache" / "ia-glimmer.log"
         port = 8080
     elif engine == "image":
@@ -325,9 +417,15 @@ def launch_engine(engine: str, profile: str) -> tuple[bool, str, int]:
         port = 8001
     elif engine == "sfx":
         prof = "moss-sfx-v2"
-        cmd = [str(SCRIPTS_DIR / "ia-sfx"), prof]
+        cmd = [str(SCRIPTS_DIR / "ia-sfx"), prof, "--skip-stop"]
         log_path = BASE_DIR / "sfx" / "logs" / "sfx-api.log"
         port = 8002
+    elif engine in ("voz", "voice"):
+        engine = "voz"
+        prof = "qwen3-tts"
+        cmd = [str(SCRIPTS_DIR / "ia-voz"), prof, "--skip-stop"]
+        log_path = BASE_DIR / "cache" / "ia-voz.log"
+        port = 8003
     else:
         return False, f"Motor inválido: {engine}", 0
 
@@ -340,19 +438,23 @@ def launch_engine(engine: str, profile: str) -> tuple[bool, str, int]:
         _STATUS_STATE["switching"] = True
         _STATUS_STATE["last_error"] = ""
         _STATUS_STATE["last_action"] = f"switching->{engine}:{profile}"
+    with _PROC_LOCK:
+        _LAUNCH_TRACK["gen"] += 1
+        gen = _LAUNCH_TRACK["gen"]
+        _LAUNCH_TRACK["proc"] = None
+        _LAUNCH_TRACK["engine"] = ""
+        _LAUNCH_TRACK["profile"] = ""
+        _LAUNCH_TRACK["port"] = 0
+        _LAUNCH_TRACK["log_path"] = None
 
     try:
         # Run ia-stop synchronously first so VRAM is definitely free
         subprocess.run([str(SCRIPTS_DIR / "ia-stop")], capture_output=True, text=True, timeout=30)
-        CONFIGS_DIR.mkdir(parents=True, exist_ok=True)
-        ACTIVE_FILE.write_text(
-            json.dumps({"engine": engine, "profile": profile, "port": port, "updated_at": now_iso()}) + "\n",
-            encoding="utf-8",
-        )
+        write_active_state(engine, profile, port)
         with open(log_path, "wb") as lf:
             lf.write(f"[dfdx047-hub] Starting {' '.join(cmd)} at {now_iso()}\n".encode("utf-8"))
         lf_app = open(log_path, "ab", buffering=0)
-        subprocess.Popen(
+        proc = subprocess.Popen(
             cmd,
             stdout=lf_app,
             stderr=subprocess.STDOUT,
@@ -361,6 +463,40 @@ def launch_engine(engine: str, profile: str) -> tuple[bool, str, int]:
             close_fds=True,
         )
         lf_app.close()
+        with _PROC_LOCK:
+            _LAUNCH_TRACK["proc"] = proc
+            _LAUNCH_TRACK["engine"] = engine
+            _LAUNCH_TRACK["profile"] = profile
+            _LAUNCH_TRACK["port"] = port
+            _LAUNCH_TRACK["log_path"] = log_path
+
+        def _watch_proc(watch_gen: int, watch_proc: subprocess.Popen, watch_eng: str, watch_log: Path) -> None:
+            try:
+                rc = watch_proc.wait()
+            except Exception:
+                return
+            time.sleep(0.15)
+            with _PROC_LOCK:
+                if _LAUNCH_TRACK["gen"] != watch_gen:
+                    return
+                _LAUNCH_TRACK["proc"] = None
+            err_msg = extract_error_from_log(watch_log)
+            graceful_stop = rc in (0, -signal.SIGTERM, -signal.SIGINT, 143, 130)
+            if err_msg:
+                _STATUS_STATE["last_error"] = err_msg
+                _STATUS_STATE["last_action"] = f"failed->{watch_eng}"
+            elif graceful_stop:
+                _STATUS_STATE["last_error"] = ""
+                _STATUS_STATE["last_action"] = f"stopped->{watch_eng}"
+            elif rc == -signal.SIGKILL or rc == 137:
+                _STATUS_STATE["last_error"] = f"Motor {watch_eng} foi encerrado abruptamente (SIGKILL/OOM, código {rc}). Verifique {watch_log.name}."
+                _STATUS_STATE["last_action"] = f"failed->{watch_eng}"
+            else:
+                _STATUS_STATE["last_error"] = f"Motor {watch_eng} encerrou com erro (código {rc}). Verifique {watch_log.name}."
+                _STATUS_STATE["last_action"] = f"failed->{watch_eng}"
+            write_active_state("offline", "", 0)
+
+        threading.Thread(target=_watch_proc, args=(gen, proc, engine, log_path), daemon=True).start()
         return True, f"Iniciando {engine} ({profile}) na porta {port}", port
     except Exception as exc:
         _STATUS_STATE["last_error"] = str(exc)
@@ -376,6 +512,8 @@ def wait_until_ready(engine: str, timeout_s: int = 90) -> bool:
         st = detect_runtime_status()
         if st["engine"] == engine and st["healthy"]:
             return True
+        if st["last_error"] and st["engine"] == "offline" and not st["switching"]:
+            return False
         time.sleep(1.0)
     return False
 
@@ -442,7 +580,10 @@ class HubHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Hub-Token")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _check_auth(self) -> bool:
         auth = self.headers.get("Authorization", "")
@@ -474,7 +615,7 @@ class HubHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
         if path == "/api/ping":
-            self._send_json(200, {"ok": True, "service": "dfdx047-hub", "version": "1.4.0"})
+            self._send_json(200, {"ok": True, "service": "dfdx047-hub", "version": "1.5.0"})
             return
         if not self._check_auth():
             return
@@ -502,8 +643,13 @@ class HubHandler(BaseHTTPRequestHandler):
         body = self._read_json_body()
 
         if path == "/api/stop":
+            with _PROC_LOCK:
+                _LAUNCH_TRACK["gen"] += 1
+                _LAUNCH_TRACK["proc"] = None
+                _LAUNCH_TRACK["engine"] = ""
             with _SWITCH_LOCK:
                 _STATUS_STATE["switching"] = True
+                _STATUS_STATE["last_error"] = ""
                 _STATUS_STATE["last_action"] = "stop"
             try:
                 subprocess.run([str(SCRIPTS_DIR / "ia-stop")], capture_output=True, text=True, timeout=30)
@@ -518,6 +664,11 @@ class HubHandler(BaseHTTPRequestHandler):
             wait = bool(body.get("wait", False))
             wait_timeout = int(body.get("timeout", 90) or 90)
             if engine == "offline":
+                with _PROC_LOCK:
+                    _LAUNCH_TRACK["gen"] += 1
+                    _LAUNCH_TRACK["proc"] = None
+                    _LAUNCH_TRACK["engine"] = ""
+                _STATUS_STATE["last_error"] = ""
                 subprocess.run([str(SCRIPTS_DIR / "ia-stop")], capture_output=True, text=True, timeout=30)
                 self._send_json(200, {"ok": True, "status": detect_runtime_status()})
                 return

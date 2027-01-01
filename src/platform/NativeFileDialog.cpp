@@ -86,6 +86,33 @@ QString NativeFileDialog::openImageFile(const QString& title, const QString& sta
         QStringLiteral("Imagens (*.png *.jpg *.jpeg *.webp);;Todos os arquivos (*)"));
 }
 
+QString NativeFileDialog::openAudioFile(const QString& title, const QString& startDir) const
+{
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen")) return QString();
+    const QString dir = defaultStartDir(startDir);
+
+#ifdef Q_OS_LINUX
+    if (shouldUseKdialogFallback()) {
+        QProcess p;
+        p.start(QStringLiteral("kdialog"), {
+            QStringLiteral("--title"), title,
+            QStringLiteral("--getopenfilename"), dir,
+            QStringLiteral("Áudio (*.wav *.mp3 *.flac *.ogg *.m4a)")
+        });
+        if (p.waitForFinished(-1) && p.exitCode() == 0) {
+            return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+        }
+        return QString();
+    }
+#endif
+
+    return QFileDialog::getOpenFileName(
+        nullptr,
+        title,
+        dir,
+        QStringLiteral("Áudio (*.wav *.mp3 *.flac *.ogg *.m4a);;Todos os arquivos (*)"));
+}
+
 QString NativeFileDialog::selectFolder(const QString& title, const QString& startDir) const
 {
     if (QGuiApplication::platformName() == QStringLiteral("offscreen")) return QString();

@@ -9,7 +9,7 @@ Item {
     objectName: "studioViewRoot"
     clip: true
 
-    // 0: Imagem & Thumbnail | 1: Vídeo | 2: Música | 3: Efeitos (SFX)
+    // 0: Imagem & Thumbnail | 1: Vídeo | 2: Música | 3: Efeitos (SFX) | 4: Voz (Qwen3-TTS)
     property int subTab: 0
     readonly property bool narrow: root.width < 820
 
@@ -18,6 +18,7 @@ Item {
     property bool vidAdvOpen: false
     property bool musAdvOpen: false
     property bool sfxAdvOpen: false
+    property bool voiceAdvOpen: false
 
     // Image & Thumbnail state
     property string imgMode: "generate" // generate | edit
@@ -83,13 +84,29 @@ Item {
     property int sfxSeed: -1
     property bool sfxLoop: false
 
+    // Voice state (Qwen3-TTS 1.7B · VoiceDesign + Base Clone)
+    property string voiceMode: "design" // design | clone
+    property string voiceText: ""
+    property string voiceInstruct: ""
+    property string voiceLanguage: settings.voiceDefaultLanguage || "Portuguese"
+    property int voiceSampleRate: settings.voiceDefaultSampleRate || 48000
+    property int voiceSeed: -1
+    property string voiceSelectedId: ""
+    property string voiceRefAudioPath: ""
+    property string voiceRefText: ""
+    property bool voiceXVectorOnly: false
+    property bool voiceLoop: false
+    property string voiceSaveName: ""
+    property string voiceSaveStatus: ""
+    property bool voiceSaveOk: true
+
     // Valid profiles per mode (z-image-turbo is NEVER listed in Edit mode)
     readonly property var currentImgProfiles: studio.imageProfilesForMode(root.imgMode)
 
-    readonly property string neededEngine: subTab === 0 ? "image" : (subTab === 1 ? "video" : (subTab === 2 ? "music" : "sfx"))
+    readonly property string neededEngine: subTab === 0 ? "image" : (subTab === 1 ? "video" : (subTab === 2 ? "music" : (subTab === 3 ? "sfx" : "voz")))
     readonly property string neededProfile: subTab === 0
                                             ? studio.normalizeImageProfileForMode(root.imgMode, root.imgProfile)
-                                            : (subTab === 1 ? "wan22" : (subTab === 2 ? "acestep-xl" : "moss-sfx-v2"))
+                                            : (subTab === 1 ? "wan22" : (subTab === 2 ? "acestep-xl" : (subTab === 3 ? "moss-sfx-v2" : "qwen3-tts")))
     readonly property bool engineReady: hubClient.activeEngine === neededEngine
                                         && (subTab !== 0 || hubClient.activeProfile === neededProfile)
                                         && hubClient.activeHealthy
@@ -168,6 +185,13 @@ Item {
                 sfxTrimSilence = (p.sfx.trimSilence !== undefined) ? p.sfx.trimSilence : true;
                 sfxSeed = (p.sfx.seed !== undefined) ? p.sfx.seed : -1;
             }
+            if (p.voice) {
+                voiceMode = p.voice.mode || "design";
+                voiceLanguage = p.voice.language || settings.voiceDefaultLanguage || "Portuguese";
+                voiceSampleRate = (p.voice.sampleRate !== undefined) ? p.voice.sampleRate : (settings.voiceDefaultSampleRate || 48000);
+                voiceXVectorOnly = (p.voice.xVectorOnly !== undefined) ? p.voice.xVectorOnly : false;
+                voiceSeed = (p.voice.seed !== undefined) ? p.voice.seed : -1;
+            }
         } catch (e) {}
     }
 
@@ -195,6 +219,10 @@ Item {
                 qualityPreset: sfxQuality, seconds: sfxSeconds, steps: sfxSteps,
                 cfgScale: sfxCfg, sigmaShift: sfxSigmaShift, batchSize: sfxBatch,
                 trimSilence: sfxTrimSilence, seed: sfxSeed
+            },
+            voice: {
+                mode: voiceMode, language: voiceLanguage, sampleRate: voiceSampleRate,
+                xVectorOnly: voiceXVectorOnly, seed: voiceSeed
             }
         };
         studio.savePrefsJson(JSON.stringify(obj));
@@ -259,6 +287,12 @@ Item {
             sfxQuality = defs.sfx.qualityPreset; sfxSeconds = defs.sfx.seconds; sfxSteps = defs.sfx.steps;
             sfxCfg = defs.sfx.cfgScale; sfxSigmaShift = defs.sfx.sigmaShift; sfxBatch = defs.sfx.batchSize;
             sfxTrimSilence = defs.sfx.trimSilence; sfxSeed = defs.sfx.seed;
+        } else if (subTab === 4 && defs.voice) {
+            voiceMode = defs.voice.mode || "design";
+            voiceLanguage = defs.voice.language || settings.voiceDefaultLanguage || "Portuguese";
+            voiceSampleRate = defs.voice.sampleRate || settings.voiceDefaultSampleRate || 48000;
+            voiceXVectorOnly = !!defs.voice.xVectorOnly;
+            voiceSeed = -1;
         }
         persistPrefs();
     }
@@ -279,7 +313,21 @@ Item {
         if (subTab === 0) return settings.studioImageOutDir;
         if (subTab === 1) return settings.studioVideoOutDir;
         if (subTab === 2) return settings.studioMusicOutDir;
-        return settings.studioSfxOutDir;
+        if (subTab === 3) return settings.studioSfxOutDir;
+        return settings.studioVoiceOutDir;
+    }
+
+    function selectSavedVoiceById(vid) {
+        root.voiceSelectedId = vid || "";
+        for (var i = 0; i < studio.savedVoices.length; ++i) {
+            var v = studio.savedVoices[i];
+            if (v.id === vid) {
+                root.voiceRefText = v.ref_text || "";
+                root.voiceRefAudioPath = "";
+                if (v.language) root.voiceLanguage = v.language;
+                break;
+            }
+        }
     }
 
     Component.onCompleted: {
@@ -288,6 +336,9 @@ Item {
         if (hubClient.activeEngine === "image" || hubClient.activeEngine === "video") {
             studio.refreshCapabilities();
         }
+        if (hubClient.activeEngine === "voz" && hubClient.activeHealthy) {
+            studio.refreshVoices();
+        }
     }
 
     Connections {
@@ -295,6 +346,23 @@ Item {
         function onStatusChanged() {
             if (hubClient.activeHealthy && (hubClient.activeEngine === "image" || hubClient.activeEngine === "video")) {
                 studio.refreshCapabilities();
+            }
+            if (hubClient.activeHealthy && hubClient.activeEngine === "voz" && root.subTab === 4) {
+                studio.refreshVoices();
+            }
+        }
+    }
+
+    Connections {
+        target: studio
+        function onVoiceSaved(ok, message, voiceId) {
+            root.voiceSaveOk = ok;
+            root.voiceSaveStatus = message;
+            if (ok && voiceId.length > 0) {
+                root.voiceSelectedId = voiceId;
+                root.voiceSaveName = "";
+                root.voiceRefText = studio.lastVoiceText || root.voiceRefText;
+                root.voiceRefAudioPath = "";
             }
         }
     }
@@ -323,10 +391,22 @@ Item {
         source: (root.subTab === 3 && studio.lastSfxPath.length > 0) ? ("file://" + studio.lastSfxPath) : ""
     }
 
+    // Embedded Voice Player (Qwen3-TTS)
+    MediaPlayer {
+        id: voicePlayer
+        loops: root.voiceLoop ? MediaPlayer.Infinite : 1
+        audioOutput: AudioOutput { id: voiceAudioOut; volume: voiceVolSlider.value }
+        source: (root.subTab === 4 && studio.lastVoicePath.length > 0) ? ("file://" + studio.lastVoicePath) : ""
+    }
+
     onSubTabChanged: {
         if (subTab !== 1 && videoPlayer.playbackState === MediaPlayer.PlayingState) videoPlayer.pause();
         if (subTab !== 2 && musicPlayer.playbackState === MediaPlayer.PlayingState) musicPlayer.pause();
         if (subTab !== 3 && sfxPlayer.playbackState === MediaPlayer.PlayingState) sfxPlayer.pause();
+        if (subTab !== 4 && voicePlayer.playbackState === MediaPlayer.PlayingState) voicePlayer.pause();
+        if (subTab === 4 && hubClient.activeEngine === "voz" && hubClient.activeHealthy) {
+            studio.refreshVoices();
+        }
     }
 
     ColumnLayout {
@@ -351,7 +431,7 @@ Item {
                     Layout.fillWidth: true
                 }
                 Label {
-                    text: "Imagem, Vídeo, Música Instrumental e Efeitos (SFX) · Uso comercial liberado (RTX 4080 SUPER)"
+                    text: "Imagem, Vídeo, Música, SFX e Voz (Qwen3-TTS) · Uso comercial liberado (RTX 4080 SUPER)"
                     color: Theme.textMuted
                     font.pixelSize: 11
                     elide: Text.ElideRight
@@ -375,7 +455,8 @@ Item {
                             { idx: 0, icon: "image",    label: "Imagem" },
                             { idx: 1, icon: "video",    label: "Vídeo" },
                             { idx: 2, icon: "mic",      label: "Música" },
-                            { idx: 3, icon: "waveform", label: "Efeitos (SFX)" }
+                            { idx: 3, icon: "waveform", label: "Efeitos (SFX)" },
+                            { idx: 4, icon: "volume-2", label: "Voz" }
                         ]
                         delegate: UiButton {
                             objectName: "studioSubTab_" + modelData.idx
@@ -420,15 +501,16 @@ Item {
                           : (hubClient.activeLoading || hubClient.switching
                              ? "Carregando motor (" + hubClient.activeLabel + ")..."
                              : "Motor atual: " + hubClient.activeLabel + " · Ao gerar, o app ativa automaticamente "
-                               + (root.subTab === 0 ? root.neededProfile : (root.subTab === 1 ? "Wan 2.2 TI2V-5B" : (root.subTab === 2 ? "ACE-Step 1.5 XL (4B)" : "MOSS-SoundEffect v2.0"))))
+                               + (root.subTab === 0 ? root.neededProfile : (root.subTab === 1 ? "Wan 2.2 TI2V-5B" : (root.subTab === 2 ? "ACE-Step 1.5 XL (4B)" : (root.subTab === 3 ? "MOSS-SoundEffect v2.0" : "Qwen3-TTS 1.7B")))))
                 }
                 UiButton {
+                    objectName: "studioBannerActivateBtn"
                     compact: true
                     variant: "accentOutline"
                     iconName: "zap"
                     enabled: hubClient.reachable && !hubClient.busy
                     text: root.subTab === 0 ? "Ativar Agora"
-                          : (root.subTab === 1 ? "Ativar Vídeo" : (root.subTab === 2 ? "Ativar Música XL" : "Ativar SFX"))
+                          : (root.subTab === 1 ? "Ativar Vídeo" : (root.subTab === 2 ? "Ativar Música XL" : (root.subTab === 3 ? "Ativar SFX" : "Ativar Voz")))
                     onClicked: hubClient.switchEngine(root.neededEngine, root.neededProfile)
                 }
             }
@@ -1217,6 +1299,256 @@ Item {
                             }
                         }
 
+                        // ==================== TAB 4: VOZ (QWEN3-TTS 1.7B) ====================
+                        ColumnLayout {
+                            objectName: "studioVoiceControls"
+                            visible: root.subTab === 4
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            // Mode Switcher: Criar Voz (VoiceDesign) vs Clonar Voz (Base)
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 6
+                                UiButton {
+                                    objectName: "voiceModeDesignBtn"
+                                    Layout.fillWidth: true; compact: true; iconName: "sparkles"
+                                    text: "Criar Voz (VoiceDesign)"
+                                    variant: root.voiceMode === "design" ? "primary" : "secondary"
+                                    onClicked: { root.voiceMode = "design"; root.persistPrefs(); }
+                                }
+                                UiButton {
+                                    objectName: "voiceModeCloneBtn"
+                                    Layout.fillWidth: true; compact: true; iconName: "copy"
+                                    text: "Clonar Voz (Base)"
+                                    variant: root.voiceMode === "clone" ? "primary" : "secondary"
+                                    onClicked: {
+                                        root.voiceMode = "clone";
+                                        root.persistPrefs();
+                                        if (hubClient.activeEngine === "voz" && hubClient.activeHealthy) {
+                                            studio.refreshVoices();
+                                        }
+                                    }
+                                }
+                            }
+
+                            // ---- VOICE DESIGN CONTROLS ----
+                            ColumnLayout {
+                                objectName: "voiceDesignPanel"
+                                visible: root.voiceMode === "design"
+                                Layout.fillWidth: true; spacing: 8
+
+                                Label { text: "Presets rápidos de voz:"; color: Theme.textSecondary; font.pixelSize: 11 }
+                                Flow {
+                                    Layout.fillWidth: true; spacing: 6
+                                    Repeater {
+                                        model: studio.voiceDesignPresets()
+                                        delegate: UiButton {
+                                            compact: true; variant: "secondary"; text: modelData.label
+                                            onClicked: {
+                                                root.voiceInstruct = modelData.instruct;
+                                                if (root.voiceText.trim().length === 0) {
+                                                    root.voiceText = modelData.sampleText;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Label { text: "Descrição da Voz (timbre, idade, gênero, ritmo, emoção):"; color: Theme.textSecondary; font.pixelSize: 12 }
+                                Rectangle {
+                                    Layout.fillWidth: true; Layout.preferredHeight: 82
+                                    radius: Theme.radiusSm; color: Theme.bgCode
+                                    border.color: voiceInstructEdit.activeFocus ? Theme.accentBorder : Theme.borderSubtle; border.width: 1
+                                    clip: true
+
+                                    Flickable {
+                                        id: voiceInstructFlick
+                                        anchors.fill: parent; anchors.margins: 2
+                                        contentWidth: width; contentHeight: Math.max(height, voiceInstructEdit.implicitHeight)
+                                        clip: true; boundsBehavior: Flickable.StopAtBounds
+                                        ScrollBar.vertical: StyledScrollBar {}
+                                        SmoothWheelHandler { flickable: voiceInstructFlick; stepPx: 70 }
+
+                                        TextArea {
+                                            id: voiceInstructEdit
+                                            objectName: "voiceInstructField"
+                                            width: voiceInstructFlick.width - 6
+                                            height: Math.max(voiceInstructFlick.height, implicitHeight)
+                                            placeholderText: "Ex.: Voz masculina grave e envolvente em português brasileiro, dicção clara, ritmo energético de narrador de YouTube..."
+                                            placeholderTextColor: Theme.textMuted
+                                            text: root.voiceInstruct; onTextChanged: root.voiceInstruct = text
+                                            color: Theme.textPrimary; wrapMode: TextEdit.Wrap; font.pixelSize: 12
+                                            background: Item {}
+                                        }
+                                    }
+                                }
+                            }
+
+                            // ---- VOICE CLONE CONTROLS ----
+                            ColumnLayout {
+                                objectName: "voiceClonePanel"
+                                visible: root.voiceMode === "clone"
+                                Layout.fillWidth: true; spacing: 8
+
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    Label { text: "Personagem / Voz salvo (" + studio.savedVoices.length + "):"; color: Theme.textSecondary; font.pixelSize: 12; Layout.fillWidth: true }
+                                    UiButton {
+                                        compact: true; variant: "ghost"; iconName: "refresh"; text: "Atualizar"
+                                        onClicked: studio.refreshVoices()
+                                    }
+                                    UiButton {
+                                        objectName: "voiceImportAudioBtn"
+                                        compact: true; variant: "secondary"; iconName: "upload"; text: "Importar áudio..."
+                                        onClicked: {
+                                            var f = nativeDialog.openAudioFile("Importar áudio de referência (.wav/.mp3)", settings.studioVoiceOutDir);
+                                            if (f.length > 0) {
+                                                root.voiceRefAudioPath = f;
+                                                root.voiceSelectedId = "";
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Flow {
+                                    visible: studio.savedVoices.length > 0
+                                    Layout.fillWidth: true; spacing: 6
+                                    Repeater {
+                                        model: studio.savedVoices
+                                        delegate: UiButton {
+                                            compact: true
+                                            iconName: "volume-2"
+                                            variant: root.voiceSelectedId === modelData.id ? "accentOutline" : "secondary"
+                                            text: modelData.name + " (" + Number(modelData.duration_s || 0).toFixed(1) + "s)"
+                                            onClicked: root.selectSavedVoiceById(modelData.id)
+                                        }
+                                    }
+                                }
+
+                                Label {
+                                    visible: studio.savedVoices.length === 0 && root.voiceRefAudioPath.length === 0
+                                    text: "Nenhum personagem salvo ainda. Crie uma voz em \"Criar Voz\" e clique em \"Salvar como Personagem\" ou importe um áudio de referência (>= 3s)."
+                                    color: Theme.textMuted; font.pixelSize: 11; wrapMode: Text.Wrap
+                                    Layout.fillWidth: true
+                                }
+
+                                Rectangle {
+                                    visible: root.voiceRefAudioPath.length > 0
+                                    Layout.fillWidth: true
+                                    implicitHeight: refAudioRow.implicitHeight + 10
+                                    radius: Theme.radiusXs; color: Theme.bgCode
+                                    border.color: Theme.accentBorder; border.width: 1
+                                    RowLayout {
+                                        id: refAudioRow
+                                        anchors.fill: parent; anchors.margins: 5; spacing: 6
+                                        AppIcon { name: "paperclip"; size: 12; color: Theme.accentText }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: "Áudio importado: " + nativeDialog.fileNameOf(root.voiceRefAudioPath)
+                                            color: Theme.textPrimary; font.pixelSize: 11; elide: Text.ElideMiddle
+                                        }
+                                        UiButton {
+                                            compact: true; variant: "ghost"; text: "Limpar"
+                                            onClicked: root.voiceRefAudioPath = ""
+                                        }
+                                    }
+                                }
+
+                                UiCheckBox {
+                                    objectName: "voiceXVectorOnlyBox"
+                                    Layout.fillWidth: true
+                                    text: "Modo rápido só embedding (dispensa transcrição ref_text)"
+                                    checked: root.voiceXVectorOnly
+                                    onToggled: { root.voiceXVectorOnly = checked; root.persistPrefs(); }
+                                }
+
+                                ColumnLayout {
+                                    visible: !root.voiceXVectorOnly
+                                    Layout.fillWidth: true; spacing: 4
+                                    Label { text: "Transcrição do áudio de referência (ref_text — melhora fidelidade):"; color: Theme.textSecondary; font.pixelSize: 11 }
+                                    UiTextField {
+                                        objectName: "voiceRefTextField"
+                                        Layout.fillWidth: true
+                                        placeholderText: "Texto exato falado no áudio de referência (preenchido automaticamente ao salvar personagem)..."
+                                        text: root.voiceRefText
+                                        onTextChanged: root.voiceRefText = text
+                                    }
+                                }
+                            }
+
+                            // ---- SHARED SPEECH TEXT ----
+                            Label { text: "Texto da Fala:"; color: Theme.textSecondary; font.pixelSize: 12 }
+                            Rectangle {
+                                Layout.fillWidth: true; Layout.preferredHeight: 112
+                                radius: Theme.radiusSm; color: Theme.bgCode
+                                border.color: voiceTextEdit.activeFocus ? Theme.accentBorder : Theme.borderSubtle; border.width: 1
+                                clip: true
+
+                                Flickable {
+                                    id: voiceTextFlick
+                                    anchors.fill: parent; anchors.margins: 2
+                                    contentWidth: width; contentHeight: Math.max(height, voiceTextEdit.implicitHeight)
+                                    clip: true; boundsBehavior: Flickable.StopAtBounds
+                                    ScrollBar.vertical: StyledScrollBar {}
+                                    SmoothWheelHandler { flickable: voiceTextFlick; stepPx: 70 }
+
+                                    TextArea {
+                                        id: voiceTextEdit
+                                        objectName: "voiceTextField"
+                                        width: voiceTextFlick.width - 6
+                                        height: Math.max(voiceTextFlick.height, implicitHeight)
+                                        placeholderText: "Digite a fala que o personagem vai narrar em Português (textos longos são divididos automaticamente por sentença)..."
+                                        placeholderTextColor: Theme.textMuted
+                                        text: root.voiceText; onTextChanged: root.voiceText = text
+                                        color: Theme.textPrimary; wrapMode: TextEdit.Wrap; font.pixelSize: 12
+                                        background: Item {}
+                                    }
+                                }
+                            }
+
+                            // Language + Sample Rate row
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 8
+                                Label { text: "Idioma:"; color: Theme.textSecondary; font.pixelSize: 11 }
+                                DarkComboBox {
+                                    objectName: "voiceLangCombo"
+                                    Layout.preferredWidth: 140
+                                    model: studio.voiceLanguages()
+                                    currentIndex: Math.max(0, model.indexOf(root.voiceLanguage))
+                                    onActivated: { root.voiceLanguage = currentText; root.persistPrefs(); }
+                                }
+                                Label { text: "Saída:"; color: Theme.textSecondary; font.pixelSize: 11 }
+                                UiButton {
+                                    Layout.fillWidth: true; compact: true; text: "48 kHz (DaVinci)"
+                                    variant: root.voiceSampleRate >= 44100 ? "accentOutline" : "secondary"
+                                    onClicked: { root.voiceSampleRate = 48000; root.persistPrefs(); }
+                                }
+                                UiButton {
+                                    Layout.fillWidth: true; compact: true; text: "24 kHz"
+                                    variant: root.voiceSampleRate < 44100 ? "accentOutline" : "secondary"
+                                    onClicked: { root.voiceSampleRate = 24000; root.persistPrefs(); }
+                                }
+                            }
+
+                            UiButton {
+                                objectName: "voiceAdvancedToggle"
+                                Layout.fillWidth: true; compact: true; variant: "ghost"
+                                iconName: root.voiceAdvOpen ? "chevron-down" : "chevron-right"
+                                text: "Ajustes Avançados"
+                                onClicked: root.voiceAdvOpen = !root.voiceAdvOpen
+                            }
+                            RowLayout {
+                                visible: root.voiceAdvOpen
+                                Layout.fillWidth: true; spacing: 8
+                                Label { text: "Seed (-1 aleatório):"; color: Theme.textSecondary; font.pixelSize: 11 }
+                                UiTextField {
+                                    Layout.preferredWidth: 110; text: String(root.voiceSeed)
+                                    onEditingFinished: { var v = parseInt(text); root.voiceSeed = isNaN(v) ? -1 : v; root.persistPrefs(); }
+                                }
+                                Item { Layout.fillWidth: true }
+                            }
+                        }
+
                         // Output Folder Selector Strip (shared cleanly across all 4 tabs)
                         Rectangle {
                             Layout.fillWidth: true
@@ -1243,14 +1575,15 @@ Item {
                                             if (root.subTab === 0) settings.studioImageOutDir = d;
                                             else if (root.subTab === 1) settings.studioVideoOutDir = d;
                                             else if (root.subTab === 2) settings.studioMusicOutDir = d;
-                                            else settings.studioSfxOutDir = d;
+                                            else if (root.subTab === 3) settings.studioSfxOutDir = d;
+                                            else settings.studioVoiceOutDir = d;
                                         }
                                     }
                                 }
                                 ToolButton {
                                     Layout.preferredWidth: 22; Layout.preferredHeight: 22
                                     ToolTip.visible: hovered; ToolTip.text: "Restaurar pasta padrão"
-                                    onClicked: settings.resetStudioOutDir(root.subTab === 0 ? "image" : (root.subTab === 1 ? "video" : (root.subTab === 2 ? "music" : "sfx")))
+                                    onClicked: settings.resetStudioOutDir(root.subTab === 0 ? "image" : (root.subTab === 1 ? "video" : (root.subTab === 2 ? "music" : (root.subTab === 3 ? "sfx" : "voz"))))
                                     contentItem: Item { AppIcon { anchors.centerIn: parent; name: "rotate-ccw"; size: 11; color: Theme.textMuted } }
                                     background: Rectangle { radius: 4; color: parent.hovered ? Theme.bgHover : "transparent" }
                                 }
@@ -1278,7 +1611,7 @@ Item {
                                 iconName: "sparkles"
                                 enabled: !studio.busy
                                 text: root.subTab === 0 ? (root.imgMode === "edit" ? "Editar Imagem" : "Gerar Imagem")
-                                      : (root.subTab === 1 ? "Gerar Vídeo" : (root.subTab === 2 ? "Gerar Música" : "Gerar SFX"))
+                                      : (root.subTab === 1 ? "Gerar Vídeo" : (root.subTab === 2 ? "Gerar Música" : (root.subTab === 3 ? "Gerar SFX" : (root.voiceMode === "clone" ? "Clonar Fala" : "Criar Voz"))))
                                 onClicked: {
                                     root.persistPrefs();
                                     if (root.subTab === 0) {
@@ -1307,12 +1640,31 @@ Item {
                                             steps: root.musSteps, guidanceScale: root.musGuidance,
                                             temperature: root.musTemp, seed: root.musSeed, audioFormat: root.musFormat
                                         });
-                                    } else {
+                                    } else if (root.subTab === 3) {
                                         studio.generateSfx({
                                             prompt: root.sfxPrompt, seconds: root.sfxSeconds,
                                             steps: root.sfxSteps, cfgScale: root.sfxCfg,
                                             sigmaShift: root.sfxSigmaShift, batchSize: root.sfxBatch,
                                             trimSilence: root.sfxTrimSilence, seed: root.sfxSeed
+                                        });
+                                    } else if (root.voiceMode === "clone") {
+                                        studio.generateVoiceClone({
+                                            text: root.voiceText,
+                                            voiceId: root.voiceSelectedId,
+                                            refAudioPath: root.voiceRefAudioPath,
+                                            refText: root.voiceRefText,
+                                            xVectorOnlyMode: root.voiceXVectorOnly,
+                                            language: root.voiceLanguage,
+                                            sampleRate: root.voiceSampleRate,
+                                            seed: root.voiceSeed
+                                        });
+                                    } else {
+                                        studio.generateVoiceDesign({
+                                            text: root.voiceText,
+                                            instruct: root.voiceInstruct,
+                                            language: root.voiceLanguage,
+                                            sampleRate: root.voiceSampleRate,
+                                            seed: root.voiceSeed
                                         });
                                     }
                                 }
@@ -1602,6 +1954,196 @@ Item {
 
                             Item { Layout.fillHeight: true }
                         }
+
+                        // TAB 4: Voice Player + 1-Click Save Character + Character Library
+                        Flickable {
+                            id: voiceRightFlick
+                            objectName: "studioVoicePlayerPanel"
+                            visible: root.subTab === 4
+                            anchors.fill: parent
+                            anchors.margins: 14
+                            contentWidth: width
+                            contentHeight: voiceRightCol.implicitHeight
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            ScrollBar.vertical: StyledScrollBar {}
+                            SmoothWheelHandler { flickable: voiceRightFlick; stepPx: 90 }
+
+                            ColumnLayout {
+                                id: voiceRightCol
+                                width: voiceRightFlick.width - 6
+                                spacing: 10
+
+                                AppIcon {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    name: "volume-2"
+                                    size: 32
+                                    color: studio.lastVoicePath.length > 0 ? Theme.accentText : Theme.textMuted
+                                }
+                                Label {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    Layout.fillWidth: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideMiddle
+                                    text: studio.lastVoicePath.length > 0
+                                          ? nativeDialog.fileNameOf(studio.lastVoicePath)
+                                          : "Suas narrações e vozes Qwen3-TTS (24/48 kHz WAV) aparecerão aqui"
+                                    color: Theme.textPrimary; font.pixelSize: 13; font.weight: Font.DemiBold
+                                }
+                                Label {
+                                    visible: studio.lastVoicePath.length > 0
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: "Qwen3-TTS 1.7B · WAV 24-bit PCM · Pronto p/ DaVinci Resolve"
+                                    color: Theme.textMuted; font.pixelSize: 11
+                                }
+
+                                RowLayout {
+                                    visible: studio.lastVoicePath.length > 0
+                                    Layout.fillWidth: true; spacing: 8
+                                    UiButton {
+                                        compact: true; variant: "primary"
+                                        iconName: voicePlayer.playbackState === MediaPlayer.PlayingState ? "stop" : "play"
+                                        text: voicePlayer.playbackState === MediaPlayer.PlayingState ? "Pausar" : "Play"
+                                        onClicked: {
+                                            if (voicePlayer.playbackState === MediaPlayer.PlayingState) voicePlayer.pause();
+                                            else voicePlayer.play();
+                                        }
+                                    }
+                                    Slider {
+                                        Layout.fillWidth: true
+                                        from: 0; to: Math.max(1, voicePlayer.duration)
+                                        value: voicePlayer.position
+                                        onMoved: voicePlayer.position = value
+                                    }
+                                    Label {
+                                        text: root.fmtClock(voicePlayer.position) + "/" + root.fmtClock(voicePlayer.duration)
+                                        color: Theme.textMuted; font.pixelSize: 10; font.family: Theme.fontMono
+                                    }
+                                    UiButton {
+                                        compact: true; text: "Loop"
+                                        variant: root.voiceLoop ? "accentOutline" : "ghost"
+                                        onClicked: root.voiceLoop = !root.voiceLoop
+                                    }
+                                    Slider { id: voiceVolSlider; Layout.preferredWidth: 56; from: 0; to: 1; value: 0.90 }
+                                }
+
+                                // 1-Click "Salvar como Personagem" Card (Design -> Save -> Clone flow)
+                                Rectangle {
+                                    objectName: "voiceSaveCharacterCard"
+                                    visible: studio.lastVoicePath.length > 0 || root.voiceRefAudioPath.length > 0
+                                    Layout.fillWidth: true
+                                    implicitHeight: saveCharCol.implicitHeight + 16
+                                    radius: Theme.radiusSm
+                                    color: Theme.bgElevated
+                                    border.color: Theme.accentBorder; border.width: 1
+
+                                    ColumnLayout {
+                                        id: saveCharCol
+                                        anchors.fill: parent; anchors.margins: 8; spacing: 6
+                                        Label {
+                                            text: "Salvar voz atual na Biblioteca de Personagens (para clonar todas as falas):"
+                                            color: Theme.textPrimary; font.pixelSize: 11; font.weight: Font.Medium
+                                            wrapMode: Text.Wrap; Layout.fillWidth: true
+                                        }
+                                        RowLayout {
+                                            Layout.fillWidth: true; spacing: 6
+                                            UiTextField {
+                                                objectName: "voiceSaveNameField"
+                                                Layout.fillWidth: true
+                                                placeholderText: "Nome do personagem (ex.: Narrador Tech, Warou, Maya)..."
+                                                text: root.voiceSaveName
+                                                onTextChanged: root.voiceSaveName = text
+                                            }
+                                            UiButton {
+                                                objectName: "voiceSaveCharacterBtn"
+                                                compact: true; variant: "primary"; iconName: "plus"
+                                                text: "Salvar como Personagem"
+                                                enabled: root.voiceSaveName.trim().length > 0
+                                                onClicked: {
+                                                    var useImported = (root.voiceMode === "clone" && root.voiceRefAudioPath.length > 0);
+                                                    studio.saveVoiceCharacter({
+                                                        name: root.voiceSaveName.trim(),
+                                                        sourceAudioPath: useImported ? root.voiceRefAudioPath : studio.lastVoicePath,
+                                                        sourceAudioRemotePath: useImported ? "" : studio.lastVoiceRemotePath,
+                                                        refText: useImported ? root.voiceRefText : (studio.lastVoiceText || root.voiceText),
+                                                        instruct: studio.lastVoiceInstruct || root.voiceInstruct,
+                                                        language: studio.lastVoiceLanguage || root.voiceLanguage
+                                                    });
+                                                }
+                                            }
+                                        }
+                                        RowLayout {
+                                            visible: root.voiceSaveStatus.length > 0
+                                            Layout.fillWidth: true; spacing: 8
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: root.voiceSaveStatus
+                                                color: root.voiceSaveOk ? Theme.success : Theme.danger
+                                                font.pixelSize: 11; wrapMode: Text.Wrap
+                                            }
+                                            UiButton {
+                                                visible: root.voiceSaveOk && root.voiceSelectedId.length > 0 && root.voiceMode !== "clone"
+                                                compact: true; variant: "accentOutline"; text: "Ir p/ Clonar Falas"
+                                                onClicked: { root.voiceMode = "clone"; root.persistPrefs(); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Saved Character Voices Manager Strip
+                                ColumnLayout {
+                                    objectName: "voiceLibrarySection"
+                                    visible: studio.savedVoices.length > 0
+                                    Layout.fillWidth: true; spacing: 6
+                                    Label {
+                                        text: "Personagens Salvos (" + studio.savedVoices.length + "):"
+                                        color: Theme.textSecondary; font.pixelSize: 11; font.weight: Font.DemiBold
+                                    }
+                                    Repeater {
+                                        model: studio.savedVoices
+                                        delegate: Rectangle {
+                                            Layout.fillWidth: true
+                                            implicitHeight: charRow.implicitHeight + 10
+                                            radius: Theme.radiusXs
+                                            color: root.voiceSelectedId === modelData.id ? Theme.accentMuted : Theme.bgElevated
+                                            border.color: root.voiceSelectedId === modelData.id ? Theme.accentBorder : Theme.borderSubtle
+                                            border.width: 1
+                                            RowLayout {
+                                                id: charRow
+                                                anchors.fill: parent; anchors.margins: 5; spacing: 6
+                                                AppIcon { name: "volume-2"; size: 13; color: root.voiceSelectedId === modelData.id ? Theme.accentText : Theme.textSecondary }
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true; spacing: 1
+                                                    Label { text: modelData.name; color: Theme.textPrimary; font.pixelSize: 11; font.weight: Font.Medium; elide: Text.ElideRight; Layout.fillWidth: true }
+                                                    Label {
+                                                        text: (modelData.language || "Portuguese") + " · " + Number(modelData.duration_s || 0).toFixed(1) + "s"
+                                                        color: Theme.textMuted; font.pixelSize: 9; font.family: Theme.fontMono
+                                                    }
+                                                }
+                                                UiButton {
+                                                    compact: true; variant: "secondary"; text: "Usar"
+                                                    onClicked: {
+                                                        root.selectSavedVoiceById(modelData.id);
+                                                        root.voiceMode = "clone";
+                                                        root.persistPrefs();
+                                                    }
+                                                }
+                                                ToolButton {
+                                                    Layout.preferredWidth: 24; Layout.preferredHeight: 24
+                                                    ToolTip.visible: hovered; ToolTip.text: "Remover personagem"
+                                                    onClicked: {
+                                                        if (root.voiceSelectedId === modelData.id) root.voiceSelectedId = "";
+                                                        studio.deleteVoiceCharacter(modelData.id);
+                                                    }
+                                                    contentItem: Item { AppIcon { anchors.centerIn: parent; name: "trash"; size: 12; color: Theme.danger } }
+                                                    background: Rectangle { radius: 4; color: parent.hovered ? Theme.dangerMuted : "transparent" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Quick Action Buttons
@@ -1609,7 +2151,7 @@ Item {
                         Layout.fillWidth: true; spacing: 8
                         UiButton {
                             compact: true; iconName: "folder"; text: "Abrir Pasta"
-                            onClicked: studio.openExportsFolder(root.subTab === 0 ? "image" : (root.subTab === 1 ? "video" : (root.subTab === 2 ? "music" : "sfx")))
+                            onClicked: studio.openExportsFolder(root.subTab === 0 ? "image" : (root.subTab === 1 ? "video" : (root.subTab === 2 ? "music" : (root.subTab === 3 ? "sfx" : "voz"))))
                         }
                         UiButton {
                             visible: root.subTab === 0 && studio.lastImagePath.length > 0
@@ -1644,21 +2186,26 @@ Item {
                             compact: true; iconName: "download"; text: "Salvar como..."
                             onClicked: nativeDialog.saveFileCopy(studio.lastSfxPath, nativeDialog.fileNameOf(studio.lastSfxPath), "Salvar efeito sonoro (WAV) como...")
                         }
+                        UiButton {
+                            visible: root.subTab === 4 && studio.lastVoicePath.length > 0
+                            compact: true; iconName: "download"; text: "Salvar como..."
+                            onClicked: nativeDialog.saveFileCopy(studio.lastVoicePath, nativeDialog.fileNameOf(studio.lastVoicePath), "Salvar voz gerada (WAV) como...")
+                        }
                     }
 
                     // Recent History Strip
                     Label {
-                        text: "Recentes (" + (root.subTab === 0 ? studio.imageHistory.length : (root.subTab === 1 ? studio.videoHistory.length : (root.subTab === 2 ? studio.musicHistory.length : studio.sfxHistory.length))) + ")"
+                        text: "Recentes (" + (root.subTab === 0 ? studio.imageHistory.length : (root.subTab === 1 ? studio.videoHistory.length : (root.subTab === 2 ? studio.musicHistory.length : (root.subTab === 3 ? studio.sfxHistory.length : studio.voiceHistory.length)))) + ")"
                         color: Theme.textMuted; font.pixelSize: 11; font.bold: true
                     }
                     ListView {
                         Layout.fillWidth: true; Layout.preferredHeight: 62
                         orientation: ListView.Horizontal; spacing: 8; clip: true
-                        model: root.subTab === 0 ? studio.imageHistory : (root.subTab === 1 ? studio.videoHistory : (root.subTab === 2 ? studio.musicHistory : studio.sfxHistory))
+                        model: root.subTab === 0 ? studio.imageHistory : (root.subTab === 1 ? studio.videoHistory : (root.subTab === 2 ? studio.musicHistory : (root.subTab === 3 ? studio.sfxHistory : studio.voiceHistory)))
                         delegate: Rectangle {
                             width: 124; height: 56; radius: Theme.radiusSm
-                            color: (root.subTab === 3 && studio.lastSfxPath === modelData.path) ? Theme.accentMuted : Theme.bgElevated
-                            border.color: (root.subTab === 3 && studio.lastSfxPath === modelData.path) ? Theme.accentBorder : Theme.borderSubtle
+                            color: ((root.subTab === 3 && studio.lastSfxPath === modelData.path) || (root.subTab === 4 && studio.lastVoicePath === modelData.path)) ? Theme.accentMuted : Theme.bgElevated
+                            border.color: ((root.subTab === 3 && studio.lastSfxPath === modelData.path) || (root.subTab === 4 && studio.lastVoicePath === modelData.path)) ? Theme.accentBorder : Theme.borderSubtle
                             border.width: 1
                             MouseArea {
                                 anchors.fill: parent; cursorShape: Qt.PointingHandCursor
@@ -1673,6 +2220,10 @@ Item {
                                         studio.selectSfxFile(modelData.path);
                                         sfxPlayer.source = modelData.url;
                                         sfxPlayer.play();
+                                    } else if (root.subTab === 4) {
+                                        studio.selectVoiceFile(modelData.path);
+                                        voicePlayer.source = modelData.url;
+                                        voicePlayer.play();
                                     } else {
                                         Qt.openUrlExternally(modelData.url);
                                     }
