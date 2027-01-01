@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 DFD (dfdx047)
+# Additional terms under GPLv3 Section 7(b) apply to DFD (dfdx047) contributions; see NOTICE.
+
 """dfdx047-hub — Lightweight local & remote control hub for DFDX047 multimodal engines.
 
 Pure Python stdlib (~12 MiB RAM, 0 MiB VRAM). Listens on 0.0.0.0:8079.

@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 DFD (dfdx047)
+# Additional terms under GPLv3 Section 7(b) apply to DFD (dfdx047) contributions; see NOTICE.
+
 """
 DFDX047 on-demand Office/PDF export worker.
 Reads JSON payload from stdin, writes .pdf / .docx / .xlsx, and exits immediately (0 MiB idle RAM).

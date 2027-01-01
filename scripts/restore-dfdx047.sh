@@ -1,4 +1,8 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 DFD (dfdx047)
+# Additional terms under GPLv3 Section 7(b) apply to DFD (dfdx047) contributions; see NOTICE.
+
 set -euo pipefail
 
 ARCHIVE_PATH="${1:?Uso: restore-dfdx047.sh <backup.tar.zst> <data_dir> <repo_dir>}"
